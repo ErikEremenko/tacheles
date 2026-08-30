@@ -1,11 +1,11 @@
 # tacheles
 
-**Dictation that speaks your stack.** Push a key, talk, push again — the text lands where you were
+**Dictation that speaks your stack.** Push a key, talk, push again. The text lands where you were
 typing. Built for developers who dictate prompts to coding agents all day and are tired of
 transcription that mangles every identifier.
 
-*Tacheles reden* — German, from the Yiddish **תכלית** *takhlis*, "purpose": to talk plainly and get
-to the point. Pronounced **TAH-khe-les**.
+*Tacheles reden* is German, from the Yiddish **תכלית** *takhlis*, "purpose". It means talking
+plainly and getting to the point. Pronounced **TAH-khe-les**.
 
 ---
 
@@ -15,13 +15,14 @@ General speech models have never heard of your stack. tacheles has.
 
 ![Correcting technical vocabulary](docs/media/vocabulary.gif)
 
-`fast API` → `FastAPI`. `red is` → `Redis`. `post gres SQL` → `PostgreSQL`. Not guesses — it sends
-your vocabulary with every request, then corrects what comes back against that same list.
+`fast API` → `FastAPI`. `red is` → `Redis`. `post gres SQL` → `PostgreSQL`. None of that is
+guesswork. It sends your vocabulary with every request, then corrects what comes back against that
+same list.
 
 ### It learns the rest
 
 The jargon no model could guess, you teach once. It sticks, permanently, and it is applied
-deterministically — not re-guessed each time.
+deterministically, not re-guessed each time.
 
 ```
 tacheles fix 'P and PM' pnpm      # said once, corrected forever
@@ -31,7 +32,7 @@ tacheles review                   # confirm what it was unsure about
 Every automatic correction is inspectable, and anything it is not certain about is *suggested*
 rather than silently applied. It never rewrites a real word behind your back.
 
-### It speaks more than one language — mid-sentence
+### It speaks more than one language, mid-sentence
 
 ![Three languages in one sentence](docs/media/multilingual.gif)
 
@@ -41,8 +42,8 @@ you actually mix and rare-word accuracy measurably improves.
 ### It can run entirely on your machine
 
 Point it at a local whisper.cpp, faster-whisper or Speaches server and **no audio leaves your
-computer at all**. The vocabulary and learning layers work exactly the same — and matter more,
-because small local models are worse at rare terms, not better.
+computer at all**. The vocabulary and learning layers work exactly the same, and they matter
+more, because small local models are worse at rare terms rather than better.
 
 ```toml
 [transcription]
@@ -55,9 +56,9 @@ See [docs/LOCAL.md](docs/LOCAL.md) for setup, and for an honest account of what 
 
 ## Why not just use the dictation built into your editor?
 
-Because it was not built for this. Dictation bundled into AI tools tends to transcribe *everything*
-— every "um", every false start, every repeated word — and hands you a wall of text you then have
-to edit. And none of it knows what `pnpm` is.
+Because it was not built for this. Dictation bundled into AI tools tends to transcribe
+*everything*: every "um", every false start, every repeated word. You get a wall of text and then
+have to edit it. And none of it knows what `pnpm` is.
 
 tacheles takes the opposite position on both counts:
 
@@ -72,27 +73,27 @@ tacheles takes the opposite position on both counts:
 ## Why this exists
 
 I spend most of my working day writing prompts for coding agents. Building
-[PolySimulator](https://polysimulator.com) — a paper-trading platform for Polymarket prediction
-markets — my team runs a lot of agents in parallel, and the thing that slows that down is not the
+[PolySimulator](https://polysimulator.com), a paper-trading platform for Polymarket prediction
+markets, my team runs a lot of agents in parallel. The thing that slows that down is not the
 agents. It is me, typing. A good prompt for a coding agent is three or four paragraphs of precise
 context, and typing that out ten times a day is the bottleneck.
 
 Dictating it is five times faster. But dictation on Linux was the problem: browser microphone
 buttons are flaky, desktop apps cannot type into other apps, and local models either need a GPU or
-mangle every technical term. Every dictation tool that got this right turned out to be macOS-only —
-I found that out the hard way while searching for a name, because the good names were already taken
+mangle every technical term. Every dictation tool that got this right turned out to be macOS-only.
+I found that out the hard way while searching for a name, because the good ones were already taken
 by macOS dictation apps.
 
 The specific failure that made this worth building: general transcription writes "P and PM" for
 `pnpm`, "fast API" for `FastAPI`, and turns a colleague's name into something unrecognisable. When
-half your sentences contain identifiers, that is not a minor annoyance — it is retyping the
+half your sentences contain identifiers, that is not a minor annoyance. It means retyping the
 transcript. So tacheles sends a vocabulary list with every request, and then corrects what comes
 back against that same vocabulary, learning the corrections you confirm.
 
 It is ~3,700 lines of Python that shells out to tools you already have (`pw-record`, `wl-copy`,
 `notify-send`) and uses OpenAI for the hard part.
 
-*Tacheles* — from the Yiddish **תכלית** *takhlis*, "purpose" — is the German idiom for talking
+*Tacheles*, from the Yiddish **תכלית** *takhlis*, "purpose", is the German idiom for talking
 plainly and getting to the point. *Tacheles reden.* Pronounced **TAH-khe-les**.
 
 ## Install
@@ -110,7 +111,7 @@ tacheles auth login      # stored in the GNOME keyring, or a 0600 file
 tacheles doctor          # explains anything that will not work, and why
 ```
 
-Your key never leaves your machine except in requests to OpenAI — nobody involved in this project
+Your key never leaves your machine except in requests to OpenAI. Nobody involved in this project
 receives it, and [docs/CREDENTIALS.md](docs/CREDENTIALS.md) shows you how to verify that rather
 than take it on trust. It also covers using a secret manager (Bitwarden Secrets Manager, pass,
 1Password, gopass) instead of storing the key at all.
@@ -128,12 +129,12 @@ downstream can never lose your transcript.
 |---|---|---|---|
 | `clipboard` *(default)* | Copies the text; you press Ctrl+V | none | Always works |
 | `paste` | Copies, then synthesises Ctrl+V | `tacheles setup-paste` | Needs ydotool on GNOME |
-| `type` | Types the text keystroke by keystroke | `tacheles setup-paste` | **US layout only** — see below |
+| `type` | Types the text keystroke by keystroke | `tacheles setup-paste` | **US layout only**, see below |
 
 **A warning about `type` mode.** ydotool emits raw US keycodes and ignores your active XKB
 layout. If you have a non-US layout configured, typed text comes out mangled. tacheles detects this
 and refuses rather than producing garbage. `paste` mode is unaffected, because only the Ctrl+V
-chord travels through the keyboard — the text itself goes via the clipboard.
+chord travels through the keyboard, and the text itself goes via the clipboard.
 
 ## Seeing what it is doing
 
@@ -144,14 +145,14 @@ notification cannot tell you a recording is still running. The optional top-bar 
 tacheles install-indicator     # then log out and back in
 ```
 
-It shows the state in the panel — microphone when idle, a red dot and a running timer while
+It shows the state in the panel: microphone when idle, a red dot and a running timer while
 recording, an amber icon while transcribing, a green tick when the text is ready. Clicking it
 opens your recent transcripts; clicking one copies it again, and a middle click on the icon
 copies the newest without opening anything.
 
 That list matters more than it sounds. `wl-copy` holds the clipboard in a child process, so a
 session restart empties the clipboard even though the transcript was produced correctly. Nothing
-is ever lost — it is in the history either way:
+is ever lost, because it is in the history either way:
 
 ```bash
 tacheles last --copy       # put the most recent transcript back on the clipboard
@@ -220,7 +221,7 @@ Shortcuts are appended to your existing custom shortcuts, never overwritten.
 | GNOME / Wayland | Fully supported, including hotkey installation |
 | GNOME / X11 | Supported; `xdotool` gives auto-paste |
 | KDE, sway, Hyprland | Core works; bind the commands yourself (`docs/HOTKEYS.md`) |
-| Recording | `pw-record`, `parecord` or `arecord` — whichever you have |
+| Recording | `pw-record`, `parecord` or `arecord`, whichever you have |
 
 ## Configuration
 
@@ -246,12 +247,12 @@ enabled = false           # optional second pass to tidy punctuation
 
 Written by [Erik Eremenko](https://github.com/ErikEremenko), largely with
 [Claude Code](https://claude.com/claude-code) driving the keyboard. I am stating that plainly
-because it is true and because you can see it in the commit history anyway — a project about
+because it is true and because you can see it in the commit history anyway. A project about
 dictating to AI agents that hid its own use of them would be a bit ridiculous.
 
 What that means for you as a user or contributor: every design decision here was tested against
 this machine rather than assumed, and the awkward findings are documented rather than smoothed
-over — the ~100 ms clipboard wait, the refusal to type on non-US layouts, the German compound word
+over: the ~100 ms clipboard wait, the refusal to type on non-US layouts, the German compound word
 that silently inverted meaning. Where something is unverified, it says so.
 
 If you find something that was clearly never exercised, open an issue. That is the failure mode
@@ -259,4 +260,4 @@ worth watching for, and I would rather hear about it.
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Contributions welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).
+MIT. See [LICENSE](LICENSE). Contributions welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).

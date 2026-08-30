@@ -9,7 +9,7 @@ who can read it, and the four ways to supply it.
 Nobody involved in this project receives it, sees it, or could receive it. There is no account to
 create, no server to sign into, and no component of tacheles that we operate.
 
-That is not a promise you have to take on trust — it is checkable, and here is how:
+That is not a promise you have to take on trust. It is checkable, and here is how:
 
 ```bash
 # Every URL in the source. There are none: the only network client is the OpenAI SDK.
@@ -27,9 +27,10 @@ the official `openai` Python SDK, and even that is redirectable with `openai.bas
 a compatible endpoint of your own.
 
 **What is sent to OpenAI on each dictation:** the recorded audio, your profile's `prompt` text,
-and your profile's `keywords` list. That last one matters — if your vocabulary contains names of
+and your profile's `keywords` list. That last one matters. If your vocabulary contains names of
 colleagues or clients, those names are transmitted with every request. Treat the vocabulary as
-something you are choosing to disclose. See [PRIVACY.md](PRIVACY.md).
+something you are choosing to disclose, and see [LOCAL.md](LOCAL.md) if you would rather nothing
+left the machine at all.
 
 **What is stored locally:** the key (see below), a transcript history at
 `~/.local/share/tacheles/history.jsonl`, and learned corrections at `aliases.json`. All are
@@ -38,7 +39,7 @@ created `0600` inside `0700` directories, from the instant they exist.
 ## Getting a key
 
 Create one at [platform.openai.com/api-keys](https://platform.openai.com/api-keys). API billing is
-separate from a ChatGPT subscription — a Plus or Pro plan does not cover API usage. At
+separate from a ChatGPT subscription, and a Plus or Pro plan does not cover API usage. At
 $0.0045/minute, ten minutes of dictation a day costs about **$1.40/month**.
 
 ## Four ways to supply it
@@ -54,7 +55,7 @@ export OPENAI_API_KEY="sk-..."
 Fine for trying it out in a terminal. **It will not work with the hotkey**: a GNOME shortcut runs
 without your shell profile, so it never sees your exports. Use one of the others for real use.
 
-### 2. GNOME keyring — the recommended default
+### 2. GNOME keyring, the recommended default
 
 ```bash
 tacheles auth login
@@ -66,7 +67,7 @@ unlocked with your login password.
 
 Lookup takes about 23 ms, so it costs nothing noticeable per dictation.
 
-### 3. A secret manager — recommended if you already use one
+### 3. A secret manager, if you already use one
 
 Set `api_key_command` in `~/.config/tacheles/config.toml`. Its stdout is used as the key, so any
 secret manager works without tacheles knowing anything about it:
@@ -89,7 +90,7 @@ api_key_command = "gopass show -o openai/api-key"
 Nothing is written to disk, and rotating the secret in your manager rotates it here with no
 further action. The cost is one subprocess per dictation.
 
-The command runs through your shell, so it can only be set by editing the config file — never by a
+The command runs through your shell, so it can only be set by editing the config file, never by a
 command-line flag. That file is `0600` and owned by you, which makes it exactly as privileged as
 your shell profile.
 
@@ -99,7 +100,7 @@ your shell profile.
 tacheles auth login --store file      # writes ~/.config/tacheles/env
 ```
 
-The fallback when there is no keyring — a headless box, or a desktop without gnome-keyring. The
+The fallback when there is no keyring: a headless box, or a desktop without gnome-keyring. The
 file is created `0600` before it contains anything, so the key is never briefly world-readable.
 
 Least secure of the four: anything running as you can read it. Prefer 2 or 3 where possible.
@@ -162,12 +163,12 @@ tacheles doctor          # the same, plus which models that key can reach
 tacheles auth logout     # clears the keyring entry and deletes the file
 ```
 
-`auth logout` does not touch a secret manager — remove `api_key_command` from your config for
+`auth logout` does not touch a secret manager. Remove `api_key_command` from your config for
 that.
 
 ## If you are reviewing this before trusting it
 
-The credential code is one file, [`tacheles/transcribe.py`](../tacheles/transcribe.py) — look at
+The credential code is one file, [`tacheles/transcribe.py`](../tacheles/transcribe.py). Look at
 `find_api_key`, `store_key_in_keyring`, `store_key_in_file` and `_key_from_command`. Roughly 80
 lines in total.
 

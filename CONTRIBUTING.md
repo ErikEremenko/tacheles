@@ -9,7 +9,7 @@ Thanks for helping out. tacheles is a small, dependency-light tool; please keep 
 - **Shell out, don't bind.** We call `pw-record`, `wl-copy`, `ydotool` and friends as subprocesses.
   This keeps the install trivial and avoids compiled dependencies.
 - **Every external binary is optional.** If a tool is missing, degrade gracefully and say so in
-  `tacheles doctor` — never crash.
+  `tacheles doctor`, and never crash.
 - **No network in tests.** The OpenAI client is mocked. `pytest` must pass on a headless runner
   with no audio device.
 
@@ -28,7 +28,8 @@ Text injection and hotkey binding are the two desktop-specific parts.
 
 - Injection: add a class to `tacheles/output.py` implementing the `Injector` protocol
   (`name`, `available()`, `type_text()`, `key_chord()`) and register it in `INJECTORS`.
-- Hotkeys: add a backend to `tacheles/keys.py` implementing `install()` / `uninstall()` / `available()`.
+- Hotkeys: add a backend to `tacheles/keys.py` implementing `install()` / `uninstall()` /
+`available()`.
 
 Please include what you tested it on, and add a row to the support table in the README.
 

@@ -1,7 +1,7 @@
 # Binding hotkeys outside GNOME
 
 `tacheles install-hotkeys` only automates GNOME. Everywhere else, bind these commands
-yourself. Use the absolute path — a compositor does not run your login shell, so `tacheles`
+yourself. Use the absolute path, because a compositor does not run your login shell, so `tacheles`
 may not be on its `PATH`:
 
 ```
@@ -10,7 +10,7 @@ may not be on its `PATH`:
 ~/.local/share/tacheles/venv/bin/tacheles cancel
 ```
 
-The same command starts and stops — press once to record, again to transcribe.
+The same command starts and stops: press once to record, again to transcribe.
 
 ## sway / i3
 
@@ -59,7 +59,7 @@ accelerator, so `install-hotkeys` moves that binding to the Windows-style `Shift
 (`<Shift>Alt_L`) and records the original in `~/.config/tacheles/hotkey-backup.json`.
 `tacheles uninstall-hotkeys` restores it exactly.
 
-Pass `--keep-input-switch` to leave GNOME's binding alone — but then `Super+Space` will not
+Pass `--keep-input-switch` to leave GNOME's binding alone, but then `Super+Space` will not
 reach tacheles.
 
 ## Hold-to-talk instead of press-twice

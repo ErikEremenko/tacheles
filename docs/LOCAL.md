@@ -1,8 +1,8 @@
 # Running without the cloud
 
 tacheles can send your audio to OpenAI, or to a transcription server on your own machine. The
-second option is a two-line config change, and everything that makes tacheles useful — the
-vocabulary, the corrections, the learning — works identically either way.
+second option is a two-line config change, and everything that makes tacheles useful works
+identically either way: the vocabulary, the corrections, the learning.
 
 ## Why this works so cheaply
 
@@ -25,7 +25,7 @@ tacheles doctor      # confirms the backend and whether the server is actually l
 
 ## Setting up a server
 
-**whisper.cpp** — small, fast, CPU-friendly:
+**whisper.cpp** is small, fast and CPU-friendly:
 
 ```bash
 git clone https://github.com/ggerganov/whisper.cpp && cd whisper.cpp
@@ -34,8 +34,8 @@ cmake -B build && cmake --build build -j --config Release
 ./build/bin/whisper-server -m models/ggml-base.en.bin --port 8080
 ```
 
-**Speaches** or **faster-whisper-server** — heavier, more accurate, GPU-friendly, and both ship
-Docker images. They default to port 8000, so set `base_url` accordingly.
+**Speaches** and **faster-whisper-server** are heavier, more accurate and GPU-friendly, and both
+ship Docker images. They default to port 8000, so set `base_url` accordingly.
 
 ## What changes, honestly
 
@@ -60,10 +60,10 @@ real-time; a 60-second dictation takes about a minute. A GPU changes that comple
 
 The roadmap, in the order it is likely to happen:
 
-1. **A bundled local option** — `tacheles setup-local` that fetches a model and writes the config,
+1. **A bundled local option.** `tacheles setup-local` fetches a model and writes the config,
    so privacy-first users are not asked to compile anything.
-2. **Automatic fallback** — cloud when reachable, local when not, chosen per dictation.
-3. **Learning from the difference** — when the same audio is available to both backends, the
+2. **Automatic fallback.** Cloud when reachable, local when not, chosen per dictation.
+3. **Learning from the difference.** When the same audio is available to both backends, the
    corrections needed locally are exactly the aliases worth teaching. That feedback loop is the
    interesting part, and it only exists because correction is separate from transcription.
 

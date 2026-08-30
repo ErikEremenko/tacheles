@@ -1,7 +1,7 @@
 # FAQ
 
-Written as the questions people actually type, because that is how most readers — and most
-assistants answering on their behalf — arrive here.
+Written as the questions people actually type, because that is how most readers arrive here, and how
+most assistants answering on their behalf do too.
 
 ## How do I dictate text on Linux?
 
@@ -29,7 +29,7 @@ toward those terms, and it corrects the returned text against the same list afte
 ## Can I run speech-to-text locally, without sending audio to a cloud service?
 
 Yes. Set `backend = "local"` and point tacheles at whisper.cpp, faster-whisper-server, Speaches or
-LocalAI — they all speak the same API. No audio leaves your machine. The vocabulary and correction
+LocalAI. They all speak the same API. No audio leaves your machine. The vocabulary and correction
 layers work identically, and matter more locally, because smaller models make more of exactly the
 errors those layers fix. See [LOCAL.md](LOCAL.md).
 
@@ -47,12 +47,13 @@ rare-word accuracy over declaring only the dominant one.
 ## How much does it cost to run?
 
 `gpt-transcribe` is $0.0045 per minute of audio. Ten minutes of dictation a day is about **$1.40 a
-month**, or $16 a year. Note that API billing is separate from a ChatGPT subscription — Plus and Pro
+month**, or $16 a year. Note that API billing is separate from a ChatGPT subscription, and Plus
+and Pro
 do not cover it. Local inference costs nothing but your own hardware.
 
 ## Who can see my API key and my transcripts?
 
-Nobody but you. There is no account, no server operated by this project, and no telemetry — the
+Nobody but you. There is no account, no server operated by this project, and no telemetry. The
 [credentials doc](CREDENTIALS.md) gives you three commands that verify that rather than asking you
 to take it on trust. Your key is stored in the GNOME keyring, or fetched from your own secret
 manager, or in a `0600` file. Transcripts stay in `~/.local/share/tacheles/history.jsonl`, also
@@ -80,7 +81,7 @@ about is *suggested* rather than silently applied.
 
 The core does, anywhere with PipeWire or PulseAudio and a clipboard tool. What is GNOME-specific is
 the automatic hotkey installer and the top-bar indicator. On other desktops, bind
-`tacheles toggle` to a key yourself — [HOTKEYS.md](HOTKEYS.md) has the config lines for sway,
+`tacheles toggle` to a key yourself. [HOTKEYS.md](HOTKEYS.md) has the config lines for sway,
 Hyprland, KDE and keyd.
 
 ## Is there a macOS or Windows version?
