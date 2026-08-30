@@ -337,6 +337,16 @@ def _is_mere_extension(token: str, target: str) -> bool:
     return g.startswith(t) and len(g) > len(t)
 
 
+def _is_prefixed(token: str, target: str) -> bool:
+    """True when the vocabulary term is the token with something stuck on the front.
+
+    "group" scores 0.91 against "cgroup", but a real English word next to a longer technical
+    term is not a mishearing, it is just a word.
+    """
+    t, g = token.lower(), target.lower()
+    return g.endswith(t) and len(g) > len(t) and len(g) - len(t) <= 3
+
+
 def _is_inflection(token: str, target: str) -> bool:
     """True when the token is the vocabulary term carrying an inflectional ending.
 
@@ -360,7 +370,11 @@ def _classify(
     """
     if token.lower() == target.lower():
         return None  # already correct apart from case, handled by the caller
-    if _is_mere_extension(token, target) or _is_inflection(token, target):
+    if (
+        _is_mere_extension(token, target)
+        or _is_inflection(token, target)
+        or _is_prefixed(token, target)
+    ):
         return None
     if unverified:
         # We could not check every declared language, so we have no grounds to rewrite.
@@ -433,7 +447,9 @@ def _rejoin_compounds(
             # The individual words are real English ("fast", "api"), so the usual real-word
             # guard would veto this. Rejoining is a different operation, and the words had to
             # be adjacent in exactly this order.
-            kind = "applied" if ratio >= 0.93 else "suggested"
+            # 0.90 separates "Adrian Opel" (0.900) from "Adrian opened" (0.818). The words had
+            # to be adjacent in exactly this order for the despaced form to match at all.
+            kind = "applied" if ratio >= 0.90 else "suggested"
             corr = Correction(phrase, target, ratio, kind)
             if kind == "applied":
                 chosen.append((words[i][1], words[i + n - 1][2], target, corr))

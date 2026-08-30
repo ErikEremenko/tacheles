@@ -389,3 +389,27 @@ def test_vocabulary_casing_does_not_reach_inside_a_domain():
 def test_a_sentence_ending_in_a_vocabulary_term_is_still_corrected():
     r = correct.correct("we use polysimulator.", ("PolySimulator",), aliases={}, languages=("en",))
     assert "PolySimulator." in r.text
+
+
+def test_prefixed_technical_term_is_not_suggested_for_a_plain_word():
+    """'group' scores 0.91 against 'cgroup'; suggesting that is noise, not a correction."""
+    r = correct.correct("the group met at noon", ("cgroup",), aliases={}, languages=("en",))
+    assert not r.suggested
+    assert not r.applied
+
+
+def test_is_prefixed():
+    assert correct._is_prefixed("group", "cgroup") is True
+    assert correct._is_prefixed("Opel", "Montevideo") is False
+
+
+def test_split_proper_noun_is_rejoined():
+    r = correct.correct(
+        "Adrian Opel Group met today", ("Montevideo",), aliases={}, languages=("en",)
+    )
+    assert "Montevideo" in r.text
+
+
+def test_a_sentence_that_merely_sounds_similar_is_left_alone():
+    r = correct.correct("Adrian opened the door", ("Montevideo",), aliases={}, languages=("en",))
+    assert r.text == "Adrian opened the door"
