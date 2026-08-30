@@ -41,8 +41,10 @@ rather than silently applied. It never rewrites a real word behind your back.
 
 ![Three languages in one sentence](docs/media/multilingual.gif)
 
-English, German and Russian in a single breath, each kept in its own script. Declare the languages
-you actually mix and rare-word accuracy measurably improves.
+English, German and Russian in a single breath, each kept in its own script, with no setting
+required. Declaring the languages you mix is supported and harmless, but in testing here it made
+no measurable difference: Russian came back in correct Cyrillic even when only English was
+declared.
 
 ### It can run entirely on your machine
 

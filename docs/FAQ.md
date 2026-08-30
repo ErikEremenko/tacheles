@@ -41,8 +41,17 @@ Yes, within a single sentence. Declare the languages you mix:
 languages = ["en", "de", "ru"]
 ```
 
-Each is kept in its own script. Declaring the languages you actually use measurably improves
-rare-word accuracy over declaring only the dominant one.
+Each is kept in its own script.
+
+Declaring them is optional. It is worth being honest about this: an earlier version of these docs
+claimed it measurably improved rare-word accuracy, on the strength of one sample scoring 6/6
+against 5/6. Repeating the test properly, the single difference turned out to be
+`Umsatzsteuervoranmeldung` against `Umsatzsteuer-Voranmeldung`, which are both correct German. On
+repeated runs at temperature 0, English-only and English+German+Russian produce byte-identical
+output for English technical speech, German business terms and Russian alike.
+
+So declare them if you like, but do not expect it to fix anything. What actually fixes rare words
+is the vocabulary and the corrections.
 
 ## How much does it cost to run?
 
