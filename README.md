@@ -20,10 +20,29 @@ At $0.0045/minute, an hour of dictation costs about 27 cents.
 
 ## Why this exists
 
-Linux has no good system-wide dictation. Browser microphone buttons are flaky, desktop apps can't
-type into other apps, and local models are either inaccurate or need a GPU. tacheles is ~1500 lines
-of Python that shells out to tools you already have (`pw-record`, `wl-copy`, `notify-send`) and
-uses OpenAI for the hard part.
+I spend most of my working day writing prompts for coding agents. Building
+[PolySimulator](https://polysimulator.com) — a paper-trading platform for Polymarket prediction
+markets — my team runs a lot of agents in parallel, and the thing that slows that down is not the
+agents. It is me, typing. A good prompt for a coding agent is three or four paragraphs of precise
+context, and typing that out ten times a day is the bottleneck.
+
+Dictating it is five times faster. But dictation on Linux was the problem: browser microphone
+buttons are flaky, desktop apps cannot type into other apps, and local models either need a GPU or
+mangle every technical term. Every dictation tool that got this right turned out to be macOS-only —
+I found that out the hard way while searching for a name, because the good names were already taken
+by macOS dictation apps.
+
+The specific failure that made this worth building: general transcription writes "P and PM" for
+`pnpm`, "fast API" for `FastAPI`, and turns a colleague's name into something unrecognisable. When
+half your sentences contain identifiers, that is not a minor annoyance — it is retyping the
+transcript. So tacheles sends a vocabulary list with every request, and then corrects what comes
+back against that same vocabulary, learning the corrections you confirm.
+
+It is ~3,700 lines of Python that shells out to tools you already have (`pw-record`, `wl-copy`,
+`notify-send`) and uses OpenAI for the hard part.
+
+*Tacheles* — from the Yiddish **תכלית** *takhlis*, "purpose" — is the German idiom for talking
+plainly and getting to the point. *Tacheles reden.* Pronounced **TAH-khe-les**.
 
 ## Install
 
@@ -166,6 +185,21 @@ silence_rms = 30          # below this, do not bother uploading
 [postprocess]
 enabled = false           # optional second pass to tidy punctuation
 ```
+
+## How this was built
+
+Written by [Erik Eremenko](https://github.com/ErikEremenko), largely with
+[Claude Code](https://claude.com/claude-code) driving the keyboard. I am stating that plainly
+because it is true and because you can see it in the commit history anyway — a project about
+dictating to AI agents that hid its own use of them would be a bit ridiculous.
+
+What that means for you as a user or contributor: every design decision here was tested against
+this machine rather than assumed, and the awkward findings are documented rather than smoothed
+over — the ~100 ms clipboard wait, the refusal to type on non-US layouts, the German compound word
+that silently inverted meaning. Where something is unverified, it says so.
+
+If you find something that was clearly never exercised, open an issue. That is the failure mode
+worth watching for, and I would rather hear about it.
 
 ## License
 
