@@ -14,6 +14,9 @@ Render spoken punctuation naturally. Remove filler words and false starts.
 keywords = [
   # Agents & AI tooling
   "Claude", "Claude Code", "Codex", "OpenAI", "Anthropic", "GitHub Copilot", "Cursor",
+  # Model names get mangled constantly and are said aloud all day.
+  "Opus", "Sonnet", "Haiku", "Fable", "GPT", "Gemini", "Copilot", "Windsurf", "Cline",
+  "Ollama", "Llama", "Mistral", "Qwen", "DeepSeek", "Whisper", "Devin", "Aider",
   "LLM", "prompt", "token", "embedding", "RAG", "MCP", "agentic", "subagent",
   # Platforms
   "GitHub", "GitLab", "Bitbucket", "Docker", "Kubernetes", "Podman", "Terraform",
