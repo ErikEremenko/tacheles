@@ -1,0 +1,40 @@
+# Changelog
+
+## 0.1.0
+
+First release. Everything below was tested on Fedora 44 with GNOME 50 on Wayland; other
+combinations are supported but less exercised, and the README says which.
+
+### Dictation
+
+- Push-to-talk recording via `pw-record`, `parecord` or `arecord`, whichever is present. Capture
+  starts about 65 ms after the hotkey, so the first word is not clipped.
+- Transcription with OpenAI `gpt-transcribe`, falling back through `gpt-4o-transcribe`,
+  `gpt-4o-mini-transcribe` and `whisper-1` depending on what the key can reach. Request parameters
+  are built per model, because `keywords` and `languages` exist only on some of them.
+- A local backend for whisper.cpp, faster-whisper-server, Speaches or LocalAI. No audio leaves the
+  machine and no API key is needed.
+- Delivery to the clipboard, with optional automatic pasting. The paste chord is chosen from the
+  window that had focus when recording began, so terminals get Ctrl+Shift+V.
+
+### Getting your words right
+
+- Vocabulary profiles sent to the API as `keywords`, with inheritance between profiles.
+- Post-transcription correction against that same vocabulary: casing, near misses, and compound
+  terms the model split in two ("fast API" to FastAPI, "red is" to Redis).
+- Learned aliases via `tacheles fix`, applied deterministically thereafter.
+- Corrections are tiered. A word hunspell recognises in any of your declared languages is never
+  rewritten unattended; it is suggested for `tacheles review` instead.
+- Multilingual dictation, mixed within a sentence, each language kept in its own script.
+
+### Around the edges
+
+- A GNOME Shell extension showing recording, transcribing and ready in the top bar, with a
+  transcript history you can copy from and a profile picker.
+- Idempotent GNOME hotkey installation that appends to your existing shortcuts and moves
+  `switch-input-source` to Shift+Alt, restoring it on uninstall.
+- An auto-stop watchdog, five minutes by default, so a forgotten recording cannot run on.
+- A silence guard, calibrated to your room by `tacheles calibrate`, so a muted microphone costs
+  nothing.
+- `tacheles doctor`, which explains anything that will not work and why.
+- API key from the GNOME keyring, any secret manager via `api_key_command`, or a `0600` file.
