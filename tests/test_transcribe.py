@@ -108,3 +108,28 @@ def test_estimated_cost_uses_per_minute_price():
 def test_estimated_cost_is_none_for_unknown_model():
     r = transcribe.TranscriptResult(text="x", model="mystery", audio_seconds=60, latency_s=1.0)
     assert r.estimated_cost_usd is None
+
+
+def test_bundled_profiles_do_not_pin_postprocess_off():
+    """A profile that hard-codes enabled=false silently beats the user's global setting.
+
+    Regression: config postprocess.enabled=true had no effect because every bundled profile
+    shipped `[postprocess] enabled = false`, and profile keys merge on top of config keys.
+    """
+    for name in ("general", "coding", "projects"):
+        prof = config.load_profile(name)
+        assert "enabled" not in prof.postprocess, (
+            f"bundled profile {name!r} pins postprocess.enabled, overriding the user's config"
+        )
+
+
+def test_profile_can_still_override_postprocess_explicitly(monkeypatch, tmp_path):
+    d = tmp_path / "profiles"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "loud.toml").write_text('name="loud"\n[postprocess]\nenabled = true\n')
+    monkeypatch.setattr(config, "user_profile_dir", lambda: d)
+    monkeypatch.setattr(config, "bundled_profile_dir", lambda: d)
+    prof = config.load_profile("loud")
+    cfg = config.load_config()
+    merged = {**cfg.postprocess, **(prof.postprocess or {})}
+    assert merged["enabled"] is True  # explicit opt-in still wins, by design

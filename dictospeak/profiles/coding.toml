@@ -37,5 +37,3 @@ keywords = [
   "Fedora", "GNOME", "Wayland", "PipeWire", "systemd", "dnf", "Flatpak", "D-Bus", "XDG",
 ]
 
-[postprocess]
-enabled = false
