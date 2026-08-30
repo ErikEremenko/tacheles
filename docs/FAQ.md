@@ -79,7 +79,7 @@ tacheles is opinionated about both.
 Yes, and this is the point of the tool:
 
 ```bash
-tacheles fix "Bosham" "Beauchamp"     # taught once, applied forever
+tacheles fix "Bosham" "Beauchamp"   # taught once, applied forever
 tacheles review                    # confirm corrections it was unsure about
 ```
 
