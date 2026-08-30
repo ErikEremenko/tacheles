@@ -33,3 +33,19 @@ def needs_english_dictionary():
     """
     if not _has_english_dictionary():
         pytest.skip("no English dictionary on this machine")
+
+
+@pytest.fixture
+def needs_dictionaries():
+    """Skip when German or Russian dictionaries are missing.
+
+    The corrector will not auto-apply anything if a declared language cannot be verified, which
+    is deliberate, so a multilingual assertion on a machine with English only is testing the
+    machine rather than the code.
+    """
+    from tacheles import correct
+
+    have = correct.available_dictionaries()
+    missing = [lang for lang in ("en", "de", "ru") if lang not in have]
+    if missing:
+        pytest.skip(f"no dictionary for: {', '.join(missing)}")

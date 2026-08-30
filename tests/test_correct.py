@@ -127,7 +127,7 @@ def test_unicode_tokeniser_sees_cyrillic():
     assert "надо" in toks and "München" in toks
 
 
-def test_inflected_forms_are_not_corrected():
+def test_inflected_forms_are_not_corrected(needs_dictionaries):
     vocab = ("адвокат", "Gewerbeanmeldung")
     r = correct.correct(
         "с адвокатам und die Gewerbeanmeldungen", vocab, aliases={}, languages=("en", "de", "ru")
@@ -170,7 +170,7 @@ def test_unverifiable_language_downgrades_to_suggestion(monkeypatch):
     assert not r.applied
 
 
-def test_hunspell_recognised_compound_is_never_auto_rewritten():
+def test_hunspell_recognised_compound_is_never_auto_rewritten(needs_dictionaries):
     """Gewerbeabmeldung is a valid German compound formed by affix rules.
 
     It appears in no .dic entry, so only hunspell itself can tell us it is a real word.
@@ -189,7 +189,7 @@ def test_hunspell_recognised_compound_is_never_auto_rewritten():
     assert any(c.after == "Gewerbeanmeldung" for c in r.suggested)
 
 
-def test_genuine_error_still_auto_corrects_with_dictionaries_present(needs_english_dictionary):
+def test_genuine_error_still_auto_corrects_with_dictionaries_present(needs_dictionaries):
     r = correct.correct(
         "redeploy through Dockploy", ("Dokploy",), aliases={}, languages=("en", "de", "ru")
     )

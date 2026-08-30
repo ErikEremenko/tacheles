@@ -12,8 +12,10 @@ jobs:
       - uses: actions/checkout@v4
       # The correction layer asks hunspell whether a word is real. Without a dictionary it
       # cannot tell "Supervisor" from a mistranscription, so the tiering is untested.
+      # German and Russian too: the corrector refuses to auto-apply anything when a declared
+      # language cannot be spell-checked, so English alone leaves the multilingual path untested.
       - name: Install spell-check dictionaries
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq hunspell hunspell-en-us wamerican
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq hunspell hunspell-en-us hunspell-de-de hunspell-ru wamerican
       - uses: astral-sh/setup-uv@v5
       - name: Set up Python
         run: uv python install ${{ matrix.python-version }}
