@@ -1,25 +1,25 @@
 from tacheles import correct
 
+# Public product names, ordinary German, and invented names. Nothing project-specific:
+# a test fixture is published, and other people's vocabulary should not be.
 VOCAB = (
     "Dokploy",
     "Supavisor",
-    "ExampleCo",
     "Steuerberater",
     "Wexler",
     "Beauchamp",
     "session_id",
-    "Antioch",
-    "CLOB",
+    "Montevideo",
     "disputer",
-    "PolySimulator",
-    "order book snapshot",
+    "ExampleCo",
+    "connection pool timeout",
 )
 
 
 def test_casing_only_fix_is_applied():
-    r = correct.correct("the polysetter job", VOCAB, aliases={})
+    r = correct.correct("the exampleco job", VOCAB, aliases={})
     assert "ExampleCo" in r.text
-    assert any(c.before == "polysetter" for c in r.applied)
+    assert any(c.before == "exampleco" for c in r.applied)
 
 
 def test_non_english_near_miss_is_auto_applied():
@@ -60,7 +60,7 @@ def test_short_tokens_are_left_alone():
 
 
 def test_correct_word_is_untouched():
-    text = "Dokploy deployed ExampleCo to Antioch"
+    text = "Dokploy deployed ExampleCo to Montevideo"
     r = correct.correct(text, VOCAB, aliases={})
     assert r.text == text
     assert not r.applied
@@ -78,7 +78,7 @@ def test_no_vocabulary_changes_nothing():
 
 def test_is_mere_extension():
     assert correct._is_mere_extension("dispute", "disputer") is True
-    assert correct._is_mere_extension("condition", "session_id") is True
+    assert correct._is_mere_extension("session", "session_id") is True
     assert correct._is_mere_extension("Vexler", "Wexler") is False
 
 
@@ -372,23 +372,21 @@ def test_spoken_address_needs_a_real_tld():
 
 
 def test_vocabulary_casing_does_not_reach_inside_an_email_address():
-    """Rewriting erik@polysimulator.com to erik@PolySimulator.com breaks the address."""
-    r = correct.correct(
-        "mail erik@polysimulator.com now", ("PolySimulator",), aliases={}, languages=("en",)
-    )
-    assert "erik@polysimulator.com" in r.text
+    """Rewriting you@example.com to you@Example.com breaks the address."""
+    r = correct.correct("mail you@example.com now", ("Example",), aliases={}, languages=("en",))
+    assert "you@example.com" in r.text
 
 
 def test_vocabulary_casing_does_not_reach_inside_a_domain():
     r = correct.correct(
-        "see docs.polysimulator.com for more", ("PolySimulator",), aliases={}, languages=("en",)
+        "see docs.example.com for more", ("Example",), aliases={}, languages=("en",)
     )
-    assert "docs.polysimulator.com" in r.text
+    assert "docs.example.com" in r.text
 
 
 def test_a_sentence_ending_in_a_vocabulary_term_is_still_corrected():
-    r = correct.correct("we use polysimulator.", ("PolySimulator",), aliases={}, languages=("en",))
-    assert "PolySimulator." in r.text
+    r = correct.correct("we use exampleco.", ("ExampleCo",), aliases={}, languages=("en",))
+    assert "ExampleCo." in r.text
 
 
 def test_prefixed_technical_term_is_not_suggested_for_a_plain_word():
@@ -400,16 +398,39 @@ def test_prefixed_technical_term_is_not_suggested_for_a_plain_word():
 
 def test_is_prefixed():
     assert correct._is_prefixed("group", "cgroup") is True
-    assert correct._is_prefixed("Opel", "Montevideo") is False
+    assert correct._is_prefixed("port", "export") is True
+    assert correct._is_prefixed("Monte", "Montevideo") is False  # too long a prefix to be one
 
 
 def test_split_proper_noun_is_rejoined():
     r = correct.correct(
-        "Adrian Opel Group met today", ("Montevideo",), aliases={}, languages=("en",)
+        "Monte Video is the capital", ("Montevideo",), aliases={}, languages=("en",)
     )
     assert "Montevideo" in r.text
 
 
 def test_a_sentence_that_merely_sounds_similar_is_left_alone():
-    r = correct.correct("Adrian opened the door", ("Montevideo",), aliases={}, languages=("en",))
-    assert r.text == "Adrian opened the door"
+    r = correct.correct("Monte opened the door", ("Montevideo",), aliases={}, languages=("en",))
+    assert r.text == "Monte opened the door"
+
+
+def test_a_phrase_match_never_spans_an_email_address():
+    """'mail you@example.com now' became 'mail you@ExampleCo now'.
+
+    The multi-word matcher walks word positions, so it happily spanned the dot and treated
+    "example.com" as two adjacent words rather than one literal string.
+    """
+    r = correct.correct("mail you@example.com now", ("ExampleCo",), aliases={}, languages=("en",))
+    assert r.text == "mail you@example.com now"
+
+
+def test_a_phrase_match_never_spans_a_domain():
+    r = correct.correct("see docs.example.com today", ("ExampleCo",), aliases={}, languages=("en",))
+    assert "docs.example.com" in r.text
+
+
+def test_a_phrase_match_never_spans_a_path():
+    r = correct.correct(
+        "open src/example/main.py now", ("ExampleCo",), aliases={}, languages=("en",)
+    )
+    assert "src/example/main.py" in r.text

@@ -199,7 +199,7 @@ language = "en"
 prompt = """
 Technical software-development dictation. Keep technical terms in canonical casing.
 """
-keywords = ["pnpm", "FastAPI", "PostgreSQL", "Polymarket", "CLOB"]
+keywords = ["pnpm", "FastAPI", "PostgreSQL", "Grafana", "idempotent"]
 ```
 
 `inherits = "coding"` merges another profile's keywords, so a profile of your own project's names

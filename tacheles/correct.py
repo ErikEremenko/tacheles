@@ -185,8 +185,41 @@ def spell_unknown(tokens: list[str], dictionaries: list[str]) -> frozenset[str] 
 # Only these endings turn "dot X" into ".X". Without a fixed list, "meet me at noon dot the
 # end" becomes an email address.
 TLDS = frozenset(
-    """com org net io dev app sh co uk de ru fr es it nl pl eu ai me info biz edu gov
-    cloud tech dev xyz online site store team live news blog""".split()
+    {
+        "com",
+        "org",
+        "net",
+        "io",
+        "dev",
+        "app",
+        "sh",
+        "co",
+        "uk",
+        "de",
+        "ru",
+        "fr",
+        "es",
+        "it",
+        "nl",
+        "pl",
+        "eu",
+        "ai",
+        "me",
+        "info",
+        "biz",
+        "edu",
+        "gov",
+        "cloud",
+        "tech",
+        "xyz",
+        "online",
+        "site",
+        "store",
+        "team",
+        "live",
+        "news",
+        "blog",
+    }
 )
 
 _SPOKEN_EMAIL = re.compile(
@@ -330,7 +363,7 @@ def _best(candidate: str, pool: list[str]) -> tuple[str | None, float]:
 def _is_mere_extension(token: str, target: str) -> bool:
     """True when the vocabulary term is just the token plus a suffix.
 
-    "dispute" -> "disputer" and "condition" -> "session_id" score very highly but are almost
+    "dispute" -> "disputer" and "session" -> "session_id" score very highly but are almost
     always a correctly-heard English word next to a longer vocabulary entry, not a mishearing.
     """
     t, g = token.lower(), target.lower()
@@ -424,6 +457,8 @@ def _rejoin_compounds(
         for i in range(len(words) - n + 1):
             if any(j in taken for j in range(i, i + n)):
                 continue
+            if _spans_address_punctuation(text, words[i][1], words[i + n - 1][2]):
+                continue
             phrase = text[words[i][1] : words[i + n - 1][2]]
             joined = re.sub(r"[\s_-]+", "", phrase.lower())
             if len(joined) < 5:
@@ -447,7 +482,7 @@ def _rejoin_compounds(
             # The individual words are real English ("fast", "api"), so the usual real-word
             # guard would veto this. Rejoining is a different operation, and the words had to
             # be adjacent in exactly this order.
-            # 0.90 separates "Adrian Opel" (0.900) from "Adrian opened" (0.818). The words had
+            # 0.90 separates "Antioch ia" (0.900) from "Antioch opened" (0.818). The words had
             # to be adjacent in exactly this order for the despaced form to match at all.
             kind = "applied" if ratio >= 0.90 else "suggested"
             corr = Correction(phrase, target, ratio, kind)
@@ -463,11 +498,20 @@ def _rejoin_compounds(
     return text, applied, suggested
 
 
+# A span may not reach across these: they join the parts of an address, and "example.com" is a
+# literal string rather than two words that happen to be adjacent.
+_ADDRESS_JOINERS = re.compile(r"[@./\\]")
+
+
+def _spans_address_punctuation(text: str, start: int, end: int) -> bool:
+    return bool(_ADDRESS_JOINERS.search(text[start:end]))
+
+
 def _inside_address(text: str, start: int, end: int) -> bool:
     """Is this token part of an email address, domain or path?
 
-    Vocabulary casing must not reach inside one: "erik@polysimulator.com" is a literal string,
-    and rewriting it to "erik@PolySimulator.com" produces an address that does not work.
+    Vocabulary casing must not reach inside one: "you@example.com" is a literal string,
+    and rewriting it to "you@Example.com" produces an address that does not work.
     """
     before = text[start - 1] if start > 0 else " "
     after = text[end] if end < len(text) else " "
@@ -553,6 +597,8 @@ def correct(
             for i in range(len(words) - n + 1):
                 if any(j in taken for j in range(i, i + n)):
                     continue
+                if _spans_address_punctuation(out, words[i][1], words[i + n - 1][2]):
+                    continue
                 phrase = out[words[i][1] : words[i + n - 1][2]]
                 target, ratio = _best(phrase.lower(), pool)
                 if not target:
@@ -584,12 +630,12 @@ def correct(
             # Known term — fix only the casing, which is what keywords are for.
             if token != canon[low]:
                 # Per-occurrence, because a global substitution triggered by a standalone
-                # "polysimulator" also rewrote the one inside erik@polysimulator.com.
+                # "example" also rewrote the one inside you@example.com.
                 changed = 0
 
-                def _case(m, _r=canon[low]):
+                def _case(m, _r=canon[low], _text=out):
                     nonlocal changed
-                    if _inside_address(out, m.start(), m.end()):
+                    if _inside_address(_text, m.start(), m.end()):
                         return m.group(0)
                     changed += 1
                     return _r
@@ -734,7 +780,7 @@ def model_review(
         if not (span and sugg and span.lower() != sugg.lower() and conf > 0):
             continue
         # Accept the suggestion if it is a vocabulary entry, or if every word of a multi-word
-        # suggestion that looks like a term is known (e.g. "session_id dedup").
+        # suggestion that looks like a term is known (e.g. "session_id lookup").
         parts = [w for w in sugg.split() if len(w) > 2]
         if sugg.lower() in known or (parts and all(w.lower() in known for w in parts)):
             out.append(Correction(span, sugg, conf, "model"))
