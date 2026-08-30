@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
-from .config import data_dir
+from .config import data_dir, write_private
 
 WORDLIST_PATHS = ("/usr/share/dict/words", "/usr/share/dict/linux.words")
 
@@ -202,10 +202,9 @@ def save_alias(wrong: str, right: str) -> Path:
         raise ValueError("both the misheard text and the correction are required")
     aliases = load_aliases()
     aliases[wrong.lower()] = right
-    p = alias_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(dict(sorted(aliases.items())), indent=1, ensure_ascii=False))
-    return p
+    return write_private(
+        alias_path(), json.dumps(dict(sorted(aliases.items())), indent=1, ensure_ascii=False)
+    )
 
 
 def forget_alias(wrong: str) -> bool:
@@ -213,7 +212,9 @@ def forget_alias(wrong: str) -> bool:
     if wrong.lower() not in aliases:
         return False
     aliases.pop(wrong.lower())
-    alias_path().write_text(json.dumps(dict(sorted(aliases.items())), indent=1, ensure_ascii=False))
+    write_private(
+        alias_path(), json.dumps(dict(sorted(aliases.items())), indent=1, ensure_ascii=False)
+    )
     return True
 
 
@@ -399,12 +400,8 @@ def write_pending(result: CorrectionResult, final_text: str) -> None:
         "applied": [c.as_dict() for c in result.applied],
         "suggested": [c.as_dict() for c in result.suggested],
     }
-    try:
-        p = pending_path()
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(payload, indent=1, ensure_ascii=False))
-    except OSError:
-        pass
+    with contextlib.suppress(OSError):
+        write_private(pending_path(), json.dumps(payload, indent=1, ensure_ascii=False))
 
 
 def read_pending() -> dict:

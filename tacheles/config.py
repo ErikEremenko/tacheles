@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import os
+import stat
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -94,6 +95,41 @@ DEFAULTS: dict[str, Any] = {
 # --------------------------------------------------------------------------- XDG paths
 
 
+def secure_dir(path: Path) -> Path:
+    """Create a directory only the user can read, and tighten it if it already exists.
+
+    Everything tacheles stores is private: transcripts of whatever was dictated, a vocabulary
+    that may name real people, and possibly the API key. A default-umask 0755 directory leaks
+    all of that to every other account on the machine.
+    """
+    path.mkdir(parents=True, exist_ok=True)
+    try:
+        if stat.S_IMODE(path.stat().st_mode) != 0o700:
+            path.chmod(0o700)
+    except OSError:
+        pass
+    return path
+
+
+def write_private(path: Path, text: str) -> Path:
+    """Write a file that is 0600 from the instant it exists.
+
+    Writing then chmod-ing leaves a window in which the contents are world-readable — which for
+    an API key is a real leak, not a theoretical one. os.open with the mode set avoids it.
+    """
+    secure_dir(path.parent)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:  # fdopen takes ownership of fd
+        fh.write(text)
+    # O_CREAT does not change the mode of a file that already exists, so enforce it.
+    try:
+        if stat.S_IMODE(path.stat().st_mode) != 0o600:
+            path.chmod(0o600)
+    except OSError:
+        pass
+    return path
+
+
 def _xdg(env: str, default: Path) -> Path:
     raw = os.environ.get(env)
     return Path(raw) if raw else default
@@ -118,9 +154,7 @@ def runtime_dir() -> Path:
     """
     raw = os.environ.get("XDG_RUNTIME_DIR")
     base = Path(raw) if raw else Path(f"/tmp/{APP}-{os.getuid()}")
-    d = base / APP
-    d.mkdir(parents=True, exist_ok=True, mode=0o700)
-    return d
+    return secure_dir(base / APP)
 
 
 def config_path() -> Path:

@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from .config import data_dir
+from .config import data_dir, secure_dir
 
 MAX_LINES = 5000
 
@@ -52,7 +52,7 @@ def append(entry: Entry) -> None:
     """Append one entry. Never raises — losing a log line must not fail a dictation."""
     p = history_path()
     with contextlib.suppress(OSError):
-        p.parent.mkdir(parents=True, exist_ok=True)
+        secure_dir(p.parent)
         with p.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(entry.as_dict(), ensure_ascii=False) + "\n")
         p.chmod(0o600)

@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from .config import Config, Profile, config_dir
+from .config import Config, Profile, config_dir, write_private
 
 # Rough per-minute USD prices, used only for the optional cost readout in `tacheles history`.
 # Wrong numbers here cost nothing but a cosmetic estimate; update as pricing changes.
@@ -158,11 +158,8 @@ def store_key_in_keyring(key: str) -> bool:
 
 
 def store_key_in_file(key: str) -> Path:
-    p = env_file()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(f"OPENAI_API_KEY={key}\n")
-    p.chmod(0o600)
-    return p
+    """Write the key to a file that is 0600 before it ever contains the key."""
+    return write_private(env_file(), f"OPENAI_API_KEY={key}\n")
 
 
 def find_api_key() -> tuple[str | None, str]:
