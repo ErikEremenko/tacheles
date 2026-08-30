@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 from . import __version__, audio, doctor, history, keys, output, session, transcribe
+from . import config as cfg_module
 from .config import (
     DEFAULTS,
     Config,
@@ -142,6 +143,53 @@ def cmd_reap(args, cfg: Config) -> int:
         s.notifier.error(f"Auto-stop failed: {exc}")
         return 1
     print(res.text)
+    return 0
+
+
+def cmd_calibrate(args, cfg: Config) -> int:
+    """Measure the ambient noise floor and set a silence threshold that suits this room.
+
+    A fixed default cannot work everywhere: the same microphone measured RMS 5 in a quiet room
+    and RMS 126 with a fan running. The guard exists only to avoid paying to transcribe silence,
+    so it is set conservatively above the measured floor - blocking real speech is far worse
+    than an occasional wasted fraction of a cent.
+    """
+    seconds = args.seconds
+    print(f"Stay quiet for {seconds} seconds while I measure the background noise…")
+    wav = session.runtime_dir() / "calibrate.wav"
+    pid = session.runtime_dir() / "calibrate.pid"
+    rec = audio.Recorder(
+        wav,
+        pid,
+        backend=cfg.audio.get("backend", "auto"),
+        rate=int(cfg.audio.get("rate", 16000)),
+        channels=int(cfg.audio.get("channels", 1)),
+        source=(cfg.audio.get("source") or None),
+        warmup_ms=int(cfg.audio.get("warmup_ms", 150)),
+    )
+    try:
+        rec.start()
+        for remaining in range(seconds, 0, -1):
+            print(f"  {remaining}… ", end="", flush=True)
+            time.sleep(1)
+        print()
+        result = rec.stop()
+    except audio.AudioError as exc:
+        return _err(str(exc))
+    finally:
+        with contextlib.suppress(OSError):
+            wav.unlink()
+
+    floor = result.rms
+    threshold = max(int(floor * 2.5), 25)
+    print(f"\nambient noise floor : RMS {floor} (peak {result.peak})")
+    print(f"silence threshold   : {threshold}")
+    if args.dry_run:
+        print("\n(dry run - nothing written)")
+        return 0
+    path = cfg_module.set_value("audio", "silence_rms", threshold)
+    print(f"written to {path}")
+    print("\nAnything quieter than this is treated as silence and never uploaded.")
     return 0
 
 
@@ -431,6 +479,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("file")
     sp.add_argument("-p", "--profile")
     sp.add_argument("-m", "--model")
+
+    sp = add("calibrate", cmd_calibrate, "measure room noise and set the silence threshold")
+    sp.add_argument("-s", "--seconds", type=int, default=3)
+    sp.add_argument("--dry-run", action="store_true", help="measure but do not write the config")
 
     add("doctor", cmd_doctor, "check the whole setup and explain any problems")
     add("models", cmd_models, "list transcription models available to your key")

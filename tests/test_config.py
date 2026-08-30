@@ -82,3 +82,48 @@ def test_unknown_explicit_profile_still_raises():
     except config.ConfigError:
         return
     raise AssertionError("an explicitly requested profile must fail loudly")
+
+
+def test_set_value_updates_in_place_and_preserves_other_keys(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text(
+        '# a comment\n[audio]\nrate = 16000\nsilence_rms = 30\n\n[general]\nprofile = "coding"\n'
+    )
+    config.set_value("audio", "silence_rms", 47, path=p)
+    out = p.read_text()
+    assert "silence_rms = 47" in out
+    assert "rate = 16000" in out  # sibling survives
+    assert 'profile = "coding"' in out  # other section survives
+    assert "# a comment" in out  # comments survive
+    import tomllib
+
+    assert tomllib.loads(out)["audio"]["silence_rms"] == 47
+
+
+def test_set_value_appends_missing_key_to_existing_section(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text("[audio]\nrate = 16000\n")
+    config.set_value("audio", "silence_rms", 99, path=p)
+    import tomllib
+
+    d = tomllib.loads(p.read_text())
+    assert d["audio"] == {"rate": 16000, "silence_rms": 99}
+
+
+def test_set_value_creates_a_missing_section(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('[general]\nprofile = "coding"\n')
+    config.set_value("audio", "silence_rms", 12, path=p)
+    import tomllib
+
+    d = tomllib.loads(p.read_text())
+    assert d["audio"]["silence_rms"] == 12
+    assert d["general"]["profile"] == "coding"
+
+
+def test_set_value_on_a_nonexistent_file(tmp_path):
+    p = tmp_path / "new.toml"
+    config.set_value("audio", "silence_rms", 5, path=p)
+    import tomllib
+
+    assert tomllib.loads(p.read_text())["audio"]["silence_rms"] == 5

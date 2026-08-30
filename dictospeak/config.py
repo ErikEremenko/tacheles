@@ -267,3 +267,40 @@ def resolve_profile(cfg: Config, override: str | None = None) -> Profile:
         if override:
             raise
         return Profile(name="(none)")
+
+
+def set_value(section: str, key: str, value, path: Path | None = None) -> Path:
+    """Persist one setting into the user's config.toml, preserving the rest of the file.
+
+    Updates the key in place when present, otherwise appends it under its section (creating the
+    section if needed). Deliberately text-based so comments and layout survive.
+    """
+    import re
+
+    p = path or config_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    text = p.read_text() if p.exists() else ""
+    rendered = (
+        f'"{value}"'
+        if isinstance(value, str)
+        else (str(value).lower() if isinstance(value, bool) else str(value))
+    )
+
+    sec_re = re.compile(rf"^\[{re.escape(section)}\]\s*$", re.M)
+    key_re = re.compile(rf"^(\s*{re.escape(key)}\s*=\s*).*$", re.M)
+
+    sec = sec_re.search(text)
+    if sec:
+        nxt = re.compile(r"^\[", re.M).search(text, sec.end())
+        end = nxt.start() if nxt else len(text)
+        block = text[sec.end() : end]
+        if key_re.search(block):
+            block = key_re.sub(rf"\g<1>{rendered}", block, count=1)
+        else:
+            block = block.rstrip("\n") + f"\n{key} = {rendered}\n\n"
+        text = text[: sec.end()] + block + text[end:]
+    else:
+        text = text.rstrip("\n") + f"\n\n[{section}]\n{key} = {rendered}\n"
+
+    p.write_text(text)
+    return p
