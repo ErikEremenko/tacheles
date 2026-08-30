@@ -33,6 +33,8 @@ import contextlib
 import difflib
 import json
 import re
+import shutil
+import subprocess
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -100,52 +102,82 @@ def english_words() -> frozenset[str]:
 HUNSPELL_DIRS = ("/usr/share/hunspell", "/usr/share/myspell")
 
 
-@lru_cache(maxsize=16)
-def hunspell_words(lang: str) -> frozenset[str]:
-    """Words from an installed hunspell dictionary for `lang` ("de", "ru", ...).
-
-    Returns an empty set when no dictionary is installed, which the caller treats as
-    "this language could not be verified" rather than "this word is not a word".
-    """
-    lang = lang.split("-")[0].split("_")[0].lower()
+@lru_cache(maxsize=1)
+def available_dictionaries() -> dict[str, str]:
+    """Map language code -> hunspell dictionary name, e.g. {"de": "de_DE", "ru": "ru_RU"}."""
+    # Without this, sorted() hands "en" to en_AG (Antigua) rather than en_US.
+    PREFERRED = {
+        "en": "en_US",
+        "de": "de_DE",
+        "ru": "ru_RU",
+        "fr": "fr_FR",
+        "es": "es_ES",
+        "it": "it_IT",
+        "pt": "pt_PT",
+        "nl": "nl_NL",
+        "pl": "pl_PL",
+    }
+    by_lang: dict[str, list[str]] = {}
     for d in HUNSPELL_DIRS:
         base = Path(d)
         if not base.is_dir():
             continue
-        for dic in sorted(base.glob(f"{lang}_*.dic")) + sorted(base.glob(f"{lang}.dic")):
-            try:
-                words = set()
-                for line in dic.read_text(encoding="utf-8", errors="ignore").splitlines()[1:]:
-                    # hunspell entries are "word/FLAGS"; the flags are irrelevant here.
-                    w = line.split("/", 1)[0].strip().lower()
-                    if w and not w.isdigit():
-                        words.add(w)
-                if words:
-                    return frozenset(words)
-            except OSError:
-                continue
-    return frozenset()
+        for dic in sorted(base.glob("*.dic")):
+            by_lang.setdefault(dic.stem.split("_")[0].lower(), []).append(dic.stem)
+
+    found: dict[str, str] = {}
+    for lang, names in by_lang.items():
+        for candidate in (PREFERRED.get(lang), f"{lang}_{lang.upper()}"):
+            if candidate and candidate in names:
+                found[lang] = candidate
+                break
+        else:
+            found[lang] = names[0]
+    return found
 
 
-def language_support(languages: tuple[str, ...]) -> tuple[frozenset[str], tuple[str, ...]]:
-    """Combined vocabulary of real words, and the languages we could NOT verify.
-
-    English always resolves via the system wordlist. Any other declared language needs an
-    installed hunspell dictionary; without one we cannot tell a legitimate German word from a
-    mistranscription, and must not auto-correct it.
-    """
-    words: set[str] = set(english_words())
+def resolve_dictionaries(languages: tuple[str, ...]) -> tuple[list[str], tuple[str, ...]]:
+    """Dictionary names for the declared languages, and the languages with no dictionary."""
+    have = available_dictionaries()
+    names: list[str] = []
     missing: list[str] = []
     for lang in languages:
         base = lang.split("-")[0].split("_")[0].lower()
-        if base == "en":
-            continue
-        got = hunspell_words(base)
-        if got:
-            words |= got
+        if base in have:
+            if have[base] not in names:
+                names.append(have[base])
         else:
             missing.append(base)
-    return frozenset(words), tuple(missing)
+    return names, tuple(missing)
+
+
+def spell_unknown(tokens: list[str], dictionaries: list[str]) -> frozenset[str] | None:
+    """Tokens hunspell does not recognise, or None if it could not be consulted.
+
+    Shelling out to hunspell rather than parsing its .dic files is the only correct option.
+    The files declare their own encoding (de_DE.dic is ISO-8859-1, so reading it as UTF-8
+    silently turns "müssen" into "mssen"), and German validity depends on affix and compounding
+    rules that live in the .aff file, not on a literal word list - hunspell accepts
+    "Gewerbeabmeldung" as a legitimate compound even though it appears in no .dic entry.
+    """
+    if not tokens or not dictionaries or not shutil.which("hunspell"):
+        return None
+    payload = "\n".join(dict.fromkeys(tokens)) + "\n"
+    try:
+        r = subprocess.run(
+            ["hunspell", "-d", ",".join(dictionaries), "-l"],
+            input=payload.encode("utf-8"),
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode not in (0, 1):
+        return None
+    return frozenset(
+        w.strip().lower() for w in r.stdout.decode("utf-8", "replace").splitlines() if w.strip()
+    )
 
 
 # --------------------------------------------------------------------------- aliases
@@ -235,7 +267,7 @@ def _is_inflection(token: str, target: str) -> bool:
 
 
 def _classify(
-    token: str, target: str, ratio: float, words: frozenset[str], unverified: bool
+    token: str, target: str, ratio: float, unknown: frozenset[str], unverified: bool
 ) -> str | None:
     """Decide whether a match is safe to apply, only worth suggesting, or neither.
 
@@ -248,10 +280,11 @@ def _classify(
         return None  # already correct apart from case, handled by the caller
     if _is_mere_extension(token, target) or _is_inflection(token, target):
         return None
-    if token.lower() in words:
-        # A real word in one of the speaker's languages. Never rewrite it unattended.
-        return "suggested" if ratio >= AUTO_RATIO else None
     if unverified:
+        # We could not check every declared language, so we have no grounds to rewrite.
+        return "suggested" if ratio >= AUTO_RATIO else None
+    if token.lower() not in unknown:
+        # The spell checker recognises it: a real word in one of the speaker's languages.
         return "suggested" if ratio >= AUTO_RATIO else None
     return "applied" if ratio >= AUTO_RATIO else "suggested"
 
@@ -271,8 +304,18 @@ def correct(
     if not text.strip():
         return CorrectionResult(text)
     aliases = load_aliases() if aliases is None else aliases
-    words, missing = language_support(languages or ("en",))
-    unverified = bool(missing)
+    langs = languages or ("en",)
+    dicts, missing = resolve_dictionaries(langs)
+    tokens = TOKEN_RE.findall(text)
+    unknown = spell_unknown(tokens, dicts)
+    if unknown is None:
+        # No hunspell. The English wordlist still works, but it can only speak for English,
+        # so anything multilingual drops to suggest-only.
+        ew = english_words()
+        unknown = frozenset(t.lower() for t in tokens if t.lower() not in ew)
+        unverified = bool(missing) or {x.split("-")[0].lower() for x in langs} != {"en"}
+    else:
+        unverified = bool(missing)
     canon, singles, multi = _index(vocab)
     applied: list[Correction] = []
     suggested: list[Correction] = []
@@ -294,7 +337,7 @@ def correct(
             target, ratio = _best(phrase.lower(), multi[n])
             if not target:
                 continue
-            kind = _classify(phrase, canon[target], ratio, words, unverified)
+            kind = _classify(phrase, canon[target], ratio, unknown, unverified)
             if kind is None:
                 continue
             corr = Correction(phrase, canon[target], ratio, kind)
@@ -321,7 +364,7 @@ def correct(
         target, ratio = _best(low, singles)
         if not target:
             continue
-        kind = _classify(token, canon[target], ratio, words, unverified)
+        kind = _classify(token, canon[target], ratio, unknown, unverified)
         if kind is None:
             continue
         corr = Correction(token, canon[target], ratio, kind)

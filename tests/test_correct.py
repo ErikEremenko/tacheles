@@ -127,17 +127,6 @@ def test_unicode_tokeniser_sees_cyrillic():
     assert "надо" in toks and "München" in toks
 
 
-def test_unverifiable_language_downgrades_auto_apply_to_suggestion():
-    """Judging German against an English wordlist inverted a legal term. Never again."""
-    vocab = ("Gewerbeanmeldung",)
-    spoken = "Wir müssen die Gewerbeabmeldung einreichen"
-    # German declared but no de dictionary installed -> must NOT rewrite
-    r = correct.correct(spoken, vocab, aliases={}, languages=("en", "de"))
-    assert "Gewerbeabmeldung" in r.text
-    assert not r.applied
-    assert any(c.after == "Gewerbeanmeldung" for c in r.suggested)
-
-
 def test_inflected_forms_are_not_corrected():
     vocab = ("адвокат", "Gewerbeanmeldung")
     r = correct.correct(
@@ -155,8 +144,53 @@ def test_is_inflection():
     assert correct._is_inflection("Supervisorenverband", "Supervisor") is False
 
 
-def test_language_support_reports_missing_dictionaries():
-    _, missing = correct.language_support(("en", "de", "ru"))
-    assert "de" in missing and "ru" in missing  # not installed on a stock Fedora
-    _, none_missing = correct.language_support(("en",))
-    assert none_missing == ()
+def test_resolve_dictionaries_prefers_the_canonical_variant():
+    have = correct.available_dictionaries()
+    if "en" in have:
+        assert have["en"] == "en_US"  # not en_AG, which sorts first alphabetically
+    if "de" in have:
+        assert have["de"] == "de_DE"
+
+
+def test_resolve_dictionaries_reports_languages_with_no_dictionary():
+    _, missing = correct.resolve_dictionaries(("en", "zz"))
+    assert "zz" in missing
+
+
+def test_unverifiable_language_downgrades_to_suggestion(monkeypatch):
+    """With a language we cannot spell-check, nothing may be rewritten unattended."""
+    monkeypatch.setattr(correct, "resolve_dictionaries", lambda langs: ([], ("de",)))
+    r = correct.correct(
+        "Wir müssen die Gewerbeabmeldung einreichen",
+        ("Gewerbeanmeldung",),
+        aliases={},
+        languages=("en", "de"),
+    )
+    assert "Gewerbeabmeldung" in r.text
+    assert not r.applied
+
+
+def test_hunspell_recognised_compound_is_never_auto_rewritten():
+    """Gewerbeabmeldung is a valid German compound formed by affix rules.
+
+    It appears in no .dic entry, so only hunspell itself can tell us it is a real word.
+    Getting this wrong turned "deregister a business" into "register a business".
+    """
+    if "de" not in correct.available_dictionaries():
+        return  # no German dictionary here; the monkeypatched test above covers the logic
+    r = correct.correct(
+        "Wir müssen die Gewerbeabmeldung einreichen",
+        ("Gewerbeanmeldung",),
+        aliases={},
+        languages=("en", "de"),
+    )
+    assert "Gewerbeabmeldung" in r.text
+    assert not r.applied
+    assert any(c.after == "Gewerbeanmeldung" for c in r.suggested)
+
+
+def test_genuine_error_still_auto_corrects_with_dictionaries_present():
+    r = correct.correct(
+        "redeploy through Dockploy", ("Dokploy",), aliases={}, languages=("en", "de", "ru")
+    )
+    assert "Dokploy" in r.text
