@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "tacheles"
 version = "0.1.0"
-description = "Push-to-talk system-wide dictation for Linux, powered by the OpenAI transcription API"
+description = "Push-to-talk dictation for Linux that knows your technical vocabulary and learns the words it gets wrong. OpenAI or fully local."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.11"
