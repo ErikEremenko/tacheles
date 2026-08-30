@@ -55,6 +55,12 @@ DEFAULTS: dict[str, Any] = {
         "enabled": True,
         "sound": True,
         "show_text": True,
+        # freedesktop sound-theme event ids; `dictospeak sounds` previews them.
+        # Empty string disables that individual cue.
+        "sound_start": "message-new-instant",
+        "sound_done": "complete",
+        "sound_error": "dialog-error",
+        "sound_cancel": "device-removed",
     },
     "output": {
         "paste_chord": "ctrl+v",

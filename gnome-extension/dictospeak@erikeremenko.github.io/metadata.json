@@ -1,0 +1,8 @@
+{
+  "uuid": "dictospeak@erikeremenko.github.io",
+  "name": "dictospeak",
+  "description": "Shows dictation state in the top bar: recording, transcribing, ready. Click to copy the last transcript or re-copy an earlier one.",
+  "shell-version": ["45", "46", "47", "48", "49", "50"],
+  "url": "https://github.com/ErikEremenko/dictospeak",
+  "version": 1
+}

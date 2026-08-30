@@ -60,6 +60,32 @@ layout. If you have a non-US layout configured, typed text comes out mangled. di
 and refuses rather than producing garbage. `paste` mode is unaffected, because only the Ctrl+V
 chord travels through the keyboard — the text itself goes via the clipboard.
 
+## Seeing what it is doing
+
+GNOME hides notification banners after a few seconds whatever expire-timeout you ask for, so a
+notification cannot tell you a recording is still running. The optional top-bar indicator can:
+
+```bash
+dictospeak install-indicator     # then log out and back in
+```
+
+It shows the state in the panel — microphone when idle, a red dot and a running timer while
+recording, an amber icon while transcribing, a green tick when the text is ready. Clicking it
+opens your recent transcripts; clicking one copies it again, and a middle click on the icon
+copies the newest without opening anything.
+
+That list matters more than it sounds. `wl-copy` holds the clipboard in a child process, so a
+session restart empties the clipboard even though the transcript was produced correctly. Nothing
+is ever lost — it is in the history either way:
+
+```bash
+dictospeak last --copy       # put the most recent transcript back on the clipboard
+dictospeak last -n 5         # or look at the last five
+```
+
+Audio cues are on by default. `dictospeak sounds` plays each one, and they are configurable
+under `[notify]`.
+
 ## Vocabulary profiles
 
 Profiles live in `~/.config/dictospeak/profiles/*.toml` and shadow the bundled ones.

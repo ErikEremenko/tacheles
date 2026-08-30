@@ -144,6 +144,11 @@ class Session:
             enabled=cfg.notify.get("enabled", True),
             sound=cfg.notify.get("sound", True),
             show_text=cfg.notify.get("show_text", True),
+            sounds={
+                k: cfg.notify.get(f"sound_{k}", "")
+                for k in ("start", "done", "error", "cancel")
+                if f"sound_{k}" in cfg.notify
+            },
         )
 
     # ------------------------------------------------------------------ start

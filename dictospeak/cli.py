@@ -300,6 +300,136 @@ def cmd_check(args, cfg: Config) -> int:
     return 0
 
 
+EXTENSION_UUID = "dictospeak@erikeremenko.github.io"
+
+
+def _extension_source() -> Path:
+    """The bundled extension, whether running from a checkout or an installed package."""
+    here = Path(__file__).resolve().parent
+    for candidate in (
+        here / "gnome-extension" / EXTENSION_UUID,
+        here.parent / "gnome-extension" / EXTENSION_UUID,
+    ):
+        if (candidate / "metadata.json").exists():
+            return candidate
+    raise FileNotFoundError("bundled GNOME extension not found")
+
+
+def cmd_install_indicator(args, cfg: Config) -> int:
+    """Install the top-bar indicator.
+
+    A notification cannot show that a recording is in progress: GNOME hides banners after a few
+    seconds whatever expire-timeout you ask for. A panel button can, and it also gives the
+    transcripts somewhere to live that outlasts the clipboard.
+    """
+    import shutil as _shutil
+
+    if not keys.is_gnome():
+        return _err("the indicator is a GNOME Shell extension; this is not a GNOME session")
+    try:
+        src = _extension_source()
+    except FileNotFoundError as exc:
+        return _err(str(exc))
+
+    dest = Path.home() / ".local/share/gnome-shell/extensions" / EXTENSION_UUID
+    if args.uninstall:
+        subprocess.run(
+            ["gnome-extensions", "disable", EXTENSION_UUID], capture_output=True, check=False
+        )
+        enabled = keys._parse_gvariant_list(keys._get("org.gnome.shell", "enabled-extensions"))
+        if EXTENSION_UUID in enabled:
+            enabled.remove(EXTENSION_UUID)
+            keys._set("org.gnome.shell", "enabled-extensions", keys._to_gvariant_list(enabled))
+        if dest.exists():
+            _shutil.rmtree(dest)
+            print(f"removed {dest}")
+        else:
+            print("not installed")
+        return 0
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        _shutil.rmtree(dest)
+    _shutil.copytree(src, dest)
+    print(f"installed to {dest}")
+
+    r = subprocess.run(
+        ["gnome-extensions", "enable", EXTENSION_UUID], capture_output=True, check=False
+    )
+    if r.returncode == 0:
+        print(f"enabled {EXTENSION_UUID}")
+    else:
+        # A running Wayland shell only scans for extensions at startup, so it does not yet know
+        # this one exists and `gnome-extensions enable` fails. Writing the UUID straight into
+        # the enabled list means it comes up enabled at the next login with nothing more to do.
+        # (org.gnome.Shell.Extensions.ReloadExtension exists but is deprecated and errors out.)
+        enabled = keys._parse_gvariant_list(keys._get("org.gnome.shell", "enabled-extensions"))
+        if EXTENSION_UUID not in enabled:
+            enabled.append(EXTENSION_UUID)
+            keys._set("org.gnome.shell", "enabled-extensions", keys._to_gvariant_list(enabled))
+        print("queued to enable at next login")
+
+    state = subprocess.run(
+        ["gnome-extensions", "info", EXTENSION_UUID], capture_output=True, check=False
+    )
+    info = state.stdout.decode("utf-8", "replace")
+    if "State: ACTIVE" in info:
+        print("\nThe microphone icon is in your top bar now.")
+    else:
+        print("\nGNOME on Wayland only scans for new extensions when the shell starts, and")
+        print("cannot be told to reload. Log out and back in — it will come up enabled.")
+        print(f"Then check with: gnome-extensions info {EXTENSION_UUID}")
+    return 0
+
+
+def cmd_last(args, cfg: Config) -> int:
+    """Print or re-copy the most recent transcript.
+
+    Recovery path for the case where the clipboard lost it: wl-copy holds the selection in a
+    child process, so a session restart empties the clipboard even though the transcript was
+    produced correctly.
+    """
+    rows = history.tail(max(1, args.n))
+    if not rows:
+        return _err("no transcripts yet")
+    if args.n > 1 and not args.copy:
+        for r in rows:
+            ts = time.strftime("%H:%M", time.localtime(r.get("ts", 0)))
+            print(f"{ts}  {r.get('text', '')}")
+        return 0
+    text = rows[-1].get("text", "")
+    if args.copy:
+        if output.copy_to_clipboard(text) and output.copy_to_clipboard(text, primary=True):
+            print(f"copied {len(text)} characters to the clipboard")
+            return 0
+        return _err("could not reach a clipboard tool")
+    print(text)
+    return 0
+
+
+def cmd_sounds(args, cfg: Config) -> int:
+    """Play each cue so you can tell them apart and pick different ones."""
+    from . import notify as notify_mod
+
+    order = [
+        ("start", "recording started"),
+        ("done", "transcript ready"),
+        ("cancel", "recording cancelled"),
+        ("error", "something failed"),
+    ]
+    for key, what in order:
+        event = cfg.notify.get(f"sound_{key}", "")
+        if not event:
+            print(f"  {key:7s} disabled")
+            continue
+        print(f"  {key:7s} {event:22s} {what}")
+        notify_mod.play(event)
+        time.sleep(1.2)
+    print("\nChange them with `dictospeak config edit` under [notify].")
+    print("Available names: ls /usr/share/sounds/freedesktop/stereo/")
+    return 0
+
+
 def cmd_doctor(args, cfg: Config) -> int:
     return doctor.run(cfg)
 
@@ -591,6 +721,17 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("check", cmd_check, "run the corrector over text without dictating")
     sp.add_argument("text", nargs="?", help="text to check (default: stdin)")
     sp.add_argument("-p", "--profile")
+
+    sp = add("last", cmd_last, "print or re-copy the most recent transcript")
+    sp.add_argument("-n", type=int, default=1, help="how many to show")
+    sp.add_argument("-c", "--copy", action="store_true", help="copy it to the clipboard")
+
+    sp = add(
+        "install-indicator", cmd_install_indicator, "install the GNOME top-bar recording indicator"
+    )
+    sp.add_argument("--uninstall", action="store_true")
+
+    add("sounds", cmd_sounds, "play each audio cue so you can tell them apart")
 
     add("doctor", cmd_doctor, "check the whole setup and explain any problems")
     add("models", cmd_models, "list transcription models available to your key")

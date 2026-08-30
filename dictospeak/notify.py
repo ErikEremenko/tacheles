@@ -69,10 +69,30 @@ def play(event: str) -> None:
 class Notifier:
     """Notifications that update one bubble in place across processes."""
 
-    def __init__(self, enabled: bool = True, sound: bool = True, show_text: bool = True) -> None:
+    def __init__(
+        self,
+        enabled: bool = True,
+        sound: bool = True,
+        show_text: bool = True,
+        sounds: dict[str, str] | None = None,
+    ) -> None:
         self.enabled = enabled and bool(shutil.which("notify-send"))
         self.sound = sound
         self.show_text = show_text
+        self.sounds = {
+            "start": SOUND_START,
+            "done": SOUND_DONE,
+            "error": SOUND_ERROR,
+            "cancel": SOUND_CANCEL,
+            **(sounds or {}),
+        }
+
+    def _cue(self, key: str) -> None:
+        if not self.sound:
+            return
+        event = self.sounds.get(key)
+        if event:
+            play(event)
 
     def _send(
         self,
@@ -114,8 +134,7 @@ class Notifier:
             icon=ICON_BUSY,
             timeout_ms=0,
         )
-        if self.sound:
-            play(SOUND_START)
+        self._cue("start")
 
     def transcribing(self, seconds: float) -> None:
         self._send("⏳ Transcribing…", f"{seconds:.1f}s of audio", icon=ICON_BUSY, timeout_ms=0)
@@ -131,13 +150,11 @@ class Notifier:
             "type": "✓ Typed",
         }.get(mode, "✓ Dictation ready")
         self._send(summary, body, icon=ICON_IDLE, timeout_ms=4000)
-        if self.sound:
-            play(SOUND_DONE)
+        self._cue("done")
 
     def cancelled(self) -> None:
         self._send("Dictation cancelled", "", icon=ICON_IDLE, timeout_ms=2000)
-        if self.sound:
-            play(SOUND_CANCEL)
+        self._cue("cancel")
 
     def error(self, message: str) -> None:
         self._send(
@@ -148,8 +165,7 @@ class Notifier:
             transient=False,
             timeout_ms=8000,
         )
-        if self.sound:
-            play(SOUND_ERROR)
+        self._cue("error")
 
     def info(self, summary: str, body: str = "") -> None:
         self._send(summary, body, timeout_ms=4000)

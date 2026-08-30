@@ -1,0 +1,32 @@
+/* The panel button is the only always-visible surface, so state has to read at a glance:
+   colour for what is happening, a timer for how long it has been happening. */
+.dictospeak-indicator {
+  spacing: 5px;
+}
+.dictospeak-icon-recording {
+  color: #e0563f;
+}
+.dictospeak-icon-transcribing {
+  color: #d99a2b;
+}
+.dictospeak-icon-ready {
+  color: #4caf7d;
+}
+.dictospeak-timer {
+  font-feature-settings: "tnum";
+  font-size: 0.9em;
+  padding-left: 2px;
+}
+.dictospeak-timer-recording {
+  color: #e0563f;
+}
+/* Recording is the one state worth an animation: it is the state you can forget you are in. */
+.dictospeak-pulse {
+  transition-duration: 900ms;
+}
+.dictospeak-history-item {
+  max-width: 460px;
+}
+.dictospeak-history-empty {
+  font-style: italic;
+}
