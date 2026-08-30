@@ -1,0 +1,394 @@
+"""OpenAI transcription: credentials, model selection, the request, and optional clean-up.
+
+The API surface here was verified against the installed ``openai`` SDK rather than from memory.
+``audio.transcriptions.create`` accepts, among others: ``file``, ``model``, ``prompt``,
+``keywords``, ``language``, ``languages``, ``response_format``, ``temperature``,
+``chunking_strategy``, ``include``, ``stream``.
+
+``keywords`` is a first-class list of vocabulary hints, which is a better fit for technical
+dictation than stuffing terms into ``prompt``. Not every model accepts every parameter, so
+requests degrade automatically: if the API rejects a parameter, we drop it and retry rather than
+failing the dictation.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from .config import Config, Profile, config_dir
+
+# Rough per-minute USD prices, used only for the optional cost readout in `dictospeak history`.
+# Wrong numbers here cost nothing but a cosmetic estimate; update as pricing changes.
+PRICE_PER_MIN = {
+    "gpt-transcribe": 0.0045,
+    "gpt-4o-transcribe": 0.006,
+    "gpt-4o-mini-transcribe": 0.003,
+    "whisper-1": 0.006,
+}
+
+# Which optional parameters each model actually accepts. Sending an unsupported one is a hard 400,
+# so requests are built from this table rather than sending everything and hoping.
+#   * `keywords` and `languages` are exclusive to the gpt-transcribe family (new with that model).
+#   * `language` (string) and `languages` (array) must NEVER both be sent.
+#   * whisper-1 is the only model supporting verbose_json / srt / vtt and word timestamps.
+MODEL_CAPS: dict[str, frozenset[str]] = {
+    "gpt-transcribe": frozenset({"prompt", "keywords", "languages", "temperature", "stream"}),
+    "gpt-4o-transcribe": frozenset({"prompt", "language", "temperature", "stream"}),
+    "gpt-4o-mini-transcribe": frozenset({"prompt", "language", "temperature", "stream"}),
+    "gpt-4o-mini-transcribe-2025-12-15": frozenset({"prompt", "language", "temperature", "stream"}),
+    "gpt-4o-transcribe-diarize": frozenset({"language", "temperature", "stream"}),
+    "whisper-1": frozenset({"prompt", "language", "temperature"}),
+}
+# Unknown/future models: assume the conservative universal set and let the drop-retry sort it out.
+DEFAULT_CAPS = frozenset({"prompt", "language", "temperature"})
+
+# Preference order when the configured model is not available to this key.
+MODEL_PREFERENCE = ("gpt-transcribe", "gpt-4o-transcribe", "gpt-4o-mini-transcribe", "whisper-1")
+
+
+def caps_for(model: str) -> frozenset[str]:
+    return MODEL_CAPS.get(model, DEFAULT_CAPS)
+
+
+def sanitise_keywords(words) -> list[str]:
+    """Keywords must be single-line and free of angle brackets."""
+    out: list[str] = []
+    for w in words:
+        w = str(w).replace("\r", " ").replace("\n", " ").replace("<", "").replace(">", "").strip()
+        if w and w not in out:
+            out.append(w)
+    return out
+
+
+# Parameters we will strip and retry without, in the order we give them up.
+OPTIONAL_PARAMS = ("keywords", "languages", "temperature", "language", "prompt")
+
+_KEYRING_ATTRS = ("service", "dictospeak", "key", "openai")
+
+
+class TranscribeError(RuntimeError):
+    pass
+
+
+class MissingCredentials(TranscribeError):
+    pass
+
+
+@dataclass(frozen=True)
+class TranscriptResult:
+    text: str
+    model: str
+    audio_seconds: float
+    latency_s: float
+    dropped_params: tuple[str, ...] = ()
+    postprocessed: bool = False
+
+    @property
+    def estimated_cost_usd(self) -> float | None:
+        rate = PRICE_PER_MIN.get(self.model)
+        return None if rate is None else rate * self.audio_seconds / 60.0
+
+
+# --------------------------------------------------------------------------- credentials
+
+
+def env_file() -> Path:
+    return config_dir() / "env"
+
+
+def _key_from_env_file() -> str | None:
+    p = env_file()
+    if not p.exists():
+        return None
+    try:
+        for line in p.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[len("export ") :]
+            k, _, v = line.partition("=")
+            if k.strip() == "OPENAI_API_KEY":
+                return v.strip().strip('"').strip("'") or None
+    except OSError:
+        return None
+    return None
+
+
+def _key_from_keyring() -> str | None:
+    """Read the key from the GNOME keyring via secret-tool, if it is stored and unlocked."""
+    import shutil
+
+    if not shutil.which("secret-tool"):
+        return None
+    try:
+        out = subprocess.run(
+            ["secret-tool", "lookup", *_KEYRING_ATTRS],
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    key = out.stdout.decode("utf-8", "replace").strip()
+    return key or None
+
+
+def store_key_in_keyring(key: str) -> bool:
+    import shutil
+
+    if not shutil.which("secret-tool"):
+        return False
+    try:
+        r = subprocess.run(
+            ["secret-tool", "store", "--label=dictospeak OpenAI API key", *_KEYRING_ATTRS],
+            input=key.encode(),
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0
+
+
+def store_key_in_file(key: str) -> Path:
+    p = env_file()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(f"OPENAI_API_KEY={key}\n")
+    p.chmod(0o600)
+    return p
+
+
+def find_api_key() -> tuple[str | None, str]:
+    """Return (key, where_it_came_from).
+
+    Order matters: a hotkey-launched process inherits almost nothing, so the on-disk and keyring
+    sources have to work without a login shell.
+    """
+    if key := os.environ.get("OPENAI_API_KEY"):
+        return key, "environment"
+    if key := _key_from_env_file():
+        return key, str(env_file())
+    if key := _key_from_keyring():
+        return key, "gnome-keyring"
+    return None, "not found"
+
+
+def get_client(cfg: Config):
+    from openai import OpenAI
+
+    key, origin = find_api_key()
+    if not key:
+        raise MissingCredentials(
+            "No OpenAI API key found. Run `dictospeak auth login` to store one, or set OPENAI_API_KEY."
+        )
+    kwargs = {
+        "api_key": key,
+        "timeout": float(cfg.openai.get("timeout", 120)),
+        "max_retries": int(cfg.openai.get("max_retries", 3)),
+    }
+    if base := cfg.openai.get("base_url"):
+        kwargs["base_url"] = base
+    client = OpenAI(**kwargs)
+    client._dictospeak_key_origin = origin  # noqa: SLF001  (surfaced by `dictospeak doctor`)
+    return client
+
+
+# --------------------------------------------------------------------------- model choice
+
+
+def list_available_models(client) -> list[str]:
+    try:
+        return sorted(m.id for m in client.models.list())
+    except Exception as exc:  # noqa: BLE001 - surfaced to the user, never fatal
+        raise TranscribeError(f"Could not list models: {exc}") from exc
+
+
+def transcription_models(client) -> list[str]:
+    """Model ids that look like transcription models and are visible to this key."""
+    pat = re.compile(r"(transcribe|whisper)", re.I)
+    return [m for m in list_available_models(client) if pat.search(m)]
+
+
+def resolve_model(client, preferred: str, fallbacks: list[str]) -> str:
+    """Pick the first candidate the key can actually see, else trust the preferred name.
+
+    We never hard-fail here: /v1/models can be restricted for some keys, and in that case
+    optimistically trying the preferred model gives a better error than refusing to start.
+    """
+    try:
+        visible = set(list_available_models(client))
+    except TranscribeError:
+        return preferred
+    if not visible:
+        return preferred
+    for cand in [preferred, *fallbacks, *MODEL_PREFERENCE]:
+        if cand in visible:
+            return cand
+    return preferred
+
+
+# --------------------------------------------------------------------------- transcription
+
+
+def _build_params(cfg: Config, profile: Profile, model: str) -> dict:
+    """Build the request body using only parameters this model accepts."""
+    caps = caps_for(model)
+    params: dict = {"model": model, "response_format": "json"}
+
+    lang = (profile.language or cfg.openai.get("language") or "").strip()
+    if lang:
+        # Exactly one of these, never both.
+        if "languages" in caps:
+            params["languages"] = [lang]
+        elif "language" in caps:
+            params["language"] = lang
+
+    if profile.prompt and "prompt" in caps:
+        params["prompt"] = profile.prompt.strip()
+
+    if profile.keywords and "keywords" in caps:
+        params["keywords"] = sanitise_keywords(profile.keywords)
+
+    temp = cfg.openai.get("temperature")
+    if temp is not None and "temperature" in caps:
+        params["temperature"] = float(temp)
+    return params
+
+
+def _usage_seconds(resp) -> float | None:
+    """Read audio duration from the response.
+
+    `usage` is a discriminated union: gpt-transcribe returns type="duration" with `.seconds`,
+    while the gpt-4o-* models return type="tokens". Branching here avoids an AttributeError
+    when the model changes.
+    """
+    usage = getattr(resp, "usage", None)
+    if usage is None:
+        return None
+    if getattr(usage, "type", None) == "duration":
+        secs = getattr(usage, "seconds", None)
+        return float(secs) if secs is not None else None
+    return None
+
+
+_UNSUPPORTED = re.compile(
+    r"(unsupported|unknown|unrecognized|not supported|invalid).{0,40}(parameter|argument|field)"
+    r"|parameter.{0,30}(is not supported|not allowed)",
+    re.I,
+)
+
+
+def _offending_param(message: str, candidates: tuple[str, ...]) -> str | None:
+    for p in candidates:
+        if re.search(rf"\b{re.escape(p)}\b", message):
+            return p
+    return None
+
+
+def transcribe_file(
+    client, path: Path, cfg: Config, profile: Profile, model: str | None = None
+) -> TranscriptResult:
+    """Upload one audio file and return the transcript.
+
+    Retries with progressively fewer optional parameters when the API rejects one, so a model
+    that does not support ``keywords`` (or ``temperature``) still produces a transcript.
+    """
+    from openai import BadRequestError
+
+    chosen = model or resolve_model(
+        client,
+        cfg.openai.get("model", "gpt-transcribe"),
+        list(cfg.openai.get("fallback_models", [])),
+    )
+    params = _build_params(cfg, profile, chosen)
+    dropped: list[str] = []
+
+    started = time.monotonic()
+    last_exc: Exception | None = None
+    for _ in range(len(OPTIONAL_PARAMS) + 1):
+        try:
+            with path.open("rb") as fh:
+                resp = client.audio.transcriptions.create(file=fh, **params)
+        except BadRequestError as exc:
+            msg = str(getattr(exc, "message", "") or exc)
+            victim = _offending_param(msg, OPTIONAL_PARAMS) if _UNSUPPORTED.search(msg) else None
+            if victim is None:
+                victim = _offending_param(msg, OPTIONAL_PARAMS)
+            if victim and victim in params:
+                params.pop(victim)
+                dropped.append(victim)
+                last_exc = exc
+                continue
+            raise TranscribeError(f"OpenAI rejected the request: {msg}") from exc
+        except Exception as exc:  # noqa: BLE001 - normalised for the caller
+            raise TranscribeError(_friendly_error(exc)) from exc
+
+        text = (getattr(resp, "text", None) or "").strip()
+        return TranscriptResult(
+            text=text,
+            model=chosen,
+            # Prefer the server's own duration accounting; the caller substitutes the locally
+            # measured WAV length when the model bills in tokens instead of seconds.
+            audio_seconds=_usage_seconds(resp) or 0.0,
+            latency_s=time.monotonic() - started,
+            dropped_params=tuple(dropped),
+        )
+
+    raise TranscribeError(f"Transcription failed after dropping {dropped}: {last_exc}")
+
+
+def _friendly_error(exc: Exception) -> str:
+    import openai
+
+    if isinstance(exc, openai.AuthenticationError):
+        return "OpenAI rejected the API key. Check `dictospeak auth status`."
+    if isinstance(exc, openai.PermissionDeniedError):
+        return "This API key is not allowed to use that model. Try `dictospeak models`."
+    if isinstance(exc, openai.RateLimitError):
+        return "Rate limited or out of credit — check your OpenAI billing."
+    if isinstance(exc, openai.APIConnectionError):
+        return "Could not reach api.openai.com — check your network."
+    if isinstance(exc, openai.APITimeoutError):
+        return "OpenAI timed out. Try a shorter recording or raise openai.timeout."
+    return f"{type(exc).__name__}: {exc}"
+
+
+# --------------------------------------------------------------------------- post-processing
+
+DEFAULT_POSTPROCESS = (
+    "You clean up dictated text. Fix punctuation, capitalisation and obvious transcription "
+    "slips in technical terms. Remove filler words and false starts. Preserve the speaker's "
+    "wording and meaning otherwise — never answer, summarise or add content. "
+    "Reply with the cleaned text only, no preamble and no quotes."
+)
+
+
+def postprocess_text(client, text: str, cfg: Config, profile: Profile) -> tuple[str, bool]:
+    """Optionally run a cheap model over the transcript to tidy it. Never fatal."""
+    settings = {**cfg.postprocess, **(profile.postprocess or {})}
+    if not settings.get("enabled") or not text.strip():
+        return text, False
+    instructions = (settings.get("instructions") or DEFAULT_POSTPROCESS).strip()
+    if profile.keywords:
+        instructions += "\n\nPreferred spellings: " + ", ".join(profile.keywords[:120])
+    try:
+        resp = client.chat.completions.create(
+            model=settings.get("model", "gpt-4o-mini"),
+            messages=[
+                {"role": "system", "content": instructions},
+                {"role": "user", "content": text},
+            ],
+            temperature=0,
+            timeout=30,
+        )
+        cleaned = (resp.choices[0].message.content or "").strip()
+    except Exception:  # noqa: BLE001 - a failed tidy-up must not lose the transcript
+        return text, False
+    return (cleaned or text), bool(cleaned)

@@ -1,0 +1,41 @@
+name = "coding"
+description = "Dictating prompts for coding agents, code review notes, and technical writing."
+language = "en"
+
+prompt = """
+Technical software-development dictation by a single speaker. The speaker is describing
+programming tasks, writing prompts for AI coding agents, and discussing code.
+Expect identifiers, CLI commands, file paths, package names and acronyms.
+Keep technical terms in their canonical casing (e.g. TypeScript, PostgreSQL, pnpm, macOS).
+Render spoken punctuation naturally. Remove filler words and false starts.
+"""
+
+# Passed to the API as first-class `keywords` hints (not stuffed into the prompt).
+keywords = [
+  # Agents & AI tooling
+  "Claude", "Claude Code", "Codex", "OpenAI", "Anthropic", "GitHub Copilot", "Cursor",
+  "LLM", "prompt", "token", "embedding", "RAG", "MCP", "agentic", "subagent",
+  # Platforms
+  "GitHub", "GitLab", "Bitbucket", "Docker", "Kubernetes", "Podman", "Terraform",
+  "Vercel", "Netlify", "Supabase", "Cloudflare", "AWS", "GCP", "Azure",
+  # Languages & runtimes
+  "Python", "TypeScript", "JavaScript", "Rust", "Golang", "Bash", "SQL", "C++",
+  "Node", "Deno", "Bun", "WASM",
+  # Frameworks
+  "FastAPI", "Django", "Flask", "Pydantic", "SQLAlchemy", "React", "Next.js", "Svelte",
+  "Vue", "Tailwind", "Astro", "Vite", "Express",
+  # Data
+  "PostgreSQL", "Postgres", "Redis", "SQLite", "MongoDB", "Kafka", "Parquet",
+  "DuckDB", "pandas", "NumPy", "Polars",
+  # Tooling
+  "pytest", "ruff", "mypy", "uv", "pipx", "pnpm", "npm", "yarn", "webpack", "esbuild",
+  "eslint", "prettier", "git", "rebase", "cherry-pick", "monorepo", "CI", "CD",
+  # Protocol & infra
+  "API", "SDK", "CLI", "REST", "GraphQL", "gRPC", "WebSocket", "JSON", "YAML", "TOML",
+  "OAuth", "JWT", "CORS", "TLS", "regex", "middleware", "webhook", "idempotent",
+  # Linux desktop
+  "Fedora", "GNOME", "Wayland", "PipeWire", "systemd", "dnf", "Flatpak", "D-Bus", "XDG",
+]
+
+[postprocess]
+enabled = false

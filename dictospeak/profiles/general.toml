@@ -1,0 +1,15 @@
+name = "general"
+description = "Everyday dictation: email, chat, notes, documents."
+language = "en"
+
+# Free-form context given to the model. Steers style, not just vocabulary.
+prompt = """
+Natural spoken English dictated by a single speaker. Produce clean, readable prose with
+correct sentence-case capitalisation and punctuation. Remove filler words (um, uh, like,
+you know) and false starts. Do not add content the speaker did not say.
+"""
+
+keywords = []
+
+[postprocess]
+enabled = false

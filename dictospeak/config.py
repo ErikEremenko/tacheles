@@ -1,0 +1,269 @@
+"""Configuration, vocabulary profiles and XDG paths.
+
+Config is TOML, read from ``$XDG_CONFIG_HOME/dictospeak/config.toml`` and deep-merged over DEFAULTS,
+so a user file only needs the keys it actually overrides and new keys in future versions pick up
+sane defaults without migration.
+
+Profiles are separate TOML files that carry the language, the free-form ``prompt`` and the
+``keywords`` list handed to the transcription API. A profile may ``inherits`` another, which
+concatenates keyword lists — that is how ``projects`` extends ``coding``.
+"""
+
+from __future__ import annotations
+
+import copy
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+APP = "dictospeak"
+
+DEFAULTS: dict[str, Any] = {
+    "general": {
+        "profile": "general",
+        "output_mode": "auto",  # auto | clipboard | paste | type
+        "history": True,
+    },
+    "openai": {
+        "model": "gpt-transcribe",
+        # Tried in order if the preferred model is not available to this key.
+        "fallback_models": ["gpt-4o-transcribe", "gpt-4o-mini-transcribe", "whisper-1"],
+        "language": "",  # empty means auto-detect
+        "timeout": 120.0,
+        "max_retries": 3,
+        "temperature": 0.0,
+        "base_url": "",
+    },
+    "audio": {
+        "backend": "auto",  # auto | pw-record | parecord | arecord
+        "rate": 16000,
+        "channels": 1,
+        "source": "",  # empty means the system default source
+        "warmup_ms": 150,
+        # Cost/runaway safety: a forgotten recording is stopped automatically.
+        "max_seconds": 300,
+        # What to do when max_seconds is hit: "transcribe" keeps the audio captured so far,
+        # "discard" throws it away without spending anything.
+        "max_seconds_action": "transcribe",
+        "encode": "auto",  # auto | wav | opus
+        "opus_bitrate": 32,
+        "silence_rms": 30,
+    },
+    "notify": {
+        "enabled": True,
+        "sound": True,
+        "show_text": True,
+    },
+    "output": {
+        "paste_chord": "ctrl+v",
+        "terminal_paste_chord": "ctrl+shift+v",
+        "trailing_space": True,
+        "type_delay_ms": 4,
+        "restore_clipboard": False,
+    },
+    "postprocess": {
+        "enabled": False,
+        "model": "gpt-4o-mini",
+        "instructions": "",
+    },
+}
+
+
+# --------------------------------------------------------------------------- XDG paths
+
+
+def _xdg(env: str, default: Path) -> Path:
+    raw = os.environ.get(env)
+    return Path(raw) if raw else default
+
+
+def config_dir() -> Path:
+    return _xdg("XDG_CONFIG_HOME", Path.home() / ".config") / APP
+
+
+def data_dir() -> Path:
+    return _xdg("XDG_DATA_HOME", Path.home() / ".local/share") / APP
+
+
+def state_dir() -> Path:
+    return _xdg("XDG_STATE_HOME", Path.home() / ".local/state") / APP
+
+
+def runtime_dir() -> Path:
+    """Short-lived per-session files: state, pid, socket, the in-flight WAV.
+
+    Falls back to a private directory under /tmp when XDG_RUNTIME_DIR is unset (ssh, cron).
+    """
+    raw = os.environ.get("XDG_RUNTIME_DIR")
+    base = Path(raw) if raw else Path(f"/tmp/{APP}-{os.getuid()}")
+    d = base / APP
+    d.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return d
+
+
+def config_path() -> Path:
+    return config_dir() / "config.toml"
+
+
+def user_profile_dir() -> Path:
+    return config_dir() / "profiles"
+
+
+def bundled_profile_dir() -> Path:
+    """Profiles shipped inside the package (installed alongside the module)."""
+    return Path(__file__).resolve().parent / "profiles"
+
+
+# --------------------------------------------------------------------------- config
+
+
+def _deep_merge(base: dict, over: dict) -> dict:
+    out = copy.deepcopy(base)
+    for k, v in over.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _deep_merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+class ConfigError(RuntimeError):
+    pass
+
+
+@dataclass
+class Config:
+    data: dict[str, Any] = field(default_factory=lambda: copy.deepcopy(DEFAULTS))
+    source_path: Path | None = None
+
+    def __getitem__(self, section: str) -> dict[str, Any]:
+        return self.data[section]
+
+    def get(self, section: str, key: str, default: Any = None) -> Any:
+        return self.data.get(section, {}).get(key, default)
+
+    # Convenience accessors used all over the codebase.
+    @property
+    def general(self) -> dict[str, Any]:
+        return self.data["general"]
+
+    @property
+    def openai(self) -> dict[str, Any]:
+        return self.data["openai"]
+
+    @property
+    def audio(self) -> dict[str, Any]:
+        return self.data["audio"]
+
+    @property
+    def notify(self) -> dict[str, Any]:
+        return self.data["notify"]
+
+    @property
+    def output(self) -> dict[str, Any]:
+        return self.data["output"]
+
+    @property
+    def postprocess(self) -> dict[str, Any]:
+        return self.data["postprocess"]
+
+
+def load_config(path: Path | None = None) -> Config:
+    p = path or config_path()
+    if not p.exists():
+        return Config(copy.deepcopy(DEFAULTS), None)
+    try:
+        user = tomllib.loads(p.read_text())
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise ConfigError(f"Could not read config {p}: {exc}") from exc
+    return Config(_deep_merge(DEFAULTS, user), p)
+
+
+# --------------------------------------------------------------------------- profiles
+
+
+@dataclass(frozen=True)
+class Profile:
+    name: str
+    description: str = ""
+    language: str = ""
+    prompt: str = ""
+    keywords: tuple[str, ...] = ()
+    postprocess: dict[str, Any] = field(default_factory=dict)
+    path: Path | None = None
+
+
+def profile_search_paths() -> list[Path]:
+    """User profiles shadow bundled ones of the same name."""
+    return [user_profile_dir(), bundled_profile_dir()]
+
+
+def list_profiles() -> dict[str, Path]:
+    found: dict[str, Path] = {}
+    # Iterate lowest-priority first so user profiles overwrite bundled entries.
+    for d in reversed(profile_search_paths()):
+        if not d.is_dir():
+            continue
+        for f in sorted(d.glob("*.toml")):
+            found[f.stem] = f
+    return found
+
+
+def _read_profile_file(path: Path) -> dict[str, Any]:
+    try:
+        return tomllib.loads(path.read_text())
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise ConfigError(f"Could not read profile {path}: {exc}") from exc
+
+
+def load_profile(name: str, _seen: frozenset[str] = frozenset()) -> Profile:
+    """Load a profile, resolving ``inherits`` chains and merging keyword lists."""
+    if name in _seen:
+        raise ConfigError(f"Profile inheritance cycle involving {name!r}")
+    profiles = list_profiles()
+    if name not in profiles:
+        known = ", ".join(sorted(profiles)) or "none found"
+        raise ConfigError(f"Unknown profile {name!r}. Available: {known}")
+
+    path = profiles[name]
+    raw = _read_profile_file(path)
+
+    parent_kw: tuple[str, ...] = ()
+    parent_prompt = ""
+    if parent_name := raw.get("inherits"):
+        parent = load_profile(str(parent_name), _seen | {name})
+        parent_kw = parent.keywords
+        parent_prompt = parent.prompt
+
+    own_kw = [str(k) for k in raw.get("keywords", [])]
+    # Parent keywords first, de-duplicated, order preserved.
+    merged: list[str] = []
+    for k in [*parent_kw, *own_kw]:
+        if k not in merged:
+            merged.append(k)
+
+    return Profile(
+        name=str(raw.get("name", name)),
+        description=str(raw.get("description", "")),
+        language=str(raw.get("language", "")),
+        prompt=str(raw.get("prompt", "") or parent_prompt).strip(),
+        keywords=tuple(merged),
+        postprocess=dict(raw.get("postprocess", {})),
+        path=path,
+    )
+
+
+def resolve_profile(cfg: Config, override: str | None = None) -> Profile:
+    """Pick the profile named on the command line, else the configured default.
+
+    Falls back to an empty in-memory profile rather than failing a dictation outright.
+    """
+    name = override or cfg.general.get("profile") or "general"
+    try:
+        return load_profile(name)
+    except ConfigError:
+        if override:
+            raise
+        return Profile(name="(none)")

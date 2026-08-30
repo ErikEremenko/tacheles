@@ -1,0 +1,489 @@
+"""Command line interface."""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from . import __version__, audio, doctor, history, keys, output, session, transcribe
+from .config import (
+    DEFAULTS,
+    Config,
+    ConfigError,
+    config_path,
+    list_profiles,
+    load_config,
+    resolve_profile,
+)
+
+
+def _err(msg: str) -> int:
+    print(f"dictospeak: {msg}", file=sys.stderr)
+    return 1
+
+
+def launcher_command() -> str:
+    """Absolute command line for hotkeys.
+
+    A GNOME shortcut runs with the session's PATH, not a login shell's, so the path must be
+    absolute and must not depend on a virtualenv being "activated".
+    """
+    candidate = Path(sys.executable).parent / "dictospeak"
+    if candidate.exists():
+        return str(candidate)
+    if found := shutil.which("dictospeak"):
+        return found
+    return f"{sys.executable} -m dictospeak"
+
+
+# --------------------------------------------------------------------------- commands
+
+
+def cmd_toggle(args, cfg: Config) -> int:
+    s = session.Session(cfg)
+    try:
+        result = s.toggle(args.profile)
+    except session.SessionError as exc:
+        s.notifier.error(str(exc))
+        return _err(str(exc))
+    except (transcribe.TranscribeError, audio.AudioError) as exc:
+        s.notifier.error(str(exc))
+        return _err(str(exc))
+    if result is None:
+        print("recording… press the hotkey again to transcribe")
+        return 0
+    res, delivery = result
+    print(res.text)
+    print(
+        f"\n[{res.model} · {res.audio_seconds:.1f}s audio · {res.latency_s:.1f}s · {delivery.detail}]",
+        file=sys.stderr,
+    )
+    return 0
+
+
+def cmd_start(args, cfg: Config) -> int:
+    s = session.Session(cfg)
+    try:
+        st = s.start(args.profile)
+    except (session.SessionError, audio.AudioError) as exc:
+        return _err(str(exc))
+    print(f"recording (profile: {st.profile})")
+    return 0
+
+
+def cmd_stop(args, cfg: Config) -> int:
+    s = session.Session(cfg)
+    try:
+        res, delivery = s.stop(args.profile)
+    except (session.SessionError, transcribe.TranscribeError, audio.AudioError) as exc:
+        s.notifier.error(str(exc))
+        return _err(str(exc))
+    print(res.text)
+    print(f"\n[{res.model} · {res.audio_seconds:.1f}s · {delivery.detail}]", file=sys.stderr)
+    return 0
+
+
+def cmd_cancel(args, cfg: Config) -> int:
+    s = session.Session(cfg)
+    print("cancelled" if s.cancel() else "nothing to cancel")
+    return 0
+
+
+def cmd_status(args, cfg: Config) -> int:
+    st = session.Session(cfg).status()
+    if args.json:
+        print(json.dumps(st))
+    else:
+        print(
+            f"{st['state']}"
+            + (
+                f" · {st['elapsed']:.1f}s · profile {st['profile']}"
+                if st["state"] != "idle"
+                else ""
+            )
+        )
+    return 0
+
+
+def cmd_reap(args, cfg: Config) -> int:
+    """Hidden watchdog: auto-stop a recording that has run past the configured limit.
+
+    Spawned detached when a recording starts. It re-checks the live state before acting, so it
+    can never interfere with a later recording that happens to reuse the same PID.
+    """
+    deadline = time.monotonic() + args.after
+    while time.monotonic() < deadline:
+        time.sleep(1.0)
+        st = session.read_state()
+        if st.state != session.RECORDING or st.pid != args.pid:
+            return 0  # finished normally, or a different recording — nothing to do
+    st = session.read_state()
+    if st.state != session.RECORDING or st.pid != args.pid:
+        return 0
+
+    action = cfg.audio.get("max_seconds_action", "transcribe")
+    s = session.Session(cfg)
+    limit_txt = f"{args.after // 60}m{args.after % 60:02d}s"
+    if action == "discard":
+        s.cancel()
+        s.notifier.info("Recording auto-stopped", f"Hit the {limit_txt} safety limit; discarded.")
+        return 0
+    s.notifier.info("Recording auto-stopped", f"Hit the {limit_txt} safety limit; transcribing.")
+    try:
+        res, delivery = s.stop()
+    except Exception as exc:  # noqa: BLE001
+        s.notifier.error(f"Auto-stop failed: {exc}")
+        return 1
+    print(res.text)
+    return 0
+
+
+def cmd_transcribe(args, cfg: Config) -> int:
+    path = Path(args.file).expanduser()
+    if not path.exists():
+        return _err(f"no such file: {path}")
+    profile = resolve_profile(cfg, args.profile)
+    try:
+        client = transcribe.get_client(cfg)
+        res = transcribe.transcribe_file(client, path, cfg, profile, model=args.model)
+        text, _ = transcribe.postprocess_text(client, res.text, cfg, profile)
+    except transcribe.TranscribeError as exc:
+        return _err(str(exc))
+    print(text)
+    if res.dropped_params:
+        print(f"[dropped unsupported params: {', '.join(res.dropped_params)}]", file=sys.stderr)
+    print(f"[{res.model} · {res.latency_s:.1f}s]", file=sys.stderr)
+    return 0
+
+
+def cmd_doctor(args, cfg: Config) -> int:
+    return doctor.run(cfg)
+
+
+def cmd_models(args, cfg: Config) -> int:
+    try:
+        client = transcribe.get_client(cfg)
+        models = transcribe.transcription_models(client)
+    except (transcribe.TranscribeError, transcribe.MissingCredentials) as exc:
+        return _err(str(exc))
+    chosen = transcribe.resolve_model(
+        client, cfg.openai.get("model"), list(cfg.openai.get("fallback_models", []))
+    )
+    for m in models:
+        price = transcribe.PRICE_PER_MIN.get(m)
+        cost = f"${price:.4f}/min" if price else ""
+        print(f"{'*' if m == chosen else ' '} {m:38s} {cost}")
+    print("\n* = selected", file=sys.stderr)
+    return 0
+
+
+def cmd_profiles(args, cfg: Config) -> int:
+    default = cfg.general.get("profile")
+    for name, path in sorted(list_profiles().items()):
+        p = resolve_profile(cfg, name)
+        mark = "*" if name == default else " "
+        print(f"{mark} {name:12s} {len(p.keywords):4d} keywords  {p.description}")
+        if args.verbose:
+            print(f"    {path}")
+    return 0
+
+
+def cmd_history(args, cfg: Config) -> int:
+    if args.totals:
+        t = history.totals()
+        mins = t["audio_seconds"] / 60
+        print(f"{t['count']} dictations · {mins:.1f} minutes · ~${t['cost_usd']:.2f}")
+        return 0
+    rows = history.tail(args.n)
+    if not rows:
+        print("no history yet")
+        return 0
+    for r in rows:
+        ts = time.strftime("%Y-%m-%d %H:%M", time.localtime(r.get("ts", 0)))
+        text = (r.get("text") or "").replace("\n", " ")
+        if not args.full and len(text) > 100:
+            text = text[:97] + "…"
+        print(f"{ts}  {r.get('audio_seconds', 0):5.1f}s  {text}")
+    return 0
+
+
+def cmd_auth(args, cfg: Config) -> int:
+    if args.action == "status":
+        key, origin = transcribe.find_api_key()
+        if not key:
+            print("no API key found")
+            print("  set one with: dictospeak auth login")
+            return 1
+        print(f"key …{key[-4:]} from {origin}")
+        return 0
+    if args.action == "logout":
+        removed = []
+        if shutil.which("secret-tool"):
+            subprocess.run(
+                ["secret-tool", "clear", *transcribe._KEYRING_ATTRS],  # noqa: SLF001
+                capture_output=True,
+                check=False,
+            )
+            removed.append("keyring")
+        if transcribe.env_file().exists():
+            transcribe.env_file().unlink()
+            removed.append(str(transcribe.env_file()))
+        print("removed: " + (", ".join(removed) or "nothing"))
+        return 0
+
+    # login
+    key = args.key
+    if not key:
+        import getpass
+
+        try:
+            key = getpass.getpass("OpenAI API key (input hidden): ").strip()
+        except (EOFError, KeyboardInterrupt):
+            return _err("cancelled")
+    if not key:
+        return _err("no key given")
+
+    where = args.store
+    if where == "auto":
+        where = "keyring" if shutil.which("secret-tool") else "file"
+    if where == "keyring" and transcribe.store_key_in_keyring(key):
+        print("stored in the GNOME keyring")
+    else:
+        p = transcribe.store_key_in_file(key)
+        print(f"stored in {p} (mode 0600)")
+
+    # Verify it actually works rather than reporting success blindly.
+    try:
+        os.environ.pop("OPENAI_API_KEY", None)
+        client = transcribe.get_client(cfg)
+        models = transcribe.transcription_models(client)
+        print(f"verified — {len(models)} transcription models available")
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"stored, but the key did not work: {exc}")
+    return 0
+
+
+def cmd_config(args, cfg: Config) -> int:
+    if args.action == "path":
+        print(config_path())
+        return 0
+    if args.action == "show":
+        print(json.dumps(cfg.data, indent=2))
+        return 0
+    if args.action == "init":
+        p = config_path()
+        if p.exists() and not args.force:
+            return _err(f"{p} already exists (use --force to overwrite)")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(_default_config_toml())
+        print(f"wrote {p}")
+        return 0
+    if args.action == "edit":
+        p = config_path()
+        if not p.exists():
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(_default_config_toml())
+        editor = os.environ.get("EDITOR") or "nano"
+        subprocess.run([editor, str(p)], check=False)
+        return 0
+    return _err("unknown config action")
+
+
+def _default_config_toml() -> str:
+    lines = [
+        "# dictospeak configuration — every key below is the built-in default.",
+        "# Delete anything you do not want to override.",
+        "",
+    ]
+    for section, values in DEFAULTS.items():
+        lines.append(f"[{section}]")
+        for k, v in values.items():
+            if isinstance(v, str):
+                lines.append(f'{k} = "{v}"')
+            elif isinstance(v, bool):
+                lines.append(f"{k} = {str(v).lower()}")
+            elif isinstance(v, list):
+                inner = ", ".join(f'"{x}"' for x in v)
+                lines.append(f"{k} = [{inner}]")
+            else:
+                lines.append(f"{k} = {v}")
+        lines.append("")
+    return "\n".join(lines)
+
+
+DEFAULT_HOTKEYS = [
+    ("toggle", "<Super>space", "toggle", None, "Dictate (default profile)"),
+    ("coding", "<Super><Alt>c", "toggle", "coding", "Dictate with coding vocabulary"),
+    ("projects", "<Super><Alt>p", "toggle", "projects", "Dictate with project vocabulary"),
+    ("cancel", "<Super><Alt>Escape", "cancel", None, "Cancel the current recording"),
+]
+
+
+def cmd_install_hotkeys(args, cfg: Config) -> int:
+    cmd = launcher_command()
+    bindings = []
+    for key, accel, sub, profile, label in DEFAULT_HOTKEYS:
+        if args.only and key not in args.only:
+            continue
+        line = f"{cmd} {sub}"
+        if profile:
+            line += f" --profile {profile}"
+        bindings.append(keys.Binding(key=key, binding=accel, command=line, label=label))
+    if not bindings:
+        return _err("nothing to install")
+    try:
+        notes = keys.install(bindings, rebind_input_switch=not args.keep_input_switch)
+    except keys.HotkeyError as exc:
+        return _err(str(exc))
+    for n in notes:
+        print(f"  {n}")
+    print()
+    for b in bindings:
+        print(f"  {b.binding:22s} {b.label}")
+    print("\nHotkeys are live immediately — no logout needed.")
+    return 0
+
+
+def cmd_uninstall_hotkeys(args, cfg: Config) -> int:
+    try:
+        for n in keys.uninstall():
+            print(f"  {n}")
+    except keys.HotkeyError as exc:
+        return _err(str(exc))
+    return 0
+
+
+def cmd_hotkeys(args, cfg: Config) -> int:
+    try:
+        rows = keys.status()
+    except keys.HotkeyError as exc:
+        return _err(str(exc))
+    if not rows:
+        print("no dictospeak hotkeys installed — run: dictospeak install-hotkeys")
+        return 0
+    for r in rows:
+        print(f"  {r['binding']:22s} {r['command']}")
+    return 0
+
+
+def cmd_setup_paste(args, cfg: Config) -> int:
+    """Explain (and optionally perform) the one-time setup for automatic pasting."""
+    inj, reasons = output.detect_injector()
+    if inj:
+        print(f"Auto-paste already works via {inj.name}.")
+        return 0
+    safe, why = output.typing_is_layout_safe()
+    print("Automatic pasting on GNOME Wayland needs ydotool, which injects through /dev/uinput.")
+    print()
+    print("Run these once:")
+    print("    sudo dnf install -y ydotool")
+    print("    systemctl --user enable --now ydotoold")
+    print()
+    print("Then set the mode:")
+    print('    dictospeak config edit      # general.output_mode = "paste"')
+    print()
+    if not safe:
+        print(f"Note: {why}")
+        print("      Pasting is still safe (only Ctrl+V travels through the keyboard);")
+        print('      only output_mode = "type" would be affected.')
+    return 0
+
+
+# --------------------------------------------------------------------------- parser
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="dictospeak",
+        description="Push-to-talk dictation for Linux, powered by the OpenAI transcription API.",
+    )
+    p.add_argument("--version", action="version", version=f"dictospeak {__version__}")
+    p.add_argument("--config", type=Path, help="use an alternate config file")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    def add(name, fn, help_, **kw):
+        sp = sub.add_parser(name, help=help_, **kw)
+        sp.set_defaults(func=fn)
+        return sp
+
+    sp = add("toggle", cmd_toggle, "start recording, or stop and transcribe")
+    sp.add_argument("-p", "--profile", help="vocabulary profile to use")
+
+    sp = add("start", cmd_start, "start recording")
+    sp.add_argument("-p", "--profile")
+
+    sp = add("stop", cmd_stop, "stop recording and transcribe")
+    sp.add_argument("-p", "--profile")
+
+    add("cancel", cmd_cancel, "discard the current recording")
+
+    sp = add("status", cmd_status, "show whether a recording is in progress")
+    sp.add_argument("--json", action="store_true")
+
+    sp = add("transcribe", cmd_transcribe, "transcribe an existing audio file")
+    sp.add_argument("file")
+    sp.add_argument("-p", "--profile")
+    sp.add_argument("-m", "--model")
+
+    add("doctor", cmd_doctor, "check the whole setup and explain any problems")
+    add("models", cmd_models, "list transcription models available to your key")
+
+    sp = add("profiles", cmd_profiles, "list vocabulary profiles")
+    sp.add_argument("-v", "--verbose", action="store_true")
+
+    sp = add("history", cmd_history, "show recent transcripts")
+    sp.add_argument("-n", type=int, default=20)
+    sp.add_argument("--full", action="store_true", help="do not truncate")
+    sp.add_argument("--totals", action="store_true", help="show usage and estimated spend")
+
+    sp = add("auth", cmd_auth, "store or check your OpenAI API key")
+    sp.add_argument("action", choices=["login", "status", "logout"], nargs="?", default="status")
+    sp.add_argument("--key", help="pass the key directly (otherwise prompted, hidden)")
+    sp.add_argument("--store", choices=["auto", "keyring", "file"], default="auto")
+
+    sp = add("config", cmd_config, "show or edit configuration")
+    sp.add_argument("action", choices=["show", "path", "edit", "init"], nargs="?", default="show")
+    sp.add_argument("--force", action="store_true")
+
+    sp = add("install-hotkeys", cmd_install_hotkeys, "register the GNOME keyboard shortcuts")
+    sp.add_argument("--only", nargs="*", help="install only these (toggle coding projects cancel)")
+    sp.add_argument(
+        "--keep-input-switch",
+        action="store_true",
+        help="do not move GNOME's input-source shortcut off Super+Space",
+    )
+
+    add("uninstall-hotkeys", cmd_uninstall_hotkeys, "remove the shortcuts and restore GNOME's")
+    add("hotkeys", cmd_hotkeys, "show installed shortcuts")
+    add("setup-paste", cmd_setup_paste, "explain how to enable automatic pasting")
+
+    sp = add("_reap", cmd_reap, argparse.SUPPRESS)
+    sp.add_argument("--pid", type=int, required=True)
+    sp.add_argument("--after", type=int, required=True)
+
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        cfg = load_config(args.config)
+    except ConfigError as exc:
+        return _err(str(exc))
+    try:
+        return args.func(args, cfg)
+    except KeyboardInterrupt:
+        return 130
+    except transcribe.MissingCredentials as exc:
+        return _err(str(exc))
+    except BrokenPipeError:
+        with contextlib.suppress(OSError):
+            sys.stdout.close()
+        return 0

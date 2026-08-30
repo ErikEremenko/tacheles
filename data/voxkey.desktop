@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=dictospeak
+GenericName=Dictation
+Comment=Push-to-talk dictation powered by the OpenAI transcription API
+Exec=dictospeak toggle
+Icon=audio-input-microphone
+Terminal=false
+Categories=Utility;Accessibility;AudioVideo;
+Keywords=dictation;speech;voice;transcription;
+NoDisplay=false

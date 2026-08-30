@@ -1,0 +1,157 @@
+"""`dictospeak doctor` — one command that explains exactly why dictation will or will not work."""
+
+from __future__ import annotations
+
+import os
+import shutil
+
+from . import audio, keys, output, transcribe
+from .config import Config, config_path, list_profiles, resolve_profile, runtime_dir
+
+OK, WARN, BAD = "✓", "!", "✗"
+
+
+def _line(mark: str, label: str, detail: str = "") -> str:
+    return f"  {mark} {label}" + (f" — {detail}" if detail else "")
+
+
+def run(cfg: Config) -> int:
+    out: list[str] = []
+    problems = 0
+    warnings = 0
+
+    out.append("Session")
+    session = os.environ.get("XDG_SESSION_TYPE", "unknown")
+    desktop = os.environ.get("XDG_CURRENT_DESKTOP", "unknown")
+    out.append(_line(OK, f"{desktop} on {session}"))
+    out.append(_line(OK, f"runtime dir {runtime_dir()}"))
+
+    out.append("")
+    out.append("Audio capture")
+    backends = audio.available_backends()
+    if backends:
+        out.append(
+            _line(
+                OK,
+                f"recorder: {backends[0]}",
+                f"also available: {', '.join(backends[1:]) or 'none'}",
+            )
+        )
+    else:
+        problems += 1
+        out.append(_line(BAD, "no recorder", "dnf install pipewire-utils"))
+    src = cfg.audio.get("source") or "system default"
+    out.append(_line(OK, f"source: {src}", f"{cfg.audio.get('rate')} Hz mono"))
+    limit = int(cfg.audio.get("max_seconds", 300) or 0)
+    if limit:
+        act = cfg.audio.get("max_seconds_action", "transcribe")
+        out.append(_line(OK, f"auto-stop after {limit // 60}m {limit % 60}s", f"then {act}"))
+    else:
+        warnings += 1
+        out.append(
+            _line(WARN, "auto-stop disabled", "a forgotten recording will run until cancelled")
+        )
+    if shutil.which("ffmpeg"):
+        out.append(_line(OK, "ffmpeg present", "long clips uploaded as Opus"))
+    else:
+        out.append(_line(WARN, "no ffmpeg", "long clips upload as raw WAV (slower)"))
+
+    out.append("")
+    out.append("Credentials")
+    key, origin = transcribe.find_api_key()
+    if key:
+        out.append(_line(OK, f"API key from {origin}", f"…{key[-4:]}"))
+    else:
+        problems += 1
+        out.append(_line(BAD, "no API key", "run: dictospeak auth login"))
+
+    out.append("")
+    out.append("Model")
+    if key:
+        try:
+            client = transcribe.get_client(cfg)
+            models = transcribe.transcription_models(client)
+            chosen = transcribe.resolve_model(
+                client, cfg.openai.get("model"), list(cfg.openai.get("fallback_models", []))
+            )
+            out.append(_line(OK, f"will use {chosen}"))
+            caps = sorted(transcribe.caps_for(chosen))
+            out.append(_line(OK, "supported params", ", ".join(caps)))
+            if models:
+                out.append(
+                    _line(OK, f"{len(models)} transcription models visible", ", ".join(models[:6]))
+                )
+        except Exception as exc:  # noqa: BLE001
+            problems += 1
+            out.append(_line(BAD, "could not reach the API", str(exc)[:120]))
+    else:
+        out.append(_line(WARN, "skipped", "no API key to check with"))
+
+    out.append("")
+    out.append("Text delivery")
+    if output.clipboard_tool():
+        out.append(_line(OK, "clipboard", " ".join(output.clipboard_tool())))
+    else:
+        problems += 1
+        out.append(_line(BAD, "no clipboard tool", "dnf install wl-clipboard"))
+    injector, reasons = output.detect_injector()
+    for name, why in reasons:
+        out.append(_line(OK if why.startswith("ok") else WARN, name, why))
+    mode = cfg.general.get("output_mode", "auto")
+    if injector is None:
+        warnings += 1
+        out.append(
+            _line(
+                WARN,
+                f"mode {mode} → clipboard only",
+                "text is copied; press Ctrl+V yourself. Run `dictospeak setup-paste` to auto-paste.",
+            )
+        )
+    else:
+        out.append(_line(OK, f"mode {mode} → auto-paste via {injector.name}"))
+    safe, why = output.typing_is_layout_safe()
+    out.append(_line(OK if safe else WARN, "keyboard layout", why))
+    if not safe:
+        warnings += 1
+
+    out.append("")
+    out.append("Profiles")
+    for name in sorted(list_profiles()):
+        try:
+            p = resolve_profile(cfg, name)
+            marker = " (default)" if name == cfg.general.get("profile") else ""
+            out.append(_line(OK, f"{name}{marker}", f"{len(p.keywords)} keywords"))
+        except Exception as exc:  # noqa: BLE001
+            problems += 1
+            out.append(_line(BAD, name, str(exc)[:80]))
+
+    out.append("")
+    out.append("Hotkeys")
+    try:
+        if keys.is_gnome():
+            installed = keys.status()
+            if installed:
+                for b in installed:
+                    out.append(_line(OK, b["binding"], b["command"]))
+            else:
+                warnings += 1
+                out.append(_line(WARN, "none installed", "run: dictospeak install-hotkeys"))
+        else:
+            out.append(_line(WARN, "not GNOME", "bind commands manually; see docs/HOTKEYS.md"))
+    except Exception as exc:  # noqa: BLE001
+        out.append(_line(WARN, "could not read hotkeys", str(exc)[:80]))
+
+    out.append("")
+    out.append(
+        f"Config: {config_path()}" + ("" if config_path().exists() else "  (using defaults)")
+    )
+    print("\n".join(out))
+    print()
+    if problems:
+        print(f"{problems} problem(s) will stop dictation from working.")
+        return 1
+    if warnings:
+        print(f"Ready. {warnings} warning(s) — dictation works, see above for what is degraded.")
+        return 0
+    print("Ready.")
+    return 0
