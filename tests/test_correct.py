@@ -215,3 +215,55 @@ def test_casing_fix_with_an_odd_canonical_form():
     vocab = (r"Foo\1Bar",)
     r = correct.correct(r"foo\1bar x", vocab, aliases={}, languages=("en",))
     assert "\\1" in r.text or r.text.startswith("foo")  # never raises, never mangles
+
+
+COMPOUND_VOCAB = ("FastAPI", "PostgreSQL", "WebSocket", "Redis", "Kubernetes", "pnpm", "Grafana")
+
+
+def test_rejoins_a_compound_the_model_split_apart():
+    """The commonest technical mistranscription: one word heard as two."""
+    r = correct.correct(
+        "deploy the fast API service", COMPOUND_VOCAB, aliases={}, languages=("en",)
+    )
+    assert "FastAPI" in r.text
+    assert "fast API" not in r.text
+
+
+def test_rejoins_across_a_near_miss():
+    r = correct.correct(
+        "run it against postgres SQL now", COMPOUND_VOCAB, aliases={}, languages=("en",)
+    )
+    assert "PostgreSQL" in r.text
+
+
+def test_rejoin_finds_spans_that_do_not_align_to_word_pairs():
+    """A non-overlapping regex silently misses this; the window must overlap."""
+    r = correct.correct(
+        "check the web socket in Grafana", COMPOUND_VOCAB, aliases={}, languages=("en",)
+    )
+    assert "WebSocket" in r.text
+
+
+def test_rejoin_does_not_corrupt_surrounding_text():
+    """Replacing while iterating stale offsets produced 'pPostgreSQLand'."""
+    r = correct.correct(
+        "run pytest against postgres SQL and check the web socket in Grafana",
+        COMPOUND_VOCAB,
+        aliases={},
+        languages=("en",),
+    )
+    assert "against PostgreSQL and check" in r.text
+    assert "pPostgreSQL" not in r.text
+
+
+def test_rejoin_leaves_ordinary_english_alone():
+    r = correct.correct(
+        "the fast car and the web page load slowly", COMPOUND_VOCAB, aliases={}, languages=("en",)
+    )
+    assert r.text == "the fast car and the web page load slowly"
+
+
+def test_rejoin_does_not_suggest_a_term_plus_its_neighbour():
+    """'to kubernetes' is Kubernetes plus a preposition, not a split compound."""
+    r = correct.correct("deploy to Kubernetes now", COMPOUND_VOCAB, aliases={}, languages=("en",))
+    assert not any(c.before.lower().startswith("to ") for c in r.suggested)

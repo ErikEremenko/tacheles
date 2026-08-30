@@ -11,6 +11,23 @@ from .config import Config, config_path, list_profiles, resolve_profile, runtime
 OK, WARN, BAD = "✓", "!", "✗"
 
 
+def _probe_local(base_url: str) -> tuple[bool, str]:
+    """Is a local transcription server actually listening? A TCP connect is enough."""
+    import socket
+    from urllib.parse import urlparse
+
+    try:
+        u = urlparse(base_url)
+        host = u.hostname or "127.0.0.1"
+        port = u.port or (443 if u.scheme == "https" else 80)
+        with socket.create_connection((host, port), timeout=2):
+            return True, ""
+    except OSError as exc:
+        return False, f"nothing listening on {base_url} ({exc.__class__.__name__})"
+    except Exception as exc:  # noqa: BLE001
+        return False, str(exc)[:60]
+
+
 def _line(mark: str, label: str, detail: str = "") -> str:
     return f"  {mark} {label}" + (f" — {detail}" if detail else "")
 
@@ -57,13 +74,31 @@ def run(cfg: Config) -> int:
         out.append(_line(WARN, "no ffmpeg", "long clips upload as raw WAV (slower)"))
 
     out.append("")
-    out.append("Credentials")
-    key, origin = transcribe.find_api_key(cfg)
-    if key:
-        out.append(_line(OK, f"API key from {origin}", f"…{key[-4:]}"))
+    out.append("Transcription backend")
+    if transcribe.using_local(cfg):
+        url = cfg.data.get("local", {}).get("base_url", "")
+        out.append(_line(OK, "local", f"{url} — audio never leaves this machine"))
+        reachable, why = _probe_local(url)
+        if reachable:
+            out.append(_line(OK, "server reachable"))
+        else:
+            problems += 1
+            out.append(_line(BAD, "server unreachable", why))
     else:
-        problems += 1
-        out.append(_line(BAD, "no API key", "run: tacheles auth login"))
+        out.append(_line(OK, "OpenAI", "audio is uploaded to api.openai.com"))
+
+    out.append("")
+    out.append("Credentials")
+    if transcribe.using_local(cfg):
+        out.append(_line(OK, "not needed", "the local backend does not use an API key"))
+        key = "local"
+    else:
+        key, origin = transcribe.find_api_key(cfg)
+        if key:
+            out.append(_line(OK, f"API key from {origin}", f"…{key[-4:]}"))
+        else:
+            problems += 1
+            out.append(_line(BAD, "no API key", "run: tacheles auth login"))
 
     out.append("")
     out.append("Model")

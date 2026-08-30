@@ -51,7 +51,14 @@ DEFAULT_CAPS = frozenset({"prompt", "language", "temperature"})
 MODEL_PREFERENCE = ("gpt-transcribe", "gpt-4o-transcribe", "gpt-4o-mini-transcribe", "whisper-1")
 
 
-def caps_for(model: str) -> frozenset[str]:
+# A local server implements whatever it implements. whisper.cpp accepts prompt/language and
+# ignores the rest; assuming more gets a 400 and a failed dictation.
+LOCAL_CAPS = frozenset({"prompt", "language", "temperature"})
+
+
+def caps_for(model: str, local: bool = False) -> frozenset[str]:
+    if local:
+        return LOCAL_CAPS
     return MODEL_CAPS.get(model, DEFAULT_CAPS)
 
 
@@ -207,8 +214,36 @@ def find_api_key(cfg: Config | None = None) -> tuple[str | None, str]:
     return None, "not found"
 
 
+def using_local(cfg: Config) -> bool:
+    return str(cfg.data.get("transcription", {}).get("backend", "openai")).lower() == "local"
+
+
+def local_model(cfg: Config) -> str:
+    return str(cfg.data.get("local", {}).get("model") or "whisper-1")
+
+
 def get_client(cfg: Config):
+    """Build the API client.
+
+    A local backend is the same client pointed at a different base_url: whisper.cpp's server,
+    faster-whisper-server, Speaches and LocalAI all implement /v1/audio/transcriptions. That is
+    why local support costs almost nothing here — and why the vocabulary and correction layers,
+    which are the parts that actually make dictation usable for technical speech, work exactly
+    the same with a local model. If anything they matter more, because small local models are
+    worse at rare terms than gpt-transcribe is.
+    """
     from openai import OpenAI
+
+    if using_local(cfg):
+        local = cfg.data.get("local", {})
+        client = OpenAI(
+            api_key=str(local.get("api_key") or "local"),
+            base_url=str(local.get("base_url") or "http://127.0.0.1:8080/v1"),
+            timeout=float(local.get("timeout", 300)),
+            max_retries=int(cfg.openai.get("max_retries", 3)),
+        )
+        client._voxkey_key_origin = "local backend (no key needed)"  # noqa: SLF001
+        return client
 
     key, origin = find_api_key(cfg)
     if not key:
@@ -266,7 +301,7 @@ def resolve_model(client, preferred: str, fallbacks: list[str]) -> str:
 
 def _build_params(cfg: Config, profile: Profile, model: str) -> dict:
     """Build the request body using only parameters this model accepts."""
-    caps = caps_for(model)
+    caps = caps_for(model, local=using_local(cfg))
     params: dict = {"model": model, "response_format": "json"}
 
     langs = [x.strip() for x in profile.languages if x.strip()]

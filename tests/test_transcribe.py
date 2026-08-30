@@ -203,3 +203,43 @@ def test_environment_still_wins(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-fromenv")
     got, origin = transcribe.find_api_key(cfg)
     assert got == "sk-fromenv" and origin == "environment"
+
+
+def test_local_backend_is_detected():
+    cfg = config.load_config()
+    assert transcribe.using_local(cfg) is False
+    cfg.data["transcription"]["backend"] = "local"
+    assert transcribe.using_local(cfg) is True
+
+
+def test_local_backend_omits_parameters_no_local_server_implements():
+    """whisper.cpp and friends accept prompt/language and 400 on the rest."""
+    cfg = config.load_config()
+    cfg.data["transcription"]["backend"] = "local"
+    params = transcribe._build_params(cfg, _profile(languages=("en", "de")), "whisper-1")
+    assert "keywords" not in params
+    assert "languages" not in params
+    assert params["language"] == "en"
+
+
+def test_openai_backend_still_gets_the_full_parameter_set():
+    cfg = config.load_config()
+    params = transcribe._build_params(cfg, _profile(), "gpt-transcribe")
+    assert "keywords" in params
+
+
+def test_local_client_points_at_the_configured_server(monkeypatch):
+    cfg = config.load_config()
+    cfg.data["transcription"]["backend"] = "local"
+    cfg.data["local"]["base_url"] = "http://127.0.0.1:9999/v1"
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    client = transcribe.get_client(cfg)  # must not raise MissingCredentials
+    assert "9999" in str(client.base_url)
+
+
+def test_env_file_is_checked_before_the_keyring():
+    """Documents the precedence the auth command has to respect when it stores a new key."""
+    import inspect
+
+    src = inspect.getsource(transcribe.find_api_key)
+    assert src.index("_key_from_env_file") < src.index("_key_from_keyring")

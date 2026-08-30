@@ -221,20 +221,32 @@ def forget_alias(wrong: str) -> bool:
 # --------------------------------------------------------------------------- matching
 
 
-def _index(vocab: tuple[str, ...]) -> tuple[dict[str, str], list[str], dict[int, list[str]]]:
-    """Map lowercase -> canonical, plus the single-word and n-word candidate pools."""
+def _index(
+    vocab: tuple[str, ...],
+) -> tuple[dict[str, str], list[str], dict[int, list[str]], dict[str, str]]:
+    """Map lowercase -> canonical, plus the single-word, n-word and despaced pools.
+
+    The despaced pool exists because the commonest technical mistranscription is a compound
+    term split into ordinary words: "fast API" for FastAPI, "postgres SQL" for PostgreSQL,
+    "web socket" for WebSocket, "P and PM" for pnpm. None of those match anything by n-gram
+    similarity — "fast api" against "fastapi" scores well only once the space is gone.
+    """
     canon: dict[str, str] = {}
     singles: list[str] = []
     multi: dict[int, list[str]] = {}
+    despaced: dict[str, str] = {}
     for term in vocab:
         low = term.lower()
         canon.setdefault(low, term)
         n = len(term.split())
         if n == 1:
             singles.append(low)
+            # Only worth it for terms that are actually compounds.
+            if len(low) >= 5:
+                despaced.setdefault(low.replace("-", "").replace("_", ""), term)
         else:
             multi.setdefault(n, []).append(low)
-    return canon, singles, multi
+    return canon, singles, multi, despaced
 
 
 def _best(candidate: str, pool: list[str]) -> tuple[str | None, float]:
@@ -295,6 +307,67 @@ def _classify(
 TOKEN_RE = re.compile(r"[^\W\d_]+(?:['’_-][^\W\d_]+)*", re.UNICODE)
 
 
+def _rejoin_compounds(
+    text: str, despaced: dict[str, str], known: frozenset[str] = frozenset()
+) -> tuple[str, list[Correction], list[Correction]]:
+    """Rejoin compound terms the model split into separate words.
+
+    "fast API" for FastAPI, "postgres SQL" for PostgreSQL, "web socket" for WebSocket. None of
+    these are reachable by ordinary similarity — "fast api" scores against "fastapi" only once
+    the space is gone.
+
+    Candidate spans must be found with an OVERLAPPING window over word positions. A regex
+    alternation matches non-overlapping pairs, which silently aligns to the wrong boundary and
+    misses "web socket" in "check the web socket in Grafana". Replacements are then applied from
+    the end backwards, because rewriting left to right invalidates every later offset.
+    """
+    words = [(m.group(0), m.start(), m.end()) for m in re.finditer(r"[^\W\d_][\w'-]*", text)]
+    applied: list[Correction] = []
+    suggested: list[Correction] = []
+    chosen: list[tuple[int, int, str, Correction]] = []
+    taken: set[int] = set()
+
+    # Longer spans first so a three-word compound wins over its own first two words.
+    for n in (3, 2):
+        for i in range(len(words) - n + 1):
+            if any(j in taken for j in range(i, i + n)):
+                continue
+            phrase = text[words[i][1] : words[i + n - 1][2]]
+            joined = re.sub(r"[\s_-]+", "", phrase.lower())
+            if len(joined) < 5:
+                continue
+            target = despaced.get(joined)
+            ratio = 1.0
+            if target is None:
+                if n > 2:
+                    continue  # fuzzy across three words reliably eats the following word
+                # If one word of the span is already a vocabulary term on its own, the span is
+                # that term plus a neighbour ("to kubernetes"), not a split compound.
+                if any(w[0].lower() in known for w in words[i : i + n]):
+                    continue
+                hit, ratio = _best(joined, list(despaced))
+                if hit is None or ratio < 0.90:
+                    continue
+                target = despaced[hit]
+            if phrase == target:
+                continue
+            # The individual words are real English ("fast", "api"), so the usual real-word
+            # guard would veto this. Rejoining is a different operation, and the words had to
+            # be adjacent in exactly this order.
+            kind = "applied" if ratio >= 0.93 else "suggested"
+            corr = Correction(phrase, target, ratio, kind)
+            if kind == "applied":
+                chosen.append((words[i][1], words[i + n - 1][2], target, corr))
+                taken.update(range(i, i + n))
+                applied.append(corr)
+            else:
+                suggested.append(corr)
+
+    for start, end, target, _corr in sorted(chosen, reverse=True):
+        text = text[:start] + target + text[end:]
+    return text, applied, suggested
+
+
 def correct(
     text: str,
     vocab: tuple[str, ...],
@@ -317,7 +390,7 @@ def correct(
         unverified = bool(missing) or {x.split("-")[0].lower() for x in langs} != {"en"}
     else:
         unverified = bool(missing)
-    canon, singles, multi = _index(vocab)
+    canon, singles, multi, despaced = _index(vocab)
     applied: list[Correction] = []
     suggested: list[Correction] = []
     out = text
@@ -334,7 +407,15 @@ def correct(
             if n:
                 applied.append(Correction(wrong, right, 1.0, "alias"))
 
-    # 2. Multi-word vocabulary terms, longest n-gram first.
+    # 2. Compound terms that the model split into separate words.
+    if despaced:
+        out, _rejoined_applied, _rejoined_suggested = _rejoin_compounds(
+            out, despaced, frozenset(canon)
+        )
+        applied.extend(_rejoined_applied)
+        suggested.extend(_rejoined_suggested)
+
+    # 3. Multi-word vocabulary terms, longest n-gram first.
     for n in sorted(multi, reverse=True):
         for match in list(re.finditer(rf"(?<!\w)((?:[\w'-]+\s+){{{n - 1}}}[\w'-]+)(?!\w)", out)):
             phrase = match.group(1)

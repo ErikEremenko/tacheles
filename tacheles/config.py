@@ -44,6 +44,22 @@ DEFAULTS: dict[str, Any] = {
         #   gopass:     gopass show -o openai/api-key
         "api_key_command": "",
     },
+    "transcription": {
+        # "openai" sends audio to api.openai.com. "local" sends it to a server on your own
+        # machine that speaks the same API — whisper.cpp's server, faster-whisper-server,
+        # Speaches and LocalAI all do. Nothing else in tacheles changes: the vocabulary and
+        # correction layers work identically either way.
+        "backend": "openai",
+    },
+    "local": {
+        # Where your local transcription server listens. whisper.cpp's `whisper-server`
+        # defaults to :8080, faster-whisper-server and Speaches to :8000.
+        "base_url": "http://127.0.0.1:8080/v1",
+        "model": "whisper-1",
+        # Most local servers ignore auth entirely, but the OpenAI SDK insists on something.
+        "api_key": "local",
+        "timeout": 300.0,
+    },
     "audio": {
         "backend": "auto",  # auto | pw-record | parecord | arecord
         "rate": 16000,

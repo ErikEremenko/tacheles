@@ -574,9 +574,16 @@ def cmd_auth(args, cfg: Config) -> int:
         where = "keyring" if shutil.which("secret-tool") else "file"
     if where == "keyring" and transcribe.store_key_in_keyring(key):
         print("stored in the GNOME keyring")
+        # An env file left behind would keep winning: find_api_key checks it before the
+        # keyring, so the new key would be stored and the old one would still be used.
+        if transcribe.env_file().exists():
+            transcribe.env_file().unlink()
+            print(f"removed the older key at {transcribe.env_file()}")
     else:
         p = transcribe.store_key_in_file(key)
         print(f"stored in {p} (mode 0600)")
+        if transcribe._key_from_keyring():
+            print("note: a key is also in the keyring; the file takes precedence")
 
     # Verify it actually works rather than reporting success blindly.
     try:
