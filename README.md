@@ -1,22 +1,73 @@
 # tacheles
 
-Push-to-talk dictation for Linux, powered by the OpenAI transcription API.
+**Dictation that speaks your stack.** Push a key, talk, push again — the text lands where you were
+typing. Built for developers who dictate prompts to coding agents all day and are tired of
+transcription that mangles every identifier.
 
-Press a key, talk, press it again. A second later the text is in whatever you were typing in —
-your editor, a terminal, a chat box, a coding agent's prompt.
+*Tacheles reden* — German, from the Yiddish **תכלית** *takhlis*, "purpose": to talk plainly and get
+to the point. Pronounced **TAH-khe-les**.
 
-It is built for dictating *technical* text. `gpt-transcribe` accepts a `keywords` list, so tacheles
-ships editable vocabulary profiles that teach it your stack: it writes **pnpm**, **FastAPI** and
-**PostgreSQL** rather than "P and PM", "fast API" and "Postgres QL".
+---
+
+### It knows your vocabulary
+
+General speech models have never heard of your stack. tacheles has.
+
+![Correcting technical vocabulary](docs/media/vocabulary.gif)
+
+`fast API` → `FastAPI`. `red is` → `Redis`. `post gres SQL` → `PostgreSQL`. Not guesses — it sends
+your vocabulary with every request, then corrects what comes back against that same list.
+
+### It learns the rest
+
+The jargon no model could guess, you teach once. It sticks, permanently, and it is applied
+deterministically — not re-guessed each time.
 
 ```
-Super + Space          talk, press again, text appears
-Super + Alt + C        same, with coding vocabulary
-Super + Alt + P        same, with your project names
-Super + Alt + Esc      throw the recording away
+tacheles fix 'P and PM' pnpm      # said once, corrected forever
+tacheles review                   # confirm what it was unsure about
 ```
 
-At $0.0045/minute, an hour of dictation costs about 27 cents.
+Every automatic correction is inspectable, and anything it is not certain about is *suggested*
+rather than silently applied. It never rewrites a real word behind your back.
+
+### It speaks more than one language — mid-sentence
+
+![Three languages in one sentence](docs/media/multilingual.gif)
+
+English, German and Russian in a single breath, each kept in its own script. Declare the languages
+you actually mix and rare-word accuracy measurably improves.
+
+### It can run entirely on your machine
+
+Point it at a local whisper.cpp, faster-whisper or Speaches server and **no audio leaves your
+computer at all**. The vocabulary and learning layers work exactly the same — and matter more,
+because small local models are worse at rare terms, not better.
+
+```toml
+[transcription]
+backend = "local"
+```
+
+See [docs/LOCAL.md](docs/LOCAL.md) for setup, and for an honest account of what you trade away.
+
+---
+
+## Why not just use the dictation built into your editor?
+
+Because it was not built for this. Dictation bundled into AI tools tends to transcribe *everything*
+— every "um", every false start, every repeated word — and hands you a wall of text you then have
+to edit. And none of it knows what `pnpm` is.
+
+tacheles takes the opposite position on both counts:
+
+| | Built-in dictation | tacheles |
+|---|---|---|
+| Filler words | Transcribed verbatim | Dropped, while keeping how you actually talk |
+| Your jargon | Guessed phonetically | Sent as vocabulary, then corrected against it |
+| Getting it wrong twice | Every time | Teach it once, never again |
+| Mixed languages | Usually one language wins | Each kept in its own script |
+| Where your audio goes | Their servers | OpenAI, or nowhere but your own machine |
 
 ## Why this exists
 

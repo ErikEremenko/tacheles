@@ -339,14 +339,15 @@ def _rejoin_compounds(
             target = despaced.get(joined)
             ratio = 1.0
             if target is None:
-                if n > 2:
-                    continue  # fuzzy across three words reliably eats the following word
+                # Three-word spans may match fuzzily, but only at very high confidence:
+                # a loose threshold there reliably eats the word after the real term.
+                threshold = 0.93 if n > 2 else 0.90
                 # If one word of the span is already a vocabulary term on its own, the span is
                 # that term plus a neighbour ("to kubernetes"), not a split compound.
                 if any(w[0].lower() in known for w in words[i : i + n]):
                     continue
                 hit, ratio = _best(joined, list(despaced))
-                if hit is None or ratio < 0.90:
+                if hit is None or ratio < threshold:
                     continue
                 target = despaced[hit]
             if phrase == target:
