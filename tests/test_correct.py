@@ -28,7 +28,7 @@ def test_non_english_near_miss_is_auto_applied():
     assert any(c.after == "Dokploy" and c.kind == "applied" for c in r.applied)
 
 
-def test_real_english_word_is_only_suggested_never_applied():
+def test_real_english_word_is_only_suggested_never_applied(needs_english_dictionary):
     r = correct.correct("check it in Supervisor before deploy", VOCAB, aliases={})
     # must NOT be rewritten unattended - "supervisor" is a legitimate English word
     assert "Supervisor" in r.text
@@ -189,7 +189,7 @@ def test_hunspell_recognised_compound_is_never_auto_rewritten():
     assert any(c.after == "Gewerbeanmeldung" for c in r.suggested)
 
 
-def test_genuine_error_still_auto_corrects_with_dictionaries_present():
+def test_genuine_error_still_auto_corrects_with_dictionaries_present(needs_english_dictionary):
     r = correct.correct(
         "redeploy through Dockploy", ("Dokploy",), aliases={}, languages=("en", "de", "ru")
     )
@@ -389,7 +389,7 @@ def test_a_sentence_ending_in_a_vocabulary_term_is_still_corrected():
     assert "ExampleCo." in r.text
 
 
-def test_prefixed_technical_term_is_not_suggested_for_a_plain_word():
+def test_prefixed_technical_term_is_not_suggested_for_a_plain_word(needs_english_dictionary):
     """'group' scores 0.91 against 'cgroup'; suggesting that is noise, not a correction."""
     r = correct.correct("the group met at noon", ("cgroup",), aliases={}, languages=("en",))
     assert not r.suggested
