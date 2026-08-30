@@ -187,12 +187,37 @@ def alias_path() -> Path:
     return data_dir() / "aliases.json"
 
 
-def load_aliases() -> dict[str, str]:
+def default_alias_path() -> Path:
+    return Path(__file__).resolve().parent / "data" / "default_aliases.toml"
+
+
+@lru_cache(maxsize=1)
+def default_aliases() -> dict[str, str]:
+    """Corrections shipped with tacheles.
+
+    These are manglings seen repeatedly that no amount of vocabulary biasing fixes, because what
+    the model heard is phonetically distant from the right word. The bar for inclusion is high:
+    the misheard form must not be ordinary English, which is why "my sequel" for MySQL and
+    "colonel" for kernel are deliberately absent however common those mistakes are.
+    """
+    try:
+        import tomllib
+
+        raw = tomllib.loads(default_alias_path().read_text())
+    except (OSError, ValueError):
+        return {}
+    return {str(k).lower(): str(v) for k, v in (raw.get("aliases") or {}).items() if k and v}
+
+
+def load_aliases(include_defaults: bool = True) -> dict[str, str]:
+    """Learned aliases, layered over the shipped ones so the user's always win."""
+    merged: dict[str, str] = dict(default_aliases()) if include_defaults else {}
     try:
         raw = json.loads(alias_path().read_text())
     except (OSError, json.JSONDecodeError):
-        return {}
-    return {str(k).lower(): str(v) for k, v in raw.items() if k and v}
+        return merged
+    merged.update({str(k).lower(): str(v) for k, v in raw.items() if k and v})
+    return merged
 
 
 def save_alias(wrong: str, right: str) -> Path:
@@ -200,7 +225,7 @@ def save_alias(wrong: str, right: str) -> Path:
     right = right.strip()
     if not wrong or not right:
         raise ValueError("both the misheard text and the correction are required")
-    aliases = load_aliases()
+    aliases = load_aliases(include_defaults=False)
     aliases[wrong.lower()] = right
     return write_private(
         alias_path(), json.dumps(dict(sorted(aliases.items())), indent=1, ensure_ascii=False)
@@ -208,7 +233,7 @@ def save_alias(wrong: str, right: str) -> Path:
 
 
 def forget_alias(wrong: str) -> bool:
-    aliases = load_aliases()
+    aliases = load_aliases(include_defaults=False)
     if wrong.lower() not in aliases:
         return False
     aliases.pop(wrong.lower())

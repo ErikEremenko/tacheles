@@ -1,0 +1,62 @@
+# Corrections shipped with tacheles.
+#
+# These are manglings seen repeatedly in real use that no amount of vocabulary biasing fixes,
+# because the model hears something phonetically distant from the right word. They are applied
+# the same way your own learned aliases are, and your own always win.
+#
+# The bar for inclusion is deliberately high, because an alias is applied unconditionally:
+#
+#   1. The misheard form must not be ordinary English. "my sequel" for MySQL and "colonel" for
+#      kernel are both real phrases and are therefore NOT shipped, however common the mistake.
+#   2. It must be wrong in every context, not merely usually wrong.
+#   3. It must be general. Anything specific to one company or codebase belongs in your own
+#      vocabulary profile, not here.
+#
+# Rejected under rule 1, and listed so nobody adds them back:
+#   "my sequel" for MySQL      - "my sequel to the novel"
+#   "colonel" for kernel       - a rank
+#   "tackle us" for tacheles   - "they will tackle us"
+#   "co pilot" for Copilot     - the aviation role is spelled that way
+#   "boiler plate" / "back end" / "front end" - all valid English spellings already
+#
+# Disable the lot with `[correct] default_aliases = false`, or override any single entry by
+# teaching your own: `tacheles fix "P and PM" something-else`.
+
+[aliases]
+# Package managers and tools whose names are unpronounceable
+"P and PM" = "pnpm"
+"PNPM" = "pnpm"
+"N P M" = "npm"
+"pie test" = "pytest"
+"pie pi" = "PyPI"
+"pip x" = "pipx"
+
+# Products the model has never heard of
+"Griffana" = "Grafana"
+"Griffana dashboards" = "Grafana dashboards"
+"coobernetties" = "Kubernetes"
+"koobernetes" = "Kubernetes"
+"terra form" = "Terraform"
+"engine X" = "nginx"
+"post grease" = "Postgres"
+"super base" = "Supabase"
+
+# AI coding tools, which get mangled constantly and are worth getting right
+"cloud code" = "Claude Code"
+"cloud sessions" = "Claude sessions"
+"cloud session" = "Claude session"
+"open A I" = "OpenAI"
+
+# This tool, which could not transcribe its own name
+"takhiless" = "tacheles"
+"Tachyles" = "tacheles"
+"Tacheless" = "tacheles"
+
+# Concepts that are two words in speech and one in writing.
+# Note what is absent: "back end" and "front end" are both legitimate English spellings,
+# so normalising them would be a style opinion rather than a correction.
+"item potent" = "idempotent"
+"idem potent" = "idempotent"
+"web hook" = "webhook"
+"middle ware" = "middleware"
+"name space" = "namespace"

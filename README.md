@@ -29,6 +29,11 @@ tacheles fix 'P and PM' pnpm      # said once, corrected forever
 tacheles review                   # confirm what it was unsure about
 ```
 
+It also ships with corrections for manglings that no vocabulary hint fixes, because what the model
+heard is nothing like the right word: `P and PM` for `pnpm`, `Griffana` for `Grafana`, `item
+potent` for `idempotent`, `cloud code` for `Claude Code`. Those work on a fresh install, and your
+own always take precedence.
+
 Every automatic correction is inspectable, and anything it is not certain about is *suggested*
 rather than silently applied. It never rewrites a real word behind your back.
 

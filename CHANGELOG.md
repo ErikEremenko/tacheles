@@ -23,6 +23,8 @@ combinations are supported but less exercised, and the README says which.
 - Post-transcription correction against that same vocabulary: casing, near misses, and compound
   terms the model split in two ("fast API" to FastAPI, "red is" to Redis).
 - Learned aliases via `tacheles fix`, applied deterministically thereafter.
+- A shipped set of corrections for manglings no vocabulary hint fixes ("P and PM" for
+  pnpm, "Griffana" for Grafana, "cloud code" for Claude Code). Your own override them.
 - Corrections are tiered. A word hunspell recognises in any of your declared languages is never
   rewritten unattended; it is suggested for `tacheles review` instead.
 - Multilingual dictation, mixed within a sentence, each language kept in its own script.

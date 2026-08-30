@@ -228,13 +228,23 @@ def cmd_aliases(args, cfg: Config) -> int:
             print(f"forgot {args.forget!r}")
             return 0
         return _err(f"no alias for {args.forget!r}")
-    aliases = correct.load_aliases()
-    if not aliases:
-        print("nothing learned yet — teach it with: tacheles fix <misheard> <correct>")
+    learned = correct.load_aliases(include_defaults=False)
+    shipped = correct.default_aliases() if cfg.data["correct"].get("default_aliases", True) else {}
+    if not learned and not shipped:
+        print("nothing learned yet. Teach it with: tacheles fix <misheard> <correct>")
         return 0
-    for wrong, right in sorted(aliases.items()):
-        print(f"  {wrong:28s} -> {right}")
-    print(f"\n{len(aliases)} learned correction(s)", file=sys.stderr)
+    if learned:
+        print("learned:")
+        for wrong, right in sorted(learned.items()):
+            print(f"  {wrong:28s} -> {right}")
+    overridden = set(learned) & set(shipped)
+    if shipped and not args.learned_only:
+        print("\nbuilt in:" if learned else "built in:")
+        for wrong, right in sorted(shipped.items()):
+            if wrong in overridden:
+                continue
+            print(f"  {wrong:28s} -> {right}")
+    print(f"\n{len(learned)} learned, {len(shipped) - len(overridden)} built in", file=sys.stderr)
     return 0
 
 
@@ -772,8 +782,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("wrong", help="what it heard")
     sp.add_argument("right", help="what you actually said")
 
-    sp = add("aliases", cmd_aliases, "list learned corrections")
+    sp = add("aliases", cmd_aliases, "list corrections, learned and built in")
     sp.add_argument("--forget", metavar="WRONG", help="remove one")
+    sp.add_argument("--learned-only", action="store_true", help="hide the built-in ones")
 
     add("review", cmd_review, "confirm suggested corrections from the last dictation")
 

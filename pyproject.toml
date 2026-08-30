@@ -36,6 +36,7 @@ Issues = "https://github.com/ErikEremenko/tacheles/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["tacheles"]
+artifacts = ["tacheles/data/*.toml", "tacheles/profiles/*.toml"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "gnome-extension" = "tacheles/gnome-extension"

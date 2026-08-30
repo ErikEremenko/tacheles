@@ -85,9 +85,9 @@ def test_is_mere_extension():
 def test_alias_roundtrip(tmp_path, monkeypatch):
     monkeypatch.setattr(correct, "data_dir", lambda: tmp_path)
     correct.save_alias("Bosham", "Beauchamp")
-    assert correct.load_aliases() == {"bosham": "Beauchamp"}
+    assert correct.load_aliases(include_defaults=False) == {"bosham": "Beauchamp"}
     assert correct.forget_alias("BOSHAM") is True
-    assert correct.load_aliases() == {}
+    assert correct.load_aliases(include_defaults=False) == {}
     assert correct.forget_alias("nothing") is False
 
 
@@ -267,3 +267,49 @@ def test_rejoin_does_not_suggest_a_term_plus_its_neighbour():
     """'to kubernetes' is Kubernetes plus a preposition, not a split compound."""
     r = correct.correct("deploy to Kubernetes now", COMPOUND_VOCAB, aliases={}, languages=("en",))
     assert not any(c.before.lower().startswith("to ") for c in r.suggested)
+
+
+def test_shipped_defaults_load():
+    d = correct.default_aliases()
+    assert d, "the shipped alias file should not be empty"
+    assert d["p and pm"] == "pnpm"
+    assert d["cloud code"] == "Claude Code"
+
+
+def test_known_dangerous_phrases_are_not_shipped():
+    """An alias fires unconditionally, so a phrase that occurs in ordinary speech must not ship.
+
+    Mechanically testing "is this English" produces false positives: "pie pi" and "engine x" are
+    made of English words but never occur as phrases. What matters is whether the phrase turns up
+    in normal speech, which is a judgement call, so the rejected candidates are pinned here.
+    """
+    shipped = correct.default_aliases()
+    for phrase in (
+        "my sequel",
+        "colonel",
+        "tackle us",
+        "co pilot",
+        "boiler plate",
+        "back end",
+        "front end",
+        "the cloud",
+        "sequel",
+    ):
+        assert phrase not in shipped, (
+            f"{phrase!r} occurs in ordinary English and must not be a shipped alias"
+        )
+
+
+def test_user_aliases_override_the_shipped_ones(tmp_path, monkeypatch):
+    monkeypatch.setattr(correct, "data_dir", lambda: tmp_path)
+    correct.save_alias("P and PM", "something else")
+    assert correct.load_aliases()["p and pm"] == "something else"
+
+
+def test_saving_does_not_copy_defaults_into_the_user_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(correct, "data_dir", lambda: tmp_path)
+    correct.save_alias("Foo", "Bar")
+    import json
+
+    on_disk = json.loads(correct.alias_path().read_text())
+    assert on_disk == {"foo": "Bar"}

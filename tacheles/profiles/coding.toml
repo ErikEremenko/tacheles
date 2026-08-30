@@ -25,7 +25,7 @@ keywords = [
   "FastAPI", "Django", "Flask", "Pydantic", "SQLAlchemy", "React", "Next.js", "Svelte",
   "Vue", "Tailwind", "Astro", "Vite", "Express",
   # Data
-  "PostgreSQL", "Postgres", "Redis", "SQLite", "MongoDB", "Kafka", "Parquet",
+  "PostgreSQL", "Redis", "SQLite", "MongoDB", "Kafka", "Parquet",
   "DuckDB", "pandas", "NumPy", "Polars",
   # Tooling
   "pytest", "ruff", "mypy", "uv", "pipx", "pnpm", "npm", "yarn", "webpack", "esbuild",
