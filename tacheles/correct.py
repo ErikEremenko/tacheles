@@ -322,6 +322,9 @@ def correct(
     suggested: list[Correction] = []
     out = text
 
+    # Every substitution below uses the CALLABLE form of re.sub. The string form parses its
+    # replacement as a template, so a vocabulary term or alias containing \1 or \g<0> would be
+    # read as a backreference instead of literal text. A callable is never parsed.
     # 1. Learned aliases, longest first so multi-word aliases win over their parts.
     for wrong in sorted(aliases, key=len, reverse=True):
         right = aliases[wrong]
@@ -358,7 +361,7 @@ def correct(
         if low in canon:
             # Known term — fix only the casing, which is what keywords are for.
             if token != canon[low]:
-                out = re.sub(rf"(?<!\w){re.escape(token)}(?!\w)", canon[low], out)
+                out = re.sub(rf"(?<!\w){re.escape(token)}(?!\w)", lambda _m, r=canon[low]: r, out)
                 applied.append(Correction(token, canon[low], 1.0, "applied"))
             seen.add(low)
             continue
@@ -370,7 +373,7 @@ def correct(
             continue
         corr = Correction(token, canon[target], ratio, kind)
         if kind == "applied":
-            out = re.sub(rf"(?<!\w){re.escape(token)}(?!\w)", canon[target], out)
+            out = re.sub(rf"(?<!\w){re.escape(token)}(?!\w)", lambda _m, r=canon[target]: r, out)
             applied.append(corr)
             seen.add(low)
         else:

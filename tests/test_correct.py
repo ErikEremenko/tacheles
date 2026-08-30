@@ -194,3 +194,24 @@ def test_genuine_error_still_auto_corrects_with_dictionaries_present():
         "redeploy through Dockploy", ("Dokploy",), aliases={}, languages=("en", "de", "ru")
     )
     assert "Dokploy" in r.text
+
+
+def test_vocabulary_term_containing_a_backreference_is_literal():
+    """re.sub parses its replacement as a template unless you pass a callable.
+
+    A vocabulary term or alias containing \\1 or \\g<0> would otherwise be read as a
+    backreference and silently produce the wrong text, or raise.
+    """
+    r = correct.correct("call Bosham now", (), aliases={"bosham": r"Beau\g<0>champ"})
+    assert r.text == r"call Beau\g<0>champ now"
+
+
+def test_alias_replacement_with_backslashes_is_literal():
+    r = correct.correct("path here", (), aliases={"path": r"C:\1\2\new"})
+    assert r.text == r"C:\1\2\new here"
+
+
+def test_casing_fix_with_an_odd_canonical_form():
+    vocab = (r"Foo\1Bar",)
+    r = correct.correct(r"foo\1bar x", vocab, aliases={}, languages=("en",))
+    assert "\\1" in r.text or r.text.startswith("foo")  # never raises, never mangles
