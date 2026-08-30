@@ -454,7 +454,13 @@ def _default_config_toml() -> str:
 DEFAULT_HOTKEYS = [
     ("toggle", "<Super>space", "toggle", None, "Dictate (default profile)"),
     ("coding", "<Super><Alt>c", "toggle", "coding", "Dictate with coding vocabulary"),
-    ("projects", "<Super><Alt>p", "toggle", "projects", "Dictate with project vocabulary"),
+    (
+        "polysim",
+        "<Super><Alt>p",
+        "toggle",
+        "polysimulator",
+        "Dictate with PolySimulator vocabulary",
+    ),
     ("cancel", "<Super><Alt>Escape", "cancel", None, "Cancel the current recording"),
 ]
 
