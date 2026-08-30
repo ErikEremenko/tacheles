@@ -434,3 +434,26 @@ def test_a_phrase_match_never_spans_a_path():
         "open src/example/main.py now", ("ExampleCo",), aliases={}, languages=("en",)
     )
     assert "src/example/main.py" in r.text
+
+
+def test_half_spoken_email_needs_a_cue_word():
+    """The model often writes the domain but leaves "at" as a word."""
+    out, _ = correct.spoken_addresses("email Erik at example.com")
+    assert "erik@example.com" in out
+
+
+def test_a_preposition_before_a_url_is_not_an_email():
+    """'look at github.com' must not become 'look@github.com'."""
+    for phrase in (
+        "look at github.com for the source",
+        "we host it at example.com",
+        "point your browser at docs.example.com",
+    ):
+        out, found = correct.spoken_addresses(phrase)
+        assert out == phrase and not found
+
+
+def test_a_list_of_recipients_converts_all_of_them():
+    out, _ = correct.spoken_addresses("send it to Erik at example.com and Wexler at example.com")
+    assert "erik@example.com" in out
+    assert "wexler@example.com" in out

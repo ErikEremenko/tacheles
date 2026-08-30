@@ -227,6 +227,22 @@ _SPOKEN_EMAIL = re.compile(
 )
 _SPOKEN_DOMAIN = re.compile(r"(?<!\w)([\w-]+(?:\s+dot\s+[\w-]+)+)\s+dot\s+(\w+)(?!\w)", re.I)
 
+# The model often writes the domain correctly but leaves "at" as a word: "Erik at example.com".
+# Converting that needs care, because "look at github.com" must not become "look@github.com".
+# A cue word before the local part is what separates the two, and it is a strong signal: nobody
+# writes "email X at Y" meaning the preposition.
+_ADDRESS_CUES = r"to|email|e-mail|mail|contact|reach|write|writing|message|ping|cc|bcc|send"
+_LISTED_EMAIL = re.compile(
+    r"(?<!\w)(?P<sep>and|,|&)\s+(?P<local>[\w.+-]+)\s+at\s+"
+    r"(?P<domain>[\w-]+(?:\.[\w-]+)*\.(?P<tld>[a-z]{2,}))(?!\w)",
+    re.I,
+)
+_HALF_SPOKEN_EMAIL = re.compile(
+    rf"(?<!\w)(?:(?P<cue>{_ADDRESS_CUES})\s+)(?P<local>[\w.+-]+)\s+at\s+"
+    r"(?P<domain>[\w-]+(?:\.[\w-]+)*\.(?P<tld>[a-z]{2,}))(?!\w)",
+    re.I,
+)
+
 
 def spoken_addresses(text: str) -> tuple[str, list[Correction]]:
     """Turn dictated email addresses and domains into written form.
@@ -252,7 +268,26 @@ def spoken_addresses(text: str) -> tuple[str, list[Correction]]:
         found.append(Correction(m.group(0), out, 1.0, "applied"))
         return out
 
+    def _half(m: re.Match) -> str:
+        if m.group("tld").lower() not in TLDS:
+            return m.group(0)
+        addr = f"{m.group('local')}@{m.group('domain')}".lower()
+        found.append(Correction(m.group(0), f"{m.group('cue')} {addr}", 1.0, "applied"))
+        return f"{m.group('cue')} {addr}"
+
     text = _SPOKEN_EMAIL.sub(_email, text)
+    text = _HALF_SPOKEN_EMAIL.sub(_half, text)
+    if found:
+        # "to Erik at example.com and Wexler at example.com": once one recipient has been
+        # recognised, the rest of the list does not repeat the cue word.
+        def _listed(m: re.Match) -> str:
+            if m.group("tld").lower() not in TLDS:
+                return m.group(0)
+            addr = f"{m.group('local')}@{m.group('domain')}".lower()
+            found.append(Correction(m.group(0), f"{m.group('sep')} {addr}", 1.0, "applied"))
+            return f"{m.group('sep')} {addr}"
+
+        text = _LISTED_EMAIL.sub(_listed, text)
     text = _SPOKEN_DOMAIN.sub(_domain, text)
     return text, found
 
