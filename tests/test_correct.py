@@ -120,3 +120,43 @@ def test_write_pending_clears_when_nothing_suggested(tmp_path, monkeypatch):
     monkeypatch.setattr(correct, "data_dir", lambda: tmp_path)
     correct.write_pending(correct.CorrectionResult("x", [], []), "x")
     assert correct.read_pending() == {}
+
+
+def test_unicode_tokeniser_sees_cyrillic():
+    toks = correct.TOKEN_RE.findall("надо поехать в München и решить")
+    assert "надо" in toks and "München" in toks
+
+
+def test_unverifiable_language_downgrades_auto_apply_to_suggestion():
+    """Judging German against an English wordlist inverted a legal term. Never again."""
+    vocab = ("Gewerbeanmeldung",)
+    spoken = "Wir müssen die Gewerbeabmeldung einreichen"
+    # German declared but no de dictionary installed -> must NOT rewrite
+    r = correct.correct(spoken, vocab, aliases={}, languages=("en", "de"))
+    assert "Gewerbeabmeldung" in r.text
+    assert not r.applied
+    assert any(c.after == "Gewerbeanmeldung" for c in r.suggested)
+
+
+def test_inflected_forms_are_not_corrected():
+    vocab = ("адвокат", "Gewerbeanmeldung")
+    r = correct.correct(
+        "с адвокатам und die Gewerbeanmeldungen", vocab, aliases={}, languages=("en", "de", "ru")
+    )
+    assert not r.applied
+    assert not r.suggested
+
+
+def test_is_inflection():
+    assert correct._is_inflection("адвокатам", "адвокат") is True
+    assert correct._is_inflection("Gewerbeanmeldungen", "Gewerbeanmeldung") is True
+    assert correct._is_inflection("Dockploy", "Dokploy") is False
+    # a long tail is a different word, not an ending
+    assert correct._is_inflection("Supervisorenverband", "Supervisor") is False
+
+
+def test_language_support_reports_missing_dictionaries():
+    _, missing = correct.language_support(("en", "de", "ru"))
+    assert "de" in missing and "ru" in missing  # not installed on a stock Fedora
+    _, none_missing = correct.language_support(("en",))
+    assert none_missing == ()

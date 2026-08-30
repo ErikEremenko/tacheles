@@ -256,7 +256,11 @@ class Session:
             # this is where "Dockploy" becomes "Dokploy" and learned aliases are applied.
             corrections = None
             if self.cfg.data.get("correct", {}).get("enabled", True) and profile.keywords:
-                corrections = correct_mod.correct(result.text, profile.keywords)
+                corrections = correct_mod.correct(
+                    result.text,
+                    profile.keywords,
+                    languages=profile.languages or (profile.language or "en",),
+                )
                 if self.cfg.data["correct"].get("auto_apply", True) and corrections.applied:
                     result = transcribe.TranscriptResult(
                         text=corrections.text,

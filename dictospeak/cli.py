@@ -283,7 +283,11 @@ def cmd_check(args, cfg: Config) -> int:
     profile = resolve_profile(cfg, args.profile)
     if not profile.keywords:
         return _err(f"profile {profile.name!r} has no vocabulary to check against")
-    result = correct.correct(text, profile.keywords)
+    result = correct.correct(
+        text,
+        profile.keywords,
+        languages=profile.languages or (profile.language or "en",),
+    )
     print(result.text)
     if result.applied:
         print("\napplied:", file=sys.stderr)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 
-from . import audio, keys, output, transcribe
+from . import audio, correct, keys, output, transcribe
 from .config import Config, config_path, list_profiles, resolve_profile, runtime_dir
 
 OK, WARN, BAD = "✓", "!", "✗"
@@ -124,6 +124,28 @@ def run(cfg: Config) -> int:
         except Exception as exc:  # noqa: BLE001
             problems += 1
             out.append(_line(BAD, name, str(exc)[:80]))
+
+    out.append("")
+    out.append("Vocabulary correction")
+    prof = resolve_profile(cfg)
+    langs = prof.languages or ((prof.language,) if prof.language else ("en",))
+    _, missing = correct.language_support(tuple(langs))
+    out.append(_line(OK, f"languages declared: {', '.join(langs)}"))
+    aliases = correct.load_aliases()
+    out.append(_line(OK, f"{len(aliases)} learned correction(s)"))
+    if missing:
+        warnings += 1
+        pkgs = " ".join(f"hunspell-{m}" for m in missing)
+        out.append(
+            _line(
+                WARN,
+                f"no dictionary for: {', '.join(missing)}",
+                "corrections are suggest-only; auto-apply needs these",
+            )
+        )
+        out.append(_line(WARN, "to enable auto-correction", f"sudo dnf install {pkgs}"))
+    else:
+        out.append(_line(OK, "all declared languages verifiable", "auto-correction enabled"))
 
     out.append("")
     out.append("Hotkeys")

@@ -10,12 +10,21 @@ much worse than leaving a rare one wrong:
 
 * **alias**   - a mapping the user taught explicitly. Always applied. This is how "Bosham" becomes
                 "Beauchamp": too phonetically distant for fuzzy matching, trivial once learned.
-* **applied** - the transcript token is not a real English word and closely matches a vocabulary
-                term ("Dockploy" -> "Dokploy"). Safe to apply unattended.
-* **suggested** - the token IS a real English word that also closely matches a vocabulary term
-                ("supervisor" -> "Supavisor", "blob" -> "CLOB"). Never applied automatically;
-                surfaced for review, and confirming one stores an alias so it is automatic next
-                time.
+* **applied** - the token is not a real word in ANY language the speaker declared, and closely
+                matches a vocabulary term ("Dockploy" -> "Dokploy"). Safe to apply unattended.
+* **suggested** - the token IS a real word somewhere, or we could not check. Never applied
+                automatically; surfaced for review, and confirming one stores an alias so it is
+                automatic next time.
+
+Multilingual dictation makes that distinction load-bearing. Judging a German word against an
+English wordlist alone declares it "not a word" and silently rewrites it: "Gewerbeabmeldung"
+(deregistering a business) became "Gewerbeanmeldung" (registering one) at 0.94 similarity, an
+inversion of meaning in exactly the legal dictation this is used for. Auto-applying therefore
+requires a dictionary for every declared language; without one, everything is suggest-only.
+
+Inflection is the other multilingual trap. "адвокатам" is the dative plural of "адвокат" and
+"Gewerbeanmeldungen" the plural of "Gewerbeanmeldung" - both correctly heard, and rewriting them
+to the dictionary form would introduce a grammatical error rather than fix a transcription one.
 """
 
 from __future__ import annotations
@@ -86,6 +95,57 @@ def english_words() -> frozenset[str]:
         except OSError:
             continue
     return frozenset()
+
+
+HUNSPELL_DIRS = ("/usr/share/hunspell", "/usr/share/myspell")
+
+
+@lru_cache(maxsize=16)
+def hunspell_words(lang: str) -> frozenset[str]:
+    """Words from an installed hunspell dictionary for `lang` ("de", "ru", ...).
+
+    Returns an empty set when no dictionary is installed, which the caller treats as
+    "this language could not be verified" rather than "this word is not a word".
+    """
+    lang = lang.split("-")[0].split("_")[0].lower()
+    for d in HUNSPELL_DIRS:
+        base = Path(d)
+        if not base.is_dir():
+            continue
+        for dic in sorted(base.glob(f"{lang}_*.dic")) + sorted(base.glob(f"{lang}.dic")):
+            try:
+                words = set()
+                for line in dic.read_text(encoding="utf-8", errors="ignore").splitlines()[1:]:
+                    # hunspell entries are "word/FLAGS"; the flags are irrelevant here.
+                    w = line.split("/", 1)[0].strip().lower()
+                    if w and not w.isdigit():
+                        words.add(w)
+                if words:
+                    return frozenset(words)
+            except OSError:
+                continue
+    return frozenset()
+
+
+def language_support(languages: tuple[str, ...]) -> tuple[frozenset[str], tuple[str, ...]]:
+    """Combined vocabulary of real words, and the languages we could NOT verify.
+
+    English always resolves via the system wordlist. Any other declared language needs an
+    installed hunspell dictionary; without one we cannot tell a legitimate German word from a
+    mistranscription, and must not auto-correct it.
+    """
+    words: set[str] = set(english_words())
+    missing: list[str] = []
+    for lang in languages:
+        base = lang.split("-")[0].split("_")[0].lower()
+        if base == "en":
+            continue
+        got = hunspell_words(base)
+        if got:
+            words |= got
+        else:
+            missing.append(base)
+    return frozenset(words), tuple(missing)
 
 
 # --------------------------------------------------------------------------- aliases
@@ -163,29 +223,56 @@ def _is_mere_extension(token: str, target: str) -> bool:
     return g.startswith(t) and len(g) > len(t)
 
 
-def _classify(token: str, target: str, ratio: float) -> str | None:
-    """Decide whether a match is safe to apply, only worth suggesting, or neither."""
+def _is_inflection(token: str, target: str) -> bool:
+    """True when the token is the vocabulary term carrying an inflectional ending.
+
+    German and Russian inflect heavily: "адвокатам" is the dative plural of "адвокат" and
+    "Gewerbeanmeldungen" the plural of "Gewerbeanmeldung". Both are correctly heard, and
+    rewriting them to the dictionary form would be a grammatical error, not a correction.
+    """
+    t, g = token.lower(), target.lower()
+    return t.startswith(g) and len(t) > len(g) and len(t) - len(g) <= 4
+
+
+def _classify(
+    token: str, target: str, ratio: float, words: frozenset[str], unverified: bool
+) -> str | None:
+    """Decide whether a match is safe to apply, only worth suggesting, or neither.
+
+    Auto-applying requires positive evidence that the token is not a legitimate word in any
+    language the speaker declared. Without a dictionary for one of those languages we have no
+    such evidence, so we only suggest. Losing an automatic fix is trivial; silently turning
+    "Gewerbeabmeldung" into "Gewerbeanmeldung" - opposite legal acts - is not.
+    """
     if token.lower() == target.lower():
-        return None  # already correct apart from case handled by the caller
-    if _is_mere_extension(token, target):
+        return None  # already correct apart from case, handled by the caller
+    if _is_mere_extension(token, target) or _is_inflection(token, target):
         return None
-    is_english = token.lower() in english_words()
-    if is_english:
-        # Real word. Rewriting it unattended would corrupt ordinary dictation.
+    if token.lower() in words:
+        # A real word in one of the speaker's languages. Never rewrite it unattended.
+        return "suggested" if ratio >= AUTO_RATIO else None
+    if unverified:
         return "suggested" if ratio >= AUTO_RATIO else None
     return "applied" if ratio >= AUTO_RATIO else "suggested"
 
 
-TOKEN_RE = re.compile(r"[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'_-]*")
+# Unicode letters, so Cyrillic and other scripts are visible. `[^\W\d_]` is "word
+# character that is not a digit or underscore", i.e. any letter in any script.
+TOKEN_RE = re.compile(r"[^\W\d_]+(?:['’_-][^\W\d_]+)*", re.UNICODE)
 
 
 def correct(
-    text: str, vocab: tuple[str, ...], aliases: dict[str, str] | None = None
+    text: str,
+    vocab: tuple[str, ...],
+    aliases: dict[str, str] | None = None,
+    languages: tuple[str, ...] = ("en",),
 ) -> CorrectionResult:
     """Correct a transcript against the vocabulary. Never raises on odd input."""
     if not text.strip():
         return CorrectionResult(text)
     aliases = load_aliases() if aliases is None else aliases
+    words, missing = language_support(languages or ("en",))
+    unverified = bool(missing)
     canon, singles, multi = _index(vocab)
     applied: list[Correction] = []
     suggested: list[Correction] = []
@@ -207,7 +294,7 @@ def correct(
             target, ratio = _best(phrase.lower(), multi[n])
             if not target:
                 continue
-            kind = _classify(phrase, canon[target], ratio)
+            kind = _classify(phrase, canon[target], ratio, words, unverified)
             if kind is None:
                 continue
             corr = Correction(phrase, canon[target], ratio, kind)
@@ -234,7 +321,7 @@ def correct(
         target, ratio = _best(low, singles)
         if not target:
             continue
-        kind = _classify(token, canon[target], ratio)
+        kind = _classify(token, canon[target], ratio, words, unverified)
         if kind is None:
             continue
         corr = Correction(token, canon[target], ratio, kind)
