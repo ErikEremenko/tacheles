@@ -241,12 +241,25 @@ Shortcuts are appended to your existing custom shortcuts, never overwritten.
 
 ## Support
 
-| | |
+The part that does the work is plain Linux. Recording goes through `pw-record`, `parecord` or
+`arecord`, so PipeWire, PulseAudio and ALSA are all covered; the clipboard through `wl-copy`,
+`xclip` or `xsel`, so Wayland and X11 both are; notifications through `notify-send`, which is a
+freedesktop standard. Nothing in the recording, transcription or correction path needs GNOME, and
+that is checked rather than assumed: the core runs in an environment stripped of D-Bus, `DISPLAY`
+and `gsettings`.
+
+What GNOME adds is convenience, and each piece degrades on its own when it is absent.
+
+| | Status |
 |---|---|
-| GNOME / Wayland | Fully supported, including hotkey installation |
-| GNOME / X11 | Supported; `xdotool` gives auto-paste |
-| KDE, sway, Hyprland | Core works; bind the commands yourself (`docs/HOTKEYS.md`) |
-| Recording | `pw-record`, `parecord` or `arecord`, whichever you have |
+| Recording, transcription, vocabulary, corrections, clipboard | Works anywhere. Verified with no GNOME present |
+| GNOME / Wayland | Everything, including hotkey installation and the top-bar indicator. Used daily by the author |
+| GNOME / X11 | Should work; `xclip` and `xdotool` cover clipboard and pasting. Not tested |
+| KDE, sway, Hyprland, others | Core works; bind the commands yourself, see [docs/HOTKEYS.md](docs/HOTKEYS.md). Not tested |
+| Automatic paste-chord selection | GNOME only, because the extension is what can see the focused window. Falls back to the configured chord elsewhere |
+
+"Not tested" means exactly that. It is expected to work and nobody has confirmed it. If you run
+one of those, an issue saying so either way is genuinely useful.
 
 ## Configuration
 
