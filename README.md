@@ -1,8 +1,8 @@
 # tacheles
 
 **Dictation that speaks your stack.** Push a key, talk, push again. The text lands where you were
-typing. Built for developers who dictate prompts to coding agents all day and are tired of
-transcription that mangles every identifier.
+typing. For developers who would explain the whole thing to their coding agent if writing it out
+were not such an effort, and who are tired of transcription that mangles every identifier.
 
 *Tacheles reden* is German, from the Yiddish **תכלית** *takhlis*, "purpose". It means talking
 plainly and getting to the point. Pronounced **TAH-khe-les**.
@@ -72,26 +72,46 @@ tacheles takes the opposite position on both counts:
 
 ## Why this exists
 
-I spend most of my working day writing prompts for coding agents. Building
+The bottleneck in working with coding agents is not typing speed. It is the small, constant
+reluctance to explain something properly.
+
+You know the shape of what you want. Writing it out means four paragraphs of context: what the
+code does now, what it should do instead, which edge case bit you last time, what not to touch.
+Every one of those paragraphs has a cost, and when you are tired or in the middle of something
+else you pay it by writing less. You send three lines instead of thirty, the agent guesses at the
+rest, and you spend the afternoon correcting work that would have been right if you had just said
+the whole thing.
+
+Speaking it costs almost nothing. So you say the whole thing, first time.
+
+That is the actual win, and it is not about words per minute. Building
 [PolySimulator](https://polysimulator.com), a paper-trading platform for Polymarket prediction
-markets, my team runs a lot of agents in parallel. The thing that slows that down is not the
-agents. It is me, typing. A good prompt for a coding agent is three or four paragraphs of precise
-context, and typing that out ten times a day is the bottleneck.
+markets, we run a lot of agents at once. The scarce resource is not keystrokes, it is attention:
+holding the architecture in your head, reading what came back, judging whether it is right,
+deciding what happens next. Composing precise English is a tax on exactly that attention. Paying
+it ten times a day leaves less of you for the parts that actually need a person.
 
-Dictating it is five times faster. But dictation on Linux was the problem: browser microphone
-buttons are flaky, desktop apps cannot type into other apps, and local models either need a GPU or
-mangle every technical term. Every dictation tool that got this right turned out to be macOS-only.
-I found that out the hard way while searching for a name, because the good ones were already taken
-by macOS dictation apps.
+Which is what the name is about. *Tacheles reden* means saying the thing plainly and getting on
+with it, with no throat-clearing and no working up to it. Say what you want; let the work start.
 
-The specific failure that made this worth building: general transcription writes "P and PM" for
-`pnpm`, "fast API" for `FastAPI`, and turns a colleague's name into something unrecognisable. When
-half your sentences contain identifiers, that is not a minor annoyance. It means retyping the
-transcript. So tacheles sends a vocabulary list with every request, and then corrects what comes
-back against that same vocabulary, learning the corrections you confirm.
+There was one thing standing in the way on Linux. Dictation here is bad. Browser microphone
+buttons are flaky, desktop apps cannot type into other apps on Wayland, and local models either
+want a GPU or mangle every technical term. Every tool that got this right turned out to be
+macOS-only, which I discovered the hard way while looking for a name: the good ones were already
+taken by macOS dictation apps.
+
+And general transcription mangles developer speech specifically. It writes "P and PM" for `pnpm`,
+"fast API" for `FastAPI`, "red is" for `Redis`, and turns a colleague's name into something
+unrecognisable. When half your sentences carry identifiers, that is not a small annoyance, because
+fixing the transcript costs more than typing it would have. The friction comes straight back, just
+somewhere else.
+
+So tacheles sends your vocabulary with every request, corrects what comes back against that same
+vocabulary, and permanently learns whatever you tell it once. The point is that dictating stays
+cheaper than typing all the way through, including the proofreading.
 
 It is ~3,700 lines of Python that shells out to tools you already have (`pw-record`, `wl-copy`,
-`notify-send`) and uses OpenAI for the hard part.
+`notify-send`) and uses OpenAI, or a local Whisper server, for the hard part.
 
 *Tacheles*, from the Yiddish **תכלית** *takhlis*, "purpose", is the German idiom for talking
 plainly and getting to the point. *Tacheles reden.* Pronounced **TAH-khe-les**.

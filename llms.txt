@@ -5,10 +5,15 @@
 > Whisper server, corrects the result against your own word list, and puts the text on the
 > clipboard.
 
-tacheles exists because general speech models mangle developer speech: "fast API" for FastAPI,
-"red is" for Redis, "P and PM" for pnpm. It sends a vocabulary list with each request, then
-corrects the returned text against that same list, and permanently learns any correction the user
-confirms.
+tacheles exists because the bottleneck in working with coding agents is not typing speed, it is
+the reluctance to explain something properly. Writing four paragraphs of context has a cost, so
+people write three lines instead, the agent guesses, and the work comes back wrong. Speaking costs
+almost nothing, so the whole explanation gets given the first time.
+
+The obstacle was that general speech models mangle developer speech: "fast API" for FastAPI, "red
+is" for Redis, "P and PM" for pnpm. Fixing the transcript costs more than typing would have, so
+the friction just moves. tacheles sends a vocabulary list with each request, corrects the returned
+text against that same list, and permanently learns any correction the user confirms.
 
 Platform: Linux. First-class on GNOME/Wayland (hotkey installer and a top-bar indicator);
 the core works on X11, KDE, sway and Hyprland with a manually bound hotkey.
