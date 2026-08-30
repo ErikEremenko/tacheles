@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, audio, doctor, history, keys, output, session, transcribe
+from . import __version__, audio, correct, doctor, history, keys, output, session, transcribe
 from . import config as cfg_module
 from .config import (
     DEFAULTS,
@@ -208,6 +208,91 @@ def cmd_transcribe(args, cfg: Config) -> int:
     if res.dropped_params:
         print(f"[dropped unsupported params: {', '.join(res.dropped_params)}]", file=sys.stderr)
     print(f"[{res.model} · {res.latency_s:.1f}s]", file=sys.stderr)
+    return 0
+
+
+def cmd_fix(args, cfg: Config) -> int:
+    """Teach a correction. This is how the tool learns what fuzzy matching cannot reach."""
+    try:
+        path = correct.save_alias(args.wrong, args.right)
+    except ValueError as exc:
+        return _err(str(exc))
+    print(f'"{args.wrong}" will now be corrected to "{args.right}"')
+    print(f"stored in {path}")
+    return 0
+
+
+def cmd_aliases(args, cfg: Config) -> int:
+    if args.forget:
+        if correct.forget_alias(args.forget):
+            print(f"forgot {args.forget!r}")
+            return 0
+        return _err(f"no alias for {args.forget!r}")
+    aliases = correct.load_aliases()
+    if not aliases:
+        print("nothing learned yet — teach it with: dictospeak fix <misheard> <correct>")
+        return 0
+    for wrong, right in sorted(aliases.items()):
+        print(f"  {wrong:28s} -> {right}")
+    print(f"\n{len(aliases)} learned correction(s)", file=sys.stderr)
+    return 0
+
+
+def cmd_review(args, cfg: Config) -> int:
+    """Confirm or reject the suggestions from the last dictation, and learn from the answer."""
+    pending = correct.read_pending()
+    suggested = pending.get("suggested") or []
+    if not suggested:
+        print("nothing to review")
+        return 0
+
+    print("Last transcript:")
+    print(f"  {pending.get('text', '')[:400]}\n")
+    if pending.get("applied"):
+        print("Already corrected automatically:")
+        for c in pending["applied"]:
+            print(f"  {c['before']} -> {c['after']}  ({c['kind']})")
+        print()
+
+    print("These look like they might be mistranscribed. Each is a real English word, so it was")
+    print("NOT changed automatically. Confirming one teaches it permanently.\n")
+    learned = 0
+    for c in suggested:
+        prompt = (
+            f"  '{c['before']}' -> '{c['after']}' ({c['ratio']:.0%} similar). Correct? [y/N/q] "
+        )
+        try:
+            answer = input(prompt).strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
+        if answer == "q":
+            break
+        if answer.startswith("y"):
+            correct.save_alias(c["before"], c["after"])
+            learned += 1
+            print(f"      learned: {c['before']} -> {c['after']}")
+    correct.clear_pending()
+    print(f"\n{learned} correction(s) learned. They apply automatically from now on.")
+    return 0
+
+
+def cmd_check(args, cfg: Config) -> int:
+    """Run the corrector over arbitrary text, without dictating. Useful for tuning."""
+    text = args.text or sys.stdin.read()
+    profile = resolve_profile(cfg, args.profile)
+    if not profile.keywords:
+        return _err(f"profile {profile.name!r} has no vocabulary to check against")
+    result = correct.correct(text, profile.keywords)
+    print(result.text)
+    if result.applied:
+        print("\napplied:", file=sys.stderr)
+        for c in result.applied:
+            print(f"  {c.before} -> {c.after} ({c.kind}, {c.ratio:.2f})", file=sys.stderr)
+    if result.suggested:
+        print("\nsuggested (run `dictospeak review` to confirm):", file=sys.stderr)
+        for c in result.suggested:
+            print(f"  {c.before} -> {c.after} ({c.ratio:.2f})", file=sys.stderr)
     return 0
 
 
@@ -483,6 +568,19 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("calibrate", cmd_calibrate, "measure room noise and set the silence threshold")
     sp.add_argument("-s", "--seconds", type=int, default=3)
     sp.add_argument("--dry-run", action="store_true", help="measure but do not write the config")
+
+    sp = add("fix", cmd_fix, "teach a correction (dictospeak fix Bosham Beauchamp)")
+    sp.add_argument("wrong", help="what it heard")
+    sp.add_argument("right", help="what you actually said")
+
+    sp = add("aliases", cmd_aliases, "list learned corrections")
+    sp.add_argument("--forget", metavar="WRONG", help="remove one")
+
+    add("review", cmd_review, "confirm suggested corrections from the last dictation")
+
+    sp = add("check", cmd_check, "run the corrector over text without dictating")
+    sp.add_argument("text", nargs="?", help="text to check (default: stdin)")
+    sp.add_argument("-p", "--profile")
 
     add("doctor", cmd_doctor, "check the whole setup and explain any problems")
     add("models", cmd_models, "list transcription models available to your key")

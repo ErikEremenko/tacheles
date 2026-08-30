@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import audio, history
+from . import correct as correct_mod
 from .config import Config, resolve_profile, runtime_dir
 from .notify import Notifier
 
@@ -250,6 +251,23 @@ class Session:
 
             if not result.text.strip():
                 raise SessionError("The model returned an empty transcript.")
+
+            # Correct against the vocabulary. Keywords bias the decode but cannot fix it, so
+            # this is where "Dockploy" becomes "Dokploy" and learned aliases are applied.
+            corrections = None
+            if self.cfg.data.get("correct", {}).get("enabled", True) and profile.keywords:
+                corrections = correct_mod.correct(result.text, profile.keywords)
+                if self.cfg.data["correct"].get("auto_apply", True) and corrections.applied:
+                    result = transcribe.TranscriptResult(
+                        text=corrections.text,
+                        model=result.model,
+                        audio_seconds=result.audio_seconds,
+                        latency_s=result.latency_s,
+                        dropped_params=result.dropped_params,
+                        postprocessed=result.postprocessed,
+                    )
+                if self.cfg.data["correct"].get("suggest", True):
+                    correct_mod.write_pending(corrections, result.text)
 
             delivery = output.deliver(result.text, self.cfg)
 

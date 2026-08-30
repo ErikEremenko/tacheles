@@ -63,6 +63,17 @@ DEFAULTS: dict[str, Any] = {
         "type_delay_ms": 4,
         "restore_clipboard": False,
     },
+    "correct": {
+        # Post-transcription correction against the profile vocabulary.
+        "enabled": True,
+        # Apply high-confidence fixes to words that are not real English (Dockploy -> Dokploy).
+        "auto_apply": True,
+        # Collect lower-confidence fixes that collide with real English words for `review`.
+        "suggest": True,
+        # Optional second opinion from a cheap model on words that look out of place.
+        "model_review": False,
+        "review_model": "gpt-4o-mini",
+    },
     "postprocess": {
         "enabled": False,
         "model": "gpt-4o-mini",
