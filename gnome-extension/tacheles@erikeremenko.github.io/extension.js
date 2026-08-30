@@ -24,6 +24,12 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 const HISTORY_ITEMS = 8;
+/* Which application had focus when recording began. A plain process cannot ask this on
+ * Wayland — only code inside the shell can — and it is what decides whether the transcript
+ * should be pasted with Ctrl+V or Ctrl+Shift+V. Captured at the START of a recording, because
+ * the target is the window you were typing in when you began, not whatever you clicked
+ * afterwards while talking. */
+const FOCUS_FILE = 'focus.json';
 const SNIPPET_CHARS = 64;
 /* How long the green tick lingers after a transcript lands. */
 const READY_LINGER_MS = 6000;
@@ -68,6 +74,27 @@ function readFile(path) {
         return new TextDecoder('utf-8').decode(bytes);
     } catch {
         return null;
+    }
+}
+
+function writeFocusTarget() {
+    let wmClass = '';
+    let title = '';
+    try {
+        const win = global.display.focus_window;
+        if (win) {
+            wmClass = win.get_wm_class() || '';
+            title = win.get_title() || '';
+        }
+    } catch {
+        return;
+    }
+    const path = GLib.build_filenamev([runtimeDir(), FOCUS_FILE]);
+    try {
+        GLib.file_set_contents(
+            path, JSON.stringify({wm_class: wmClass, title, at: Date.now() / 1000}));
+    } catch {
+        /* the runtime dir may not exist yet; the CLI falls back to its configured chord */
     }
 }
 
@@ -359,6 +386,8 @@ class Indicator extends PanelMenu.Button {
         this._clearReady();
 
         if (st.state === 'recording') {
+            if (prev !== 'recording')
+                writeFocusTarget();
             this._setIcon(ICONS.recording, 'tacheles-icon-recording');
             this._statusItem.label.text =
                 `Recording${st.profile ? ` · ${st.profile}` : ''}`;

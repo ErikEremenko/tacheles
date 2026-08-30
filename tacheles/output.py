@@ -21,13 +21,14 @@ Ctrl+V yourself" rather than losing the transcript.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
 from dataclasses import dataclass
 from typing import Protocol
 
-from .config import Config
+from .config import Config, runtime_dir
 
 # Linux evdev key codes (from linux/input-event-codes.h), for building ydotool chords.
 EVDEV = {
@@ -57,6 +58,43 @@ EVDEV = {
 }
 
 
+# Window classes whose paste chord is Ctrl+Shift+V rather than Ctrl+V. Terminals took
+# Ctrl+V for the literal-next-character reading long before it meant paste anywhere else.
+TERMINAL_WM_CLASSES = frozenset(
+    {
+        "gnome-terminal-server",
+        "org.gnome.terminal",
+        "org.gnome.ptyxis",
+        "ptyxis",
+        "kitty",
+        "foot",
+        "footclient",
+        "alacritty",
+        "com.mitchellh.ghostty",
+        "ghostty",
+        "konsole",
+        "terminator",
+        "tilix",
+        "xterm",
+        "uxterm",
+        "urxvt",
+        "rxvt",
+        "org.wezfurlong.wezterm",
+        "wezterm",
+        "dev.warp.warp",
+        "warp",
+        "st-256color",
+        "hyper",
+        "contour",
+        "blackbox",
+        "org.gnome.console",
+        "kgx",
+        "tabby",
+        "wave",
+    }
+)
+
+
 class OutputError(RuntimeError):
     pass
 
@@ -66,6 +104,50 @@ class DeliveryResult:
     mode: str  # clipboard | paste | type
     injected: bool  # did we actually put it in the focused window?
     detail: str  # human-readable explanation, shown by `tacheles doctor` and on failure
+
+
+# --------------------------------------------------------------------------- focus target
+
+
+def focus_target() -> tuple[str, str] | None:
+    """The window that had focus when recording started, as (wm_class, title).
+
+    Written by the GNOME extension, because Wayland gives an ordinary process no way to ask.
+    Returns None when the extension is not installed, which simply means the configured
+    default chord is used.
+    """
+    p = runtime_dir() / "focus.json"
+    try:
+        d = json.loads(p.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    wm = str(d.get("wm_class") or "").strip()
+    if not wm:
+        return None
+    return wm, str(d.get("title") or "")
+
+
+def is_terminal(wm_class: str, extra: tuple[str, ...] = ()) -> bool:
+    low = wm_class.lower()
+    if low in TERMINAL_WM_CLASSES or low in {e.lower() for e in extra}:
+        return True
+    # Catch variants like "org.gnome.Ptyxis.Devel" and "kitty-wrapped".
+    return any(low.startswith(t) or t in low for t in ("terminal", "term", "ptyxis", "kitty"))
+
+
+def choose_chord(cfg: Config) -> tuple[str, str]:
+    """Pick the paste chord for the app being pasted into, and say why."""
+    default = cfg.output.get("paste_chord", "ctrl+v")
+    terminal = cfg.output.get("terminal_paste_chord", "ctrl+shift+v")
+    extra = tuple(cfg.output.get("terminal_wm_classes", []) or ())
+
+    target = focus_target()
+    if target is None:
+        return default, "no focus information (install the GNOME extension for this)"
+    wm, _title = target
+    if is_terminal(wm, extra):
+        return terminal, f"{wm} is a terminal"
+    return default, f"{wm} is not a terminal"
 
 
 # --------------------------------------------------------------------------- clipboard

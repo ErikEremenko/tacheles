@@ -65,6 +65,9 @@ DEFAULTS: dict[str, Any] = {
     "output": {
         "paste_chord": "ctrl+v",
         "terminal_paste_chord": "ctrl+shift+v",
+        # Extra window classes to treat as terminals, if yours is not recognised.
+        # `tacheles paste-target` shows what the focused window reports.
+        "terminal_wm_classes": [],
         "trailing_space": True,
         "type_delay_ms": 4,
         "restore_clipboard": False,

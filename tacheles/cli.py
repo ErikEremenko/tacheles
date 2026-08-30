@@ -430,6 +430,30 @@ def cmd_sounds(args, cfg: Config) -> int:
     return 0
 
 
+def cmd_paste_target(args, cfg: Config) -> int:
+    """Show which window the transcript would be pasted into, and the chord chosen for it."""
+    target = output.focus_target()
+    if target is None:
+        print("no focus information recorded")
+        print("  The GNOME extension writes this when a recording starts. Either it is not")
+        print("  installed/enabled, or no recording has been started since it loaded.")
+        print(f"  Falling back to: {cfg.output.get('paste_chord', 'ctrl+v')}")
+        return 0
+    wm, title = target
+    chord, why = output.choose_chord(cfg)
+    print(f"  window class : {wm}")
+    if title:
+        print(f"  title        : {title[:70]}")
+    print(
+        f"  treated as   : {'terminal' if output.is_terminal(wm, tuple(cfg.output.get('terminal_wm_classes', []) or ())) else 'regular app'}"
+    )
+    print(f"  paste chord  : {chord}   ({why})")
+    print()
+    print("  If that is wrong, add the window class to output.terminal_wm_classes:")
+    print("      tacheles config edit")
+    return 0
+
+
 def cmd_doctor(args, cfg: Config) -> int:
     return doctor.run(cfg)
 
@@ -760,6 +784,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--uninstall", action="store_true")
 
     add("sounds", cmd_sounds, "play each audio cue so you can tell them apart")
+
+    add(
+        "paste-target",
+        cmd_paste_target,
+        "show which window would be pasted into, and the chord chosen",
+    )
 
     add("doctor", cmd_doctor, "check the whole setup and explain any problems")
     add("models", cmd_models, "list transcription models available to your key")
