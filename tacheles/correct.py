@@ -180,6 +180,50 @@ def spell_unknown(tokens: list[str], dictionaries: list[str]) -> frozenset[str] 
     )
 
 
+# --------------------------------------------------------------------------- spoken addresses
+
+# Only these endings turn "dot X" into ".X". Without a fixed list, "meet me at noon dot the
+# end" becomes an email address.
+TLDS = frozenset(
+    """com org net io dev app sh co uk de ru fr es it nl pl eu ai me info biz edu gov
+    cloud tech dev xyz online site store team live news blog""".split()
+)
+
+_SPOKEN_EMAIL = re.compile(
+    r"(?<!\w)([\w.+-]+)\s+at\s+([\w-]+(?:\s+dot\s+[\w-]+)*)\s+dot\s+(\w+)(?!\w)", re.I
+)
+_SPOKEN_DOMAIN = re.compile(r"(?<!\w)([\w-]+(?:\s+dot\s+[\w-]+)+)\s+dot\s+(\w+)(?!\w)", re.I)
+
+
+def spoken_addresses(text: str) -> tuple[str, list[Correction]]:
+    """Turn dictated email addresses and domains into written form.
+
+    "erik at example dot com" is unambiguous once the ending is a real TLD, and no amount of
+    vocabulary biasing makes a speech model write the @ for you. The TLD list is what keeps
+    "meet me at noon dot the end" from becoming an address.
+    """
+    found: list[Correction] = []
+
+    def _email(m: re.Match) -> str:
+        if m.group(3).lower() not in TLDS:
+            return m.group(0)
+        domain = re.sub(r"\s+dot\s+", ".", m.group(2), flags=re.I)
+        out = f"{m.group(1)}@{domain}.{m.group(3)}".lower()
+        found.append(Correction(m.group(0), out, 1.0, "applied"))
+        return out
+
+    def _domain(m: re.Match) -> str:
+        if m.group(2).lower() not in TLDS:
+            return m.group(0)
+        out = (re.sub(r"\s+dot\s+", ".", m.group(1), flags=re.I) + "." + m.group(2)).lower()
+        found.append(Correction(m.group(0), out, 1.0, "applied"))
+        return out
+
+    text = _SPOKEN_EMAIL.sub(_email, text)
+    text = _SPOKEN_DOMAIN.sub(_domain, text)
+    return text, found
+
+
 # --------------------------------------------------------------------------- aliases
 
 
@@ -321,7 +365,16 @@ def _classify(
     if unverified:
         # We could not check every declared language, so we have no grounds to rewrite.
         return "suggested" if ratio >= AUTO_RATIO else None
-    if token.lower() not in unknown:
+    # For a phrase, ask whether ANY constituent word is unrecognised. Testing the whole phrase
+    # against a set built from single tokens can never match, which silently made every
+    # multi-word correction unapprovable.
+    parts = token.split()
+    recognised = (
+        all(w.lower() not in unknown for w in parts)
+        if len(parts) > 1
+        else (token.lower() not in unknown)
+    )
+    if recognised:
         # The spell checker recognises it: a real word in one of the speaker's languages.
         return "suggested" if ratio >= AUTO_RATIO else None
     return "applied" if ratio >= AUTO_RATIO else "suggested"
@@ -394,11 +447,29 @@ def _rejoin_compounds(
     return text, applied, suggested
 
 
+def _inside_address(text: str, start: int, end: int) -> bool:
+    """Is this token part of an email address, domain or path?
+
+    Vocabulary casing must not reach inside one: "erik@polysimulator.com" is a literal string,
+    and rewriting it to "erik@PolySimulator.com" produces an address that does not work.
+    """
+    before = text[start - 1] if start > 0 else " "
+    after = text[end] if end < len(text) else " "
+    if before in "@/" or after == "@":
+        return True
+    # A dot only counts as address-like when it joins two word characters, so a sentence
+    # ending in the term is untouched.
+    if before == "." and start > 1 and (text[start - 2].isalnum() or text[start - 2] == "-"):
+        return True
+    return after == "." and end + 1 < len(text) and text[end + 1].isalnum()
+
+
 def correct(
     text: str,
     vocab: tuple[str, ...],
     aliases: dict[str, str] | None = None,
     languages: tuple[str, ...] = ("en",),
+    cfg_spoken: bool = True,
 ) -> CorrectionResult:
     """Correct a transcript against the vocabulary. Never raises on odd input."""
     if not text.strip():
@@ -421,6 +492,11 @@ def correct(
     suggested: list[Correction] = []
     out = text
 
+    # 0. Dictated addresses become written ones before anything else looks at them.
+    if cfg_spoken:
+        out, addr = spoken_addresses(out)
+        applied.extend(addr)
+
     # Every substitution below uses the CALLABLE form of re.sub. The string form parses its
     # replacement as a template, so a vocabulary term or alias containing \1 or \g<0> would be
     # read as a backreference instead of literal text. A callable is never parsed.
@@ -428,10 +504,20 @@ def correct(
     for wrong in sorted(aliases, key=len, reverse=True):
         right = aliases[wrong]
         pattern = re.compile(rf"(?<!\w){re.escape(wrong)}(?!\w)", re.I)
-        if pattern.search(out):
-            out, n = pattern.subn(right.replace("\\", r"\\"), out)
-            if n:
-                applied.append(Correction(wrong, right, 1.0, "alias"))
+        changed = 0
+
+        def _apply(match, _right=right):
+            nonlocal changed
+            # Text that is already the replacement is not a correction. Without this, a
+            # case-only alias ("PNPM" -> "pnpm") matched correct text and reported pnpm -> pnpm.
+            if match.group(0) == _right:
+                return match.group(0)
+            changed += 1
+            return _right
+
+        out = pattern.sub(_apply, out)
+        if changed:
+            applied.append(Correction(wrong, right, 1.0, "alias"))
 
     # 2. Compound terms that the model split into separate words.
     if despaced:
@@ -441,22 +527,33 @@ def correct(
         applied.extend(_rejoined_applied)
         suggested.extend(_rejoined_suggested)
 
-    # 3. Multi-word vocabulary terms, longest n-gram first.
-    for n in sorted(multi, reverse=True):
-        for match in list(re.finditer(rf"(?<!\w)((?:[\w'-]+\s+){{{n - 1}}}[\w'-]+)(?!\w)", out)):
-            phrase = match.group(1)
-            target, ratio = _best(phrase.lower(), multi[n])
-            if not target:
-                continue
-            kind = _classify(phrase, canon[target], ratio, unknown, unverified)
-            if kind is None:
-                continue
-            corr = Correction(phrase, canon[target], ratio, kind)
-            if kind == "applied":
-                out = out[: match.start(1)] + canon[target] + out[match.end(1) :]
-                applied.append(corr)
-            else:
-                suggested.append(corr)
+    # 3. Multi-word vocabulary terms.
+    if multi:
+        words = [(m.group(0), m.start(), m.end()) for m in re.finditer(r"[^\W\d_][\w'-]*", out)]
+        chosen: list[tuple[int, int, str]] = []
+        taken: set[int] = set()
+        for n in sorted(multi, reverse=True):
+            pool = multi[n]
+            for i in range(len(words) - n + 1):
+                if any(j in taken for j in range(i, i + n)):
+                    continue
+                phrase = out[words[i][1] : words[i + n - 1][2]]
+                target, ratio = _best(phrase.lower(), pool)
+                if not target:
+                    continue
+                kind = _classify(phrase, canon[target], ratio, unknown, unverified)
+                if kind is None:
+                    continue
+                corr = Correction(phrase, canon[target], ratio, kind)
+                if kind == "applied":
+                    chosen.append((words[i][1], words[i + n - 1][2], canon[target]))
+                    taken.update(range(i, i + n))
+                    applied.append(corr)
+                else:
+                    suggested.append(corr)
+        # Apply from the end so earlier offsets stay valid.
+        for start, end, target in sorted(chosen, reverse=True):
+            out = out[:start] + target + out[end:]
 
     # 3. Single tokens.
     seen: set[str] = set()
@@ -464,12 +561,26 @@ def correct(
         token = match.group(0)
         if len(token) < MIN_LEN or token.lower() in seen:
             continue
+        if _inside_address(out, match.start(), match.end()):
+            continue
         low = token.lower()
         if low in canon:
             # Known term — fix only the casing, which is what keywords are for.
             if token != canon[low]:
-                out = re.sub(rf"(?<!\w){re.escape(token)}(?!\w)", lambda _m, r=canon[low]: r, out)
-                applied.append(Correction(token, canon[low], 1.0, "applied"))
+                # Per-occurrence, because a global substitution triggered by a standalone
+                # "polysimulator" also rewrote the one inside erik@polysimulator.com.
+                changed = 0
+
+                def _case(m, _r=canon[low]):
+                    nonlocal changed
+                    if _inside_address(out, m.start(), m.end()):
+                        return m.group(0)
+                    changed += 1
+                    return _r
+
+                out = re.sub(rf"(?<!\w){re.escape(token)}(?!\w)", _case, out)
+                if changed:
+                    applied.append(Correction(token, canon[low], 1.0, "applied"))
             seen.add(low)
             continue
         target, ratio = _best(low, singles)

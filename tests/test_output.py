@@ -1,4 +1,4 @@
-from tacheles import config, output
+from tacheles import config, correct, output
 
 
 def test_parse_chord_maps_to_evdev_codes():
@@ -135,3 +135,25 @@ def test_deliver_reports_failure_when_the_clipboard_did_not_take_it(monkeypatch)
     r = output.deliver("hello", config.load_config())
     assert r.injected is False
     assert "tacheles last -c" in r.detail
+
+
+def test_highlight_is_a_noop_without_colour():
+    from tacheles import cli
+
+    c = correct.Correction("fast API", "FastAPI", 1.0, "applied")
+    assert cli._highlight("the FastAPI service", [c], [], colour=False) == "the FastAPI service"
+
+
+def test_highlight_wraps_applied_corrections():
+    from tacheles import cli
+
+    c = correct.Correction("fast API", "FastAPI", 1.0, "applied")
+    out = cli._highlight("the FastAPI service", [c], [], colour=True)
+    assert "\033[1;32mFastAPI\033[0m" in out
+
+
+def test_no_color_env_disables_colour(monkeypatch):
+    from tacheles import cli
+
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert cli._use_colour() is False

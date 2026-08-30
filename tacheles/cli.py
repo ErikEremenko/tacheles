@@ -6,6 +6,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,42 @@ from .config import (
     load_config,
     resolve_profile,
 )
+
+
+def _use_colour(stream=None) -> bool:
+    """Colour only when a human is looking at it.
+
+    Honours NO_COLOR (https://no-color.org) and never colours a pipe, so
+    `tacheles check ... | pbcopy` gets clean text.
+    """
+    stream = stream or sys.stdout
+    if os.environ.get("NO_COLOR"):
+        return False
+    if os.environ.get("TERM") == "dumb":
+        return False
+    return hasattr(stream, "isatty") and stream.isatty()
+
+
+GREEN, AMBER, DIM, RESET = "\033[1;32m", "\033[1;33m", "\033[2m", "\033[0m"
+
+
+def _highlight(text: str, applied, suggested, colour: bool) -> str:
+    """Mark corrected words in the output so the change is visible at a glance."""
+    if not colour:
+        return text
+    spans: list[tuple[str, str]] = [(c.after, GREEN) for c in applied]
+    spans += [(c.before, AMBER) for c in suggested]
+    # Longest first, so a term is not highlighted inside another highlight.
+    for needle, colour_code in sorted(spans, key=lambda x: -len(x[0])):
+        if not needle or f"{colour_code}{needle}{RESET}" in text:
+            continue
+        text = re.sub(
+            rf"(?<!\w){re.escape(needle)}(?!\w)",
+            lambda m, c=colour_code: f"{c}{m.group(0)}{RESET}",
+            text,
+            count=0,
+        )
+    return text
 
 
 def _err(msg: str) -> int:
@@ -298,7 +335,16 @@ def cmd_check(args, cfg: Config) -> int:
         profile.keywords,
         languages=profile.languages or (profile.language or "en",),
     )
-    print(result.text)
+    colour = _use_colour() and not args.no_color
+    # The before/after pair is for a human reading along. Piped output stays exactly the
+    # corrected text, so `tacheles check ... | wl-copy` keeps working.
+    if result.applied and colour:
+        print(f"{DIM}heard:{RESET}")
+        print(f"  {text}")
+        print(f"{DIM}wrote:{RESET}")
+        print(f"  {_highlight(result.text, result.applied, result.suggested, colour)}")
+    else:
+        print(_highlight(result.text, result.applied, result.suggested, colour))
     if result.applied:
         print("\napplied:", file=sys.stderr)
         for c in result.applied:
@@ -800,6 +846,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("check", cmd_check, "run the corrector over text without dictating")
     sp.add_argument("text", nargs="?", help="text to check (default: stdin)")
     sp.add_argument("-p", "--profile")
+    sp.add_argument("--no-color", action="store_true", help="never colourise")
 
     sp = add("last", cmd_last, "print or re-copy the most recent transcript")
     sp.add_argument("-n", type=int, default=1, help="how many to show")

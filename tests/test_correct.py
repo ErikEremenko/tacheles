@@ -313,3 +313,79 @@ def test_saving_does_not_copy_defaults_into_the_user_file(tmp_path, monkeypatch)
 
     on_disk = json.loads(correct.alias_path().read_text())
     assert on_disk == {"foo": "Bar"}
+
+
+def test_case_only_alias_does_not_report_a_no_op():
+    """'PNPM' -> 'pnpm' matched already-correct text and reported pnpm -> pnpm."""
+    r = correct.correct("run pnpm install", (), aliases={"pnpm": "pnpm"})
+    assert r.text == "run pnpm install"
+    assert not r.applied
+
+
+def test_case_only_alias_still_fixes_the_wrong_case():
+    r = correct.correct("run PNPM install", (), aliases={"pnpm": "pnpm"})
+    assert r.text == "run pnpm install"
+
+
+def test_multiword_vocabulary_term_is_matched_across_word_boundaries():
+    """A non-overlapping n-gram scan tested "ask Eric" and "Eramenko about", never the name.
+
+    Combined with a classifier that could never approve a phrase, this made every multi-word
+    vocabulary correction silently dead.
+    """
+    r = correct.correct(
+        "ask Eric Eramenko about it", ("Erik Eremenko",), aliases={}, languages=("en",)
+    )
+    assert "Erik Eremenko" in r.text
+
+
+def test_multiword_phrase_is_approvable_when_a_word_is_unrecognised():
+    r = correct.correct(
+        "the Eric Eramenko report", ("Erik Eremenko",), aliases={}, languages=("en",)
+    )
+    assert r.applied, "a phrase containing an unknown word must be correctable"
+
+
+def test_multiword_match_does_not_corrupt_surrounding_text():
+    r = correct.correct(
+        "please ask Eric Eramenko about it now", ("Erik Eremenko",), aliases={}, languages=("en",)
+    )
+    assert r.text == "please ask Erik Eremenko about it now"
+
+
+def test_spoken_email_becomes_an_address():
+    out, found = correct.spoken_addresses("erik at example dot com")
+    assert out == "erik@example.com"
+    assert found
+
+
+def test_spoken_domain_becomes_a_domain():
+    out, _ = correct.spoken_addresses("see docs dot example dot org")
+    assert "docs.example.org" in out
+
+
+def test_spoken_address_needs_a_real_tld():
+    """Without a TLD list, 'meet me at noon dot the end' becomes an email address."""
+    for phrase in ("meet me at noon dot the end", "look at that dot on the screen"):
+        out, found = correct.spoken_addresses(phrase)
+        assert out == phrase and not found
+
+
+def test_vocabulary_casing_does_not_reach_inside_an_email_address():
+    """Rewriting erik@polysimulator.com to erik@PolySimulator.com breaks the address."""
+    r = correct.correct(
+        "mail erik@polysimulator.com now", ("PolySimulator",), aliases={}, languages=("en",)
+    )
+    assert "erik@polysimulator.com" in r.text
+
+
+def test_vocabulary_casing_does_not_reach_inside_a_domain():
+    r = correct.correct(
+        "see docs.polysimulator.com for more", ("PolySimulator",), aliases={}, languages=("en",)
+    )
+    assert "docs.polysimulator.com" in r.text
+
+
+def test_a_sentence_ending_in_a_vocabulary_term_is_still_corrected():
+    r = correct.correct("we use polysimulator.", ("PolySimulator",), aliases={}, languages=("en",))
+    assert "PolySimulator." in r.text
