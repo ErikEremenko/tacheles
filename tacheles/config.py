@@ -36,6 +36,13 @@ DEFAULTS: dict[str, Any] = {
         "max_retries": 3,
         "temperature": 0.0,
         "base_url": "",
+        # Fetch the key from a secret manager instead of storing it. The command runs through
+        # your shell and its stdout is the key. Examples:
+        #   bws:        bws secret get <secret-id> -o json | jq -r .value
+        #   pass:       pass show openai/api-key
+        #   1Password:  op read op://Private/OpenAI/credential
+        #   gopass:     gopass show -o openai/api-key
+        "api_key_command": "",
     },
     "audio": {
         "backend": "auto",  # auto | pw-record | parecord | arecord

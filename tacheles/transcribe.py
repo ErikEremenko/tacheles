@@ -162,7 +162,34 @@ def store_key_in_file(key: str) -> Path:
     return write_private(env_file(), f"OPENAI_API_KEY={key}\n")
 
 
-def find_api_key() -> tuple[str | None, str]:
+def _key_from_command(command: str) -> str | None:
+    """Run a user-configured command and take its stdout as the key.
+
+    This is how a secret manager is supported without tacheles knowing about any of them: bws,
+    pass, 1Password and gopass all reduce to "run this, read stdout". The command comes from the
+    user's own 0600 config file, so it is no more privileged than their shell profile — but it
+    IS executed, which is why it can only be set by editing that file, never by a flag.
+    """
+    if not command.strip():
+        return None
+    try:
+        r = subprocess.run(
+            command,
+            shell=True,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    key = r.stdout.decode("utf-8", "replace").strip()
+    # Guard against a command that succeeds but prints a prompt, an error, or JSON.
+    return key if key and "\n" not in key and len(key) > 20 else None
+
+
+def find_api_key(cfg: Config | None = None) -> tuple[str | None, str]:
     """Return (key, where_it_came_from).
 
     Order matters: a hotkey-launched process inherits almost nothing, so the on-disk and keyring
@@ -170,6 +197,9 @@ def find_api_key() -> tuple[str | None, str]:
     """
     if key := os.environ.get("OPENAI_API_KEY"):
         return key, "environment"
+    if cfg is not None and (cmd := cfg.openai.get("api_key_command", "")):
+        if key := _key_from_command(cmd):
+            return key, f"api_key_command ({cmd.split()[0]})"
     if key := _key_from_env_file():
         return key, str(env_file())
     if key := _key_from_keyring():
@@ -180,7 +210,7 @@ def find_api_key() -> tuple[str | None, str]:
 def get_client(cfg: Config):
     from openai import OpenAI
 
-    key, origin = find_api_key()
+    key, origin = find_api_key(cfg)
     if not key:
         raise MissingCredentials(
             "No OpenAI API key found. Run `tacheles auth login` to store one, or set OPENAI_API_KEY."

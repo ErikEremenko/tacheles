@@ -149,3 +149,57 @@ def test_languages_falls_back_to_single_language_string_on_whisper():
     params = transcribe._build_params(cfg, prof, "whisper-1")
     assert params["language"] == "en"
     assert "languages" not in params
+
+
+def test_key_from_command_reads_stdout():
+    key = "sk-" + "x" * 40
+    assert transcribe._key_from_command(f"echo {key}") == key
+
+
+def test_key_from_command_rejects_a_failing_command():
+    assert transcribe._key_from_command("exit 1") is None
+
+
+def test_key_from_command_rejects_multiline_output():
+    """A secret manager printing a prompt or JSON must not be mistaken for a key."""
+    assert transcribe._key_from_command("printf 'line one\\nline two\\n'") is None
+
+
+def test_key_from_command_rejects_something_too_short_to_be_a_key():
+    assert transcribe._key_from_command("echo nope") is None
+
+
+def test_key_from_command_ignores_an_empty_setting():
+    assert transcribe._key_from_command("") is None
+    assert transcribe._key_from_command("   ") is None
+
+
+def test_find_api_key_prefers_the_command_over_stored_files(monkeypatch):
+    key = "sk-" + "c" * 40
+    cfg = config.load_config()
+    cfg.openai["api_key_command"] = f"echo {key}"
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(transcribe, "_key_from_env_file", lambda: "sk-fromfile")
+    monkeypatch.setattr(transcribe, "_key_from_keyring", lambda: "sk-fromkeyring")
+    got, origin = transcribe.find_api_key(cfg)
+    assert got == key
+    assert "api_key_command" in origin
+
+
+def test_find_api_key_falls_back_when_the_command_fails(monkeypatch):
+    cfg = config.load_config()
+    cfg.openai["api_key_command"] = "exit 1"
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(transcribe, "_key_from_env_file", lambda: None)
+    monkeypatch.setattr(transcribe, "_key_from_keyring", lambda: "sk-fromkeyring")
+    got, origin = transcribe.find_api_key(cfg)
+    assert got == "sk-fromkeyring"
+    assert origin == "gnome-keyring"
+
+
+def test_environment_still_wins(monkeypatch):
+    cfg = config.load_config()
+    cfg.openai["api_key_command"] = "echo sk-" + "z" * 40
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-fromenv")
+    got, origin = transcribe.find_api_key(cfg)
+    assert got == "sk-fromenv" and origin == "environment"

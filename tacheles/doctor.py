@@ -58,7 +58,7 @@ def run(cfg: Config) -> int:
 
     out.append("")
     out.append("Credentials")
-    key, origin = transcribe.find_api_key()
+    key, origin = transcribe.find_api_key(cfg)
     if key:
         out.append(_line(OK, f"API key from {origin}", f"…{key[-4:]}"))
     else:

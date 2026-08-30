@@ -535,7 +535,7 @@ def cmd_history(args, cfg: Config) -> int:
 
 def cmd_auth(args, cfg: Config) -> int:
     if args.action == "status":
-        key, origin = transcribe.find_api_key()
+        key, origin = transcribe.find_api_key(cfg)
         if not key:
             print("no API key found")
             print("  set one with: tacheles auth login")

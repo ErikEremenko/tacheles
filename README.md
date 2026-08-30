@@ -59,6 +59,11 @@ tacheles auth login      # stored in the GNOME keyring, or a 0600 file
 tacheles doctor          # explains anything that will not work, and why
 ```
 
+Your key never leaves your machine except in requests to OpenAI — nobody involved in this project
+receives it, and [docs/CREDENTIALS.md](docs/CREDENTIALS.md) shows you how to verify that rather
+than take it on trust. It also covers using a secret manager (Bitwarden Secrets Manager, pass,
+1Password, gopass) instead of storing the key at all.
+
 `tacheles doctor` is the first thing to run whenever something misbehaves. It reports your
 recorder, credentials, model, delivery method, keyboard layout and hotkeys in one screen.
 
