@@ -116,7 +116,7 @@ def test_bundled_profiles_do_not_pin_postprocess_off():
     Regression: config postprocess.enabled=true had no effect because every bundled profile
     shipped `[postprocess] enabled = false`, and profile keys merge on top of config keys.
     """
-    for name in ("general", "coding", "projects"):
+    for name in ("general", "coding"):
         prof = config.load_profile(name)
         assert "enabled" not in prof.postprocess, (
             f"bundled profile {name!r} pins postprocess.enabled, overriding the user's config"

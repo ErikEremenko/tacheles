@@ -8,7 +8,7 @@ VOCAB = (
     "Wexler",
     "Beauchamp",
     "session_id",
-    "Montevideo",
+    "Antioch",
     "CLOB",
     "disputer",
     "PolySimulator",
@@ -37,13 +37,13 @@ def test_real_english_word_is_only_suggested_never_applied():
 
 
 def test_alias_is_always_applied_even_when_phonetically_distant():
-    r = correct.correct("Bosham called", VOCAB, aliases={"tibo": "Beauchamp"})
+    r = correct.correct("Bosham called", VOCAB, aliases={"bosham": "Beauchamp"})
     assert r.text == "Beauchamp called"
     assert any(c.kind == "alias" for c in r.applied)
 
 
 def test_alias_matching_is_case_insensitive():
-    r = correct.correct("TIBO and tibo", VOCAB, aliases={"tibo": "Beauchamp"})
+    r = correct.correct("BOSHAM and bosham", VOCAB, aliases={"bosham": "Beauchamp"})
     assert r.text == "Beauchamp and Beauchamp"
 
 
@@ -60,7 +60,7 @@ def test_short_tokens_are_left_alone():
 
 
 def test_correct_word_is_untouched():
-    text = "Dokploy deployed ExampleCo to Montevideo"
+    text = "Dokploy deployed ExampleCo to Antioch"
     r = correct.correct(text, VOCAB, aliases={})
     assert r.text == text
     assert not r.applied
@@ -85,8 +85,8 @@ def test_is_mere_extension():
 def test_alias_roundtrip(tmp_path, monkeypatch):
     monkeypatch.setattr(correct, "data_dir", lambda: tmp_path)
     correct.save_alias("Bosham", "Beauchamp")
-    assert correct.load_aliases() == {"tibo": "Beauchamp"}
-    assert correct.forget_alias("TIBO") is True
+    assert correct.load_aliases() == {"bosham": "Beauchamp"}
+    assert correct.forget_alias("BOSHAM") is True
     assert correct.load_aliases() == {}
     assert correct.forget_alias("nothing") is False
 

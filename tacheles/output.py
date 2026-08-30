@@ -167,11 +167,15 @@ def clipboard_tool() -> list[str] | None:
     return None
 
 
-def copy_to_clipboard(text: str, primary: bool = False) -> bool:
-    """Write text to the clipboard (and optionally the primary selection).
+def copy_to_clipboard(text: str, primary: bool = False, timeout: float = 5.0) -> bool:
+    """Write text to the clipboard, and do not return until it is actually there.
 
-    wl-copy forks a server process that holds the selection; that is expected and must not be
-    waited on, so we hand it the text on stdin and let it detach.
+    wl-copy forks an internal server to hold the selection, but its *parent* exits only once the
+    selection has been claimed, so waiting on the parent is the correct synchronisation point.
+
+    Not waiting caused a real and nasty bug: `deliver()` returned immediately, the "copied"
+    notification fired, and a fast Ctrl+V pasted the PREVIOUS transcript because the new one had
+    not landed yet. Silently pasting stale text is far worse than waiting a few milliseconds.
     """
     base = clipboard_tool()
     if not base:
@@ -194,9 +198,35 @@ def copy_to_clipboard(text: str, primary: bool = False) -> bool:
         )
         proc.stdin.write(text.encode("utf-8"))
         proc.stdin.close()
+        # xclip and xsel keep the parent alive to serve the selection, so a wait would hang;
+        # only wl-copy's parent is expected to exit.
+        if cmd[0] == "wl-copy":
+            return proc.wait(timeout=timeout) == 0
+    except subprocess.TimeoutExpired:
+        return False
     except (OSError, subprocess.SubprocessError, BrokenPipeError):
         return False
     return True
+
+
+def clipboard_contains(text: str, timeout: float = 2.0) -> bool:
+    """Read the clipboard back and confirm it holds `text`.
+
+    The belt to the braces above: the only way to be certain the transcript is really there
+    before telling the user it is.
+    """
+    tool = (
+        ["wl-paste", "--no-newline"]
+        if shutil.which("wl-paste")
+        else (["xclip", "-selection", "clipboard", "-o"] if shutil.which("xclip") else None)
+    )
+    if tool is None:
+        return True  # cannot check; do not claim failure
+    try:
+        r = subprocess.run(tool, capture_output=True, timeout=timeout, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return r.stdout.decode("utf-8", "replace").rstrip("\n") == text.rstrip("\n")
 
 
 # --------------------------------------------------------------------------- injectors
@@ -404,6 +434,15 @@ def deliver(text: str, cfg: Config) -> DeliveryResult:
     if not copied:
         return DeliveryResult(
             "none", False, "No clipboard tool found — install wl-clipboard (wl-copy)."
+        )
+    # Read it back before claiming success. Telling the user "copied" while the clipboard still
+    # holds the previous transcript is the worst failure this tool has: it does not look like a
+    # failure, it looks like the tool transcribed the wrong thing.
+    if not clipboard_contains(text):
+        return DeliveryResult(
+            "none",
+            False,
+            "The clipboard did not accept the transcript — recover it with `tacheles last -c`.",
         )
 
     mode = cfg.general.get("output_mode", "auto")
