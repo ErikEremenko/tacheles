@@ -1,13 +1,13 @@
 # Binding hotkeys outside GNOME
 
-`dictospeak install-hotkeys` only automates GNOME. Everywhere else, bind these commands
-yourself. Use the absolute path — a compositor does not run your login shell, so `dictospeak`
+`tacheles install-hotkeys` only automates GNOME. Everywhere else, bind these commands
+yourself. Use the absolute path — a compositor does not run your login shell, so `tacheles`
 may not be on its `PATH`:
 
 ```
-~/.local/share/dictospeak/venv/bin/dictospeak toggle
-~/.local/share/dictospeak/venv/bin/dictospeak toggle --profile coding
-~/.local/share/dictospeak/venv/bin/dictospeak cancel
+~/.local/share/tacheles/venv/bin/tacheles toggle
+~/.local/share/tacheles/venv/bin/tacheles toggle --profile coding
+~/.local/share/tacheles/venv/bin/tacheles cancel
 ```
 
 The same command starts and stops — press once to record, again to transcribe.
@@ -15,19 +15,19 @@ The same command starts and stops — press once to record, again to transcribe.
 ## sway / i3
 
 ```
-set $dictospeak ~/.local/share/dictospeak/venv/bin/dictospeak
-bindsym $mod+space exec $dictospeak toggle
-bindsym $mod+Mod1+c exec $dictospeak toggle --profile coding
-bindsym $mod+Mod1+Escape exec $dictospeak cancel
+set $tacheles ~/.local/share/tacheles/venv/bin/tacheles
+bindsym $mod+space exec $tacheles toggle
+bindsym $mod+Mod1+c exec $tacheles toggle --profile coding
+bindsym $mod+Mod1+Escape exec $tacheles cancel
 ```
 
 ## Hyprland
 
 ```
-$dictospeak = ~/.local/share/dictospeak/venv/bin/dictospeak
-bind = SUPER, SPACE, exec, $dictospeak toggle
-bind = SUPER ALT, C, exec, $dictospeak toggle --profile coding
-bind = SUPER ALT, ESCAPE, exec, $dictospeak cancel
+$tacheles = ~/.local/share/tacheles/venv/bin/tacheles
+bind = SUPER, SPACE, exec, $tacheles toggle
+bind = SUPER ALT, C, exec, $tacheles toggle --profile coding
+bind = SUPER ALT, ESCAPE, exec, $tacheles cancel
 ```
 
 ## KDE Plasma 6
@@ -35,7 +35,7 @@ bind = SUPER ALT, ESCAPE, exec, $dictospeak cancel
 System Settings → Keyboard → Shortcuts → Add Command. Or from the CLI:
 
 ```bash
-kwriteconfig6 --file khotkeysrc --group Data_1 --key Comment "dictospeak"
+kwriteconfig6 --file khotkeysrc --group Data_1 --key Comment "tacheles"
 # Easier to do it in the GUI; khotkeys' config format is awkward to script.
 ```
 
@@ -49,26 +49,26 @@ the evdev layer, which works regardless of compositor:
 *
 
 [main]
-meta+space = command(~/.local/share/dictospeak/venv/bin/dictospeak toggle)
+meta+space = command(~/.local/share/tacheles/venv/bin/tacheles toggle)
 ```
 
 ## Why Super+Space needs freeing on GNOME
 
 GNOME ships `<Super>space` bound to `switch-input-source`. Two actions cannot share an
 accelerator, so `install-hotkeys` moves that binding to the Windows-style `Shift+Alt`
-(`<Shift>Alt_L`) and records the original in `~/.config/dictospeak/hotkey-backup.json`.
-`dictospeak uninstall-hotkeys` restores it exactly.
+(`<Shift>Alt_L`) and records the original in `~/.config/tacheles/hotkey-backup.json`.
+`tacheles uninstall-hotkeys` restores it exactly.
 
 Pass `--keep-input-switch` to leave GNOME's binding alone — but then `Super+Space` will not
-reach dictospeak.
+reach tacheles.
 
 ## Hold-to-talk instead of press-twice
 
 GNOME shortcuts only fire on key *press*, so true hold-to-talk is not possible through them.
-`dictospeak start` and `dictospeak stop` are separate commands, so a tool that can bind press
+`tacheles start` and `tacheles stop` are separate commands, so a tool that can bind press
 and release independently (`keyd`, a sway `--release` binding) can do it:
 
 ```
-bindsym $mod+space exec $dictospeak start
-bindsym --release $mod+space exec $dictospeak stop
+bindsym $mod+space exec $tacheles start
+bindsym --release $mod+space exec $tacheles stop
 ```

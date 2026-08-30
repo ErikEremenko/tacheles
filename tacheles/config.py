@@ -1,6 +1,6 @@
 """Configuration, vocabulary profiles and XDG paths.
 
-Config is TOML, read from ``$XDG_CONFIG_HOME/dictospeak/config.toml`` and deep-merged over DEFAULTS,
+Config is TOML, read from ``$XDG_CONFIG_HOME/tacheles/config.toml`` and deep-merged over DEFAULTS,
 so a user file only needs the keys it actually overrides and new keys in future versions pick up
 sane defaults without migration.
 
@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-APP = "dictospeak"
+APP = "tacheles"
 
 DEFAULTS: dict[str, Any] = {
     "general": {
@@ -55,7 +55,7 @@ DEFAULTS: dict[str, Any] = {
         "enabled": True,
         "sound": True,
         "show_text": True,
-        # freedesktop sound-theme event ids; `dictospeak sounds` previews them.
+        # freedesktop sound-theme event ids; `tacheles sounds` previews them.
         # Empty string disables that individual cue.
         "sound_start": "message-new-instant",
         "sound_done": "complete",

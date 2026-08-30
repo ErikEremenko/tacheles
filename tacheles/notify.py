@@ -1,7 +1,7 @@
 """Desktop notifications and audio cues.
 
 The two halves of a dictation run in *different processes* (the first hotkey press starts a
-recording, the second press is a fresh `dictospeak` invocation that stops it). So the notification id
+recording, the second press is a fresh `tacheles` invocation that stops it). So the notification id
 is persisted to the runtime directory: that lets the second process replace the "Recording…"
 bubble in place instead of stacking a second one below it.
 """
@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .config import runtime_dir
 
-APP_NAME = "dictospeak"
+APP_NAME = "tacheles"
 ICON_IDLE = "audio-input-microphone-symbolic"
 ICON_BUSY = "media-record-symbolic"
 ICON_ERROR = "dialog-error-symbolic"

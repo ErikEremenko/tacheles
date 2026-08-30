@@ -1,7 +1,7 @@
 """Microphone capture, WAV inspection and upload encoding.
 
 Everything here shells out to system tools (pw-record / parecord / arecord / ffmpeg) so that
-dictospeak has no compiled dependencies. Nothing in this module imports the OpenAI SDK.
+tacheles has no compiled dependencies. Nothing in this module imports the OpenAI SDK.
 
 Design notes grounded in measurements on Fedora 44 / PipeWire:
   * pw-record produces its first samples ~65 ms after exec, so a short warm-up before telling the
@@ -263,7 +263,7 @@ def encode_for_upload(path: Path, mode: str = "auto", bitrate_kbps: int = 32) ->
 class Recorder:
     """Runs a capture subprocess and turns it into a `Recording`.
 
-    The PID is written to `pid_path` so a separate `dictospeak` invocation (the second hotkey press,
+    The PID is written to `pid_path` so a separate `tacheles` invocation (the second hotkey press,
     which is a different process) can stop a recording it did not start.
     """
 

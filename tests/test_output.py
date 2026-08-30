@@ -1,4 +1,4 @@
-from dictospeak import config, output
+from tacheles import config, output
 
 
 def test_parse_chord_maps_to_evdev_codes():

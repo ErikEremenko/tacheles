@@ -390,7 +390,7 @@ def pending_path() -> Path:
 
 
 def write_pending(result: CorrectionResult, final_text: str) -> None:
-    """Record suggestions from the last dictation so `dictospeak review` can act on them."""
+    """Record suggestions from the last dictation so `tacheles review` can act on them."""
     if not result.suggested:
         clear_pending()
         return

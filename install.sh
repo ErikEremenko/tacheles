@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# dictospeak installer — creates a private virtualenv, installs the CLI, and offers to
+# tacheles installer — creates a private virtualenv, installs the CLI, and offers to
 # register the GNOME shortcuts. Safe to re-run; it upgrades in place.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PREFIX="${XDG_DATA_HOME:-$HOME/.local/share}/dictospeak"
+PREFIX="${XDG_DATA_HOME:-$HOME/.local/share}/tacheles"
 VENV="$PREFIX/venv"
 BIN="$HOME/.local/bin"
 
@@ -40,24 +40,24 @@ mkdir -p "$PREFIX"
 [ -d "$VENV" ] || python3 -m venv "$VENV"
 "$VENV/bin/python" -m pip -q install --upgrade pip
 "$VENV/bin/python" -m pip -q install -e "$REPO"
-ok "dictospeak $("$VENV/bin/dictospeak" --version | awk '{print $2}') installed"
+ok "tacheles $("$VENV/bin/tacheles" --version | awk '{print $2}') installed"
 
 mkdir -p "$BIN"
-ln -sf "$VENV/bin/dictospeak" "$BIN/dictospeak"
-ok "linked $BIN/dictospeak"
+ln -sf "$VENV/bin/tacheles" "$BIN/tacheles"
+ok "linked $BIN/tacheles"
 case ":$PATH:" in
   *":$BIN:"*) ;;
   *) warn "$BIN is not on your PATH — add it to your shell profile" ;;
 esac
 
 say "API key"
-if "$VENV/bin/dictospeak" auth status >/dev/null 2>&1; then
+if "$VENV/bin/tacheles" auth status >/dev/null 2>&1; then
   ok "already configured"
 else
   echo "  Get one at https://platform.openai.com/api-keys (API billing is separate"
   echo "  from a ChatGPT subscription)."
   read -rp "  Store a key now? [Y/n] " a
-  [[ "${a,,}" != n* ]] && "$VENV/bin/dictospeak" auth login || warn "skipped — run 'dictospeak auth login' later"
+  [[ "${a,,}" != n* ]] && "$VENV/bin/tacheles" auth login || warn "skipped — run 'tacheles auth login' later"
 fi
 
 say "Keyboard shortcuts"
@@ -65,11 +65,11 @@ if [[ "${XDG_CURRENT_DESKTOP:-}" == *GNOME* ]]; then
   echo "  Super+Space dictates. GNOME currently uses that for switching input source,"
   echo "  so it will be moved to Shift+Alt (restored on uninstall)."
   read -rp "  Install shortcuts? [Y/n] " a
-  [[ "${a,,}" != n* ]] && "$VENV/bin/dictospeak" install-hotkeys \
-    || warn "skipped — run 'dictospeak install-hotkeys' later"
+  [[ "${a,,}" != n* ]] && "$VENV/bin/tacheles" install-hotkeys \
+    || warn "skipped — run 'tacheles install-hotkeys' later"
 else
   warn "not GNOME — bind the commands yourself, see docs/HOTKEYS.md"
 fi
 
 echo
-"$VENV/bin/dictospeak" doctor || true
+"$VENV/bin/tacheles" doctor || true

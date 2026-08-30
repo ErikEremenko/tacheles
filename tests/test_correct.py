@@ -1,4 +1,4 @@
-from dictospeak import correct
+from tacheles import correct
 
 VOCAB = (
     "Dokploy",

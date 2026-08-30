@@ -1,4 +1,4 @@
-from dictospeak import config, transcribe
+from tacheles import config, transcribe
 
 
 def _profile(**kw):

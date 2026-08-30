@@ -26,7 +26,7 @@ from .config import (
 
 
 def _err(msg: str) -> int:
-    print(f"dictospeak: {msg}", file=sys.stderr)
+    print(f"tacheles: {msg}", file=sys.stderr)
     return 1
 
 
@@ -36,12 +36,12 @@ def launcher_command() -> str:
     A GNOME shortcut runs with the session's PATH, not a login shell's, so the path must be
     absolute and must not depend on a virtualenv being "activated".
     """
-    candidate = Path(sys.executable).parent / "dictospeak"
+    candidate = Path(sys.executable).parent / "tacheles"
     if candidate.exists():
         return str(candidate)
-    if found := shutil.which("dictospeak"):
+    if found := shutil.which("tacheles"):
         return found
-    return f"{sys.executable} -m dictospeak"
+    return f"{sys.executable} -m tacheles"
 
 
 # --------------------------------------------------------------------------- commands
@@ -230,7 +230,7 @@ def cmd_aliases(args, cfg: Config) -> int:
         return _err(f"no alias for {args.forget!r}")
     aliases = correct.load_aliases()
     if not aliases:
-        print("nothing learned yet — teach it with: dictospeak fix <misheard> <correct>")
+        print("nothing learned yet — teach it with: tacheles fix <misheard> <correct>")
         return 0
     for wrong, right in sorted(aliases.items()):
         print(f"  {wrong:28s} -> {right}")
@@ -294,13 +294,13 @@ def cmd_check(args, cfg: Config) -> int:
         for c in result.applied:
             print(f"  {c.before} -> {c.after} ({c.kind}, {c.ratio:.2f})", file=sys.stderr)
     if result.suggested:
-        print("\nsuggested (run `dictospeak review` to confirm):", file=sys.stderr)
+        print("\nsuggested (run `tacheles review` to confirm):", file=sys.stderr)
         for c in result.suggested:
             print(f"  {c.before} -> {c.after} ({c.ratio:.2f})", file=sys.stderr)
     return 0
 
 
-EXTENSION_UUID = "dictospeak@erikeremenko.github.io"
+EXTENSION_UUID = "tacheles@erikeremenko.github.io"
 
 
 def _extension_source() -> Path:
@@ -425,7 +425,7 @@ def cmd_sounds(args, cfg: Config) -> int:
         print(f"  {key:7s} {event:22s} {what}")
         notify_mod.play(event)
         time.sleep(1.2)
-    print("\nChange them with `dictospeak config edit` under [notify].")
+    print("\nChange them with `tacheles config edit` under [notify].")
     print("Available names: ls /usr/share/sounds/freedesktop/stereo/")
     return 0
 
@@ -453,12 +453,40 @@ def cmd_models(args, cfg: Config) -> int:
 
 def cmd_profiles(args, cfg: Config) -> int:
     default = cfg.general.get("profile")
+    if getattr(args, "json", False):
+        rows = []
+        for name in sorted(list_profiles()):
+            p = resolve_profile(cfg, name)
+            rows.append(
+                {
+                    "name": name,
+                    "description": p.description,
+                    "keywords": len(p.keywords),
+                    "languages": list(p.languages),
+                    "default": name == default,
+                }
+            )
+        print(json.dumps(rows))
+        return 0
     for name, path in sorted(list_profiles().items()):
         p = resolve_profile(cfg, name)
         mark = "*" if name == default else " "
         print(f"{mark} {name:12s} {len(p.keywords):4d} keywords  {p.description}")
         if args.verbose:
             print(f"    {path}")
+    return 0
+
+
+def cmd_profile(args, cfg: Config) -> int:
+    """Show or change the default profile (the one Super+Space uses)."""
+    if not args.name:
+        print(cfg.general.get("profile", "general"))
+        return 0
+    known = list_profiles()
+    if args.name not in known:
+        return _err(f"unknown profile {args.name!r}. Available: {', '.join(sorted(known))}")
+    cfg_module.set_value("general", "profile", args.name)
+    print(f"default profile is now {args.name}")
     return 0
 
 
@@ -486,7 +514,7 @@ def cmd_auth(args, cfg: Config) -> int:
         key, origin = transcribe.find_api_key()
         if not key:
             print("no API key found")
-            print("  set one with: dictospeak auth login")
+            print("  set one with: tacheles auth login")
             return 1
         print(f"key …{key[-4:]} from {origin}")
         return 0
@@ -565,7 +593,7 @@ def cmd_config(args, cfg: Config) -> int:
 
 def _default_config_toml() -> str:
     lines = [
-        "# dictospeak configuration — every key below is the built-in default.",
+        "# tacheles configuration — every key below is the built-in default.",
         "# Delete anything you do not want to override.",
         "",
     ]
@@ -639,7 +667,7 @@ def cmd_hotkeys(args, cfg: Config) -> int:
     except keys.HotkeyError as exc:
         return _err(str(exc))
     if not rows:
-        print("no dictospeak hotkeys installed — run: dictospeak install-hotkeys")
+        print("no tacheles hotkeys installed — run: tacheles install-hotkeys")
         return 0
     for r in rows:
         print(f"  {r['binding']:22s} {r['command']}")
@@ -660,7 +688,7 @@ def cmd_setup_paste(args, cfg: Config) -> int:
     print("    systemctl --user enable --now ydotoold")
     print()
     print("Then set the mode:")
-    print('    dictospeak config edit      # general.output_mode = "paste"')
+    print('    tacheles config edit      # general.output_mode = "paste"')
     print()
     if not safe:
         print(f"Note: {why}")
@@ -674,10 +702,10 @@ def cmd_setup_paste(args, cfg: Config) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="dictospeak",
+        prog="tacheles",
         description="Push-to-talk dictation for Linux, powered by the OpenAI transcription API.",
     )
-    p.add_argument("--version", action="version", version=f"dictospeak {__version__}")
+    p.add_argument("--version", action="version", version=f"tacheles {__version__}")
     p.add_argument("--config", type=Path, help="use an alternate config file")
     sub = p.add_subparsers(dest="command", required=True)
 
@@ -709,7 +737,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("-s", "--seconds", type=int, default=3)
     sp.add_argument("--dry-run", action="store_true", help="measure but do not write the config")
 
-    sp = add("fix", cmd_fix, "teach a correction (dictospeak fix Bosham Beauchamp)")
+    sp = add("fix", cmd_fix, "teach a correction (tacheles fix Bosham Beauchamp)")
     sp.add_argument("wrong", help="what it heard")
     sp.add_argument("right", help="what you actually said")
 
@@ -738,6 +766,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = add("profiles", cmd_profiles, "list vocabulary profiles")
     sp.add_argument("-v", "--verbose", action="store_true")
+    sp.add_argument("--json", action="store_true", help="machine-readable, for the indicator")
+
+    sp = add("profile", cmd_profile, "show or set the default profile")
+    sp.add_argument("name", nargs="?")
 
     sp = add("history", cmd_history, "show recent transcripts")
     sp.add_argument("-n", type=int, default=20)

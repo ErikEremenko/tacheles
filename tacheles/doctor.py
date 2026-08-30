@@ -1,4 +1,4 @@
-"""`dictospeak doctor` — one command that explains exactly why dictation will or will not work."""
+"""`tacheles doctor` — one command that explains exactly why dictation will or will not work."""
 
 from __future__ import annotations
 
@@ -63,7 +63,7 @@ def run(cfg: Config) -> int:
         out.append(_line(OK, f"API key from {origin}", f"…{key[-4:]}"))
     else:
         problems += 1
-        out.append(_line(BAD, "no API key", "run: dictospeak auth login"))
+        out.append(_line(BAD, "no API key", "run: tacheles auth login"))
 
     out.append("")
     out.append("Model")
@@ -104,7 +104,7 @@ def run(cfg: Config) -> int:
             _line(
                 WARN,
                 f"mode {mode} → clipboard only",
-                "text is copied; press Ctrl+V yourself. Run `dictospeak setup-paste` to auto-paste.",
+                "text is copied; press Ctrl+V yourself. Run `tacheles setup-paste` to auto-paste.",
             )
         )
     else:
@@ -157,7 +157,7 @@ def run(cfg: Config) -> int:
                     out.append(_line(OK, b["binding"], b["command"]))
             else:
                 warnings += 1
-                out.append(_line(WARN, "none installed", "run: dictospeak install-hotkeys"))
+                out.append(_line(WARN, "none installed", "run: tacheles install-hotkeys"))
         else:
             out.append(_line(WARN, "not GNOME", "bind commands manually; see docs/HOTKEYS.md"))
     except Exception as exc:  # noqa: BLE001

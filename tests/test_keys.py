@@ -1,4 +1,4 @@
-from dictospeak import keys
+from tacheles import keys
 
 
 def test_parse_gvariant_list():

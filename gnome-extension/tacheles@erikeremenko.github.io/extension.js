@@ -1,4 +1,4 @@
-/* dictospeak — top-bar dictation indicator for GNOME Shell.
+/* tacheles — top-bar dictation indicator for GNOME Shell.
  *
  * Why this exists: GNOME auto-hides notification banners after a few seconds regardless of the
  * expire-timeout hint, so a notification cannot tell you that a recording is still running. A
@@ -8,8 +8,8 @@
  * copied again.
  *
  * The extension holds no state of its own. It reads the same two files the CLI writes:
- *   $XDG_RUNTIME_DIR/dictospeak/state.json   the state machine
- *   ~/.local/share/dictospeak/history.jsonl  past transcripts
+ *   $XDG_RUNTIME_DIR/tacheles/state.json   the state machine
+ *   ~/.local/share/tacheles/history.jsonl  past transcripts
  */
 
 import GObject from 'gi://GObject';
@@ -36,28 +36,28 @@ const ICONS = {
 };
 
 function runtimeDir() {
-    const base = GLib.getenv('XDG_RUNTIME_DIR') || `/tmp/dictospeak-${GLib.get_user_name()}`;
-    return GLib.build_filenamev([base, 'dictospeak']);
+    const base = GLib.getenv('XDG_RUNTIME_DIR') || `/tmp/tacheles-${GLib.get_user_name()}`;
+    return GLib.build_filenamev([base, 'tacheles']);
 }
 
 function historyPath() {
     const base = GLib.getenv('XDG_DATA_HOME') ||
         GLib.build_filenamev([GLib.get_home_dir(), '.local', 'share']);
-    return GLib.build_filenamev([base, 'dictospeak', 'history.jsonl']);
+    return GLib.build_filenamev([base, 'tacheles', 'history.jsonl']);
 }
 
 /* The CLI lives in a private virtualenv, so an absolute path is the reliable one; PATH is not
  * guaranteed to contain it in the shell's environment. */
 function cliPath() {
     const candidates = [
-        GLib.build_filenamev([GLib.get_home_dir(), '.local/share/dictospeak/venv/bin/dictospeak']),
-        GLib.build_filenamev([GLib.get_home_dir(), '.local/bin/dictospeak']),
+        GLib.build_filenamev([GLib.get_home_dir(), '.local/share/tacheles/venv/bin/tacheles']),
+        GLib.build_filenamev([GLib.get_home_dir(), '.local/bin/tacheles']),
     ];
     for (const c of candidates) {
         if (GLib.file_test(c, GLib.FileTest.IS_EXECUTABLE))
             return c;
     }
-    return GLib.find_program_in_path('dictospeak');
+    return GLib.find_program_in_path('tacheles');
 }
 
 function readFile(path) {
@@ -117,17 +117,42 @@ function clockTime(ts) {
     return dt ? dt.format('%H:%M') : '';
 }
 
+/* Profiles come from the CLI rather than being parsed here: it already resolves user profiles
+ * over bundled ones and follows `inherits` chains, and duplicating that in GJS would drift. */
+function loadProfiles(callback) {
+    const cli = cliPath();
+    if (!cli) {
+        callback([]);
+        return;
+    }
+    try {
+        const proc = Gio.Subprocess.new(
+            [cli, 'profiles', '--json'],
+            Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
+        proc.communicate_utf8_async(null, null, (obj, res) => {
+            try {
+                const [, stdout] = obj.communicate_utf8_finish(res);
+                callback(JSON.parse(stdout));
+            } catch {
+                callback([]);
+            }
+        });
+    } catch {
+        callback([]);
+    }
+}
+
 const Indicator = GObject.registerClass(
 class Indicator extends PanelMenu.Button {
     _init(ext) {
-        super._init(0.5, 'dictospeak', false);
+        super._init(0.5, 'tacheles', false);
         this._ext = ext;
         this._state = 'idle';
         this._startedAt = 0;
         this._tickId = 0;
         this._readyId = 0;
 
-        const box = new St.BoxLayout({style_class: 'panel-status-menu-box dictospeak-indicator'});
+        const box = new St.BoxLayout({style_class: 'panel-status-menu-box tacheles-indicator'});
         this._icon = new St.Icon({
             icon_name: ICONS.idle,
             style_class: 'system-status-icon',
@@ -135,7 +160,7 @@ class Indicator extends PanelMenu.Button {
         this._timer = new St.Label({
             text: '',
             y_align: Clutter.ActorAlign.CENTER,
-            style_class: 'dictospeak-timer',
+            style_class: 'tacheles-timer',
             visible: false,
         });
         box.add_child(this._icon);
@@ -150,6 +175,9 @@ class Indicator extends PanelMenu.Button {
         this.menu.addMenuItem(this._historySection);
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
 
+        this._profileMenu = new PopupMenu.PopupSubMenuMenuItem('Profile');
+        this.menu.addMenuItem(this._profileMenu);
+
         this._actionItem = new PopupMenu.PopupMenuItem('Start dictation');
         this._actionItem.connect('activate', () => this._primaryAction());
         this.menu.addMenuItem(this._actionItem);
@@ -158,10 +186,17 @@ class Indicator extends PanelMenu.Button {
         this._cancelItem.connect('activate', () => this._spawn(['cancel']));
         this.menu.addMenuItem(this._cancelItem);
 
+        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        const settings = new PopupMenu.PopupMenuItem('Edit configuration…');
+        settings.connect('activate', () => this._openConfig());
+        this.menu.addMenuItem(settings);
+
         /* Rebuilding the transcript list on open keeps it correct without polling the file. */
         this.menu.connect('open-state-changed', (_m, open) => {
-            if (open)
+            if (open) {
                 this._buildHistory();
+                this._buildProfiles();
+            }
         });
 
         this.connect('button-press-event', (_a, event) => {
@@ -180,14 +215,14 @@ class Indicator extends PanelMenu.Button {
     _spawn(args) {
         const cli = cliPath();
         if (!cli) {
-            Main.notify('dictospeak', 'Could not find the dictospeak command.');
+            Main.notify('tacheles', 'Could not find the tacheles command.');
             return;
         }
         try {
             const proc = Gio.Subprocess.new([cli, ...args], Gio.SubprocessFlags.NONE);
             proc.wait_async(null, null);
         } catch (e) {
-            Main.notify('dictospeak', `Could not run dictospeak: ${e.message}`);
+            Main.notify('tacheles', `Could not run tacheles: ${e.message}`);
         }
     }
 
@@ -198,16 +233,66 @@ class Indicator extends PanelMenu.Button {
     _copy(text, label) {
         St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, text);
         St.Clipboard.get_default().set_text(St.ClipboardType.PRIMARY, text);
-        Main.notify('dictospeak', label || 'Copied to clipboard');
+        Main.notify('tacheles', label || 'Copied to clipboard');
+    }
+
+    _openConfig() {
+        /* The config is a commented TOML file; the desktop's default text handler is a better
+         * editor than anything worth reimplementing in a panel menu. */
+        const path = GLib.build_filenamev([
+            GLib.get_user_config_dir(), 'tacheles', 'config.toml']);
+        try {
+            Gio.AppInfo.launch_default_for_uri(`file://${path}`, null);
+        } catch (e) {
+            Main.notify('tacheles', `Could not open ${path}: ${e.message}`);
+        }
     }
 
     _copyLatest() {
         const rows = readHistory(1);
         if (!rows.length) {
-            Main.notify('dictospeak', 'No transcripts yet.');
+            Main.notify('tacheles', 'No transcripts yet.');
             return;
         }
         this._copy(rows[0].text, `Copied: ${snippet(rows[0].text, 40)}`);
+    }
+
+    _buildProfiles() {
+        loadProfiles(rows => {
+            this._profileMenu.menu.removeAll();
+            if (!rows.length) {
+                this._profileMenu.menu.addMenuItem(
+                    new PopupMenu.PopupMenuItem('No profiles found', {reactive: false}));
+                return;
+            }
+            for (const row of rows) {
+                const label = row.keywords
+                    ? `${row.name} · ${row.keywords} terms`
+                    : row.name;
+                const item = new PopupMenu.PopupMenuItem(label);
+                if (row.default) {
+                    item.setOrnament(PopupMenu.Ornament.DOT);
+                    this._profileMenu.label.text = `Profile · ${row.name}`;
+                }
+                item.connect('activate', () => this._setProfile(row.name));
+                this._profileMenu.menu.addMenuItem(item);
+            }
+        });
+    }
+
+    _setProfile(name) {
+        const cli = cliPath();
+        if (!cli)
+            return;
+        try {
+            const proc = Gio.Subprocess.new([cli, 'profile', name], Gio.SubprocessFlags.NONE);
+            proc.wait_async(null, () => {
+                this._buildProfiles();
+                Main.notify('tacheles', `Dictation profile: ${name}`);
+            });
+        } catch (e) {
+            Main.notify('tacheles', `Could not switch profile: ${e.message}`);
+        }
     }
 
     _buildHistory() {
@@ -215,14 +300,14 @@ class Indicator extends PanelMenu.Button {
         const rows = readHistory(HISTORY_ITEMS);
         if (!rows.length) {
             const empty = new PopupMenu.PopupMenuItem('No transcripts yet', {reactive: false});
-            empty.label.add_style_class_name('dictospeak-history-empty');
+            empty.label.add_style_class_name('tacheles-history-empty');
             this._historySection.addMenuItem(empty);
             return;
         }
         for (const row of rows) {
             const label = `${clockTime(row.ts)}  ${snippet(row.text)}`;
             const item = new PopupMenu.PopupMenuItem(label);
-            item.label.add_style_class_name('dictospeak-history-item');
+            item.label.add_style_class_name('tacheles-history-item');
             item.connect('activate', () => this._copy(row.text));
             this._historySection.addMenuItem(item);
         }
@@ -230,8 +315,8 @@ class Indicator extends PanelMenu.Button {
 
     _setIcon(name, styleClass) {
         this._icon.icon_name = name;
-        for (const c of ['dictospeak-icon-recording', 'dictospeak-icon-transcribing',
-            'dictospeak-icon-ready'])
+        for (const c of ['tacheles-icon-recording', 'tacheles-icon-transcribing',
+            'tacheles-icon-ready'])
             this._icon.remove_style_class_name(c);
         if (styleClass)
             this._icon.add_style_class_name(styleClass);
@@ -243,12 +328,12 @@ class Indicator extends PanelMenu.Button {
             this._tickId = 0;
         }
         this._timer.visible = false;
-        this._timer.remove_style_class_name('dictospeak-timer-recording');
+        this._timer.remove_style_class_name('tacheles-timer-recording');
     }
 
     _startTicking() {
         this._timer.visible = true;
-        this._timer.add_style_class_name('dictospeak-timer-recording');
+        this._timer.add_style_class_name('tacheles-timer-recording');
         const tick = () => {
             const secs = Math.max(0, Math.floor(Date.now() / 1000 - this._startedAt));
             const m = Math.floor(secs / 60);
@@ -274,7 +359,7 @@ class Indicator extends PanelMenu.Button {
         this._clearReady();
 
         if (st.state === 'recording') {
-            this._setIcon(ICONS.recording, 'dictospeak-icon-recording');
+            this._setIcon(ICONS.recording, 'tacheles-icon-recording');
             this._statusItem.label.text =
                 `Recording${st.profile ? ` · ${st.profile}` : ''}`;
             this._actionItem.label.text = 'Stop and transcribe';
@@ -286,7 +371,7 @@ class Indicator extends PanelMenu.Button {
         this._stopTicking();
 
         if (st.state === 'transcribing') {
-            this._setIcon(ICONS.transcribing, 'dictospeak-icon-transcribing');
+            this._setIcon(ICONS.transcribing, 'tacheles-icon-transcribing');
             this._statusItem.label.text = 'Transcribing…';
             this._actionItem.label.text = 'Start dictation';
             this._cancelItem.visible = false;
@@ -298,7 +383,7 @@ class Indicator extends PanelMenu.Button {
         this._cancelItem.visible = false;
         this._actionItem.label.text = 'Start dictation';
         if (prev === 'transcribing') {
-            this._setIcon(ICONS.ready, 'dictospeak-icon-ready');
+            this._setIcon(ICONS.ready, 'tacheles-icon-ready');
             const rows = readHistory(1);
             this._statusItem.label.text = rows.length
                 ? `Ready · ${snippet(rows[0].text, 40)}`
@@ -326,7 +411,7 @@ class Indicator extends PanelMenu.Button {
     }
 });
 
-export default class DictospeakExtension extends Extension {
+export default class TachelesExtension extends Extension {
     enable() {
         this._indicator = new Indicator(this);
         Main.panel.addToStatusArea(this.uuid, this._indicator);

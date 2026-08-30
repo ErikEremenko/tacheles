@@ -8,9 +8,9 @@ destructive, and both are handled here:
   shortcuts. We allocate the next free ``customN`` slot instead.
 * ``<Super>space`` ships bound to ``switch-input-source``. Rather than leaving the user without a
   layout switcher, we move that binding to the Windows-style ``Shift+Alt`` chord and record the
-  previous value so ``dictospeak uninstall-hotkeys`` can put it back exactly as it was.
+  previous value so ``tacheles uninstall-hotkeys`` can put it back exactly as it was.
 
-Everything is idempotent: re-running updates the existing dictospeak entries rather than adding
+Everything is idempotent: re-running updates the existing tacheles entries rather than adding
 duplicates.
 """
 
@@ -112,12 +112,12 @@ def _slot_name(path: str) -> str:
         return ""
 
 
-def _dictospeak_slots() -> dict[str, str]:
+def _tacheles_slots() -> dict[str, str]:
     """Map our binding key -> dconf path, for slots we previously created."""
     found: dict[str, str] = {}
     for path in _existing_paths():
         name = _slot_name(path)
-        if name.startswith("dictospeak:"):
+        if name.startswith("tacheles:"):
             found[name.split(":", 1)[1]] = path
     return found
 
@@ -166,7 +166,7 @@ def install(bindings: list[Binding], *, rebind_input_switch: bool = True) -> lis
             )
 
     # 2. Create or update one custom shortcut per binding.
-    mine = _dictospeak_slots()
+    mine = _tacheles_slots()
     paths = _existing_paths()
     for b in bindings:
         path = mine.get(b.key)
@@ -176,7 +176,7 @@ def install(bindings: list[Binding], *, rebind_input_switch: bool = True) -> lis
             notes.append(f"created slot {path.rstrip('/').split('/')[-1]} for {b.binding}")
         else:
             notes.append(f"updated {b.binding}")
-        _set(CUSTOM_SCHEMA, "name", f"'dictospeak:{b.key}'", path)
+        _set(CUSTOM_SCHEMA, "name", f"'tacheles:{b.key}'", path)
         _set(CUSTOM_SCHEMA, "command", f"'{b.command}'", path)
         _set(CUSTOM_SCHEMA, "binding", f"'{b.binding}'", path)
 
@@ -192,12 +192,12 @@ def install(bindings: list[Binding], *, rebind_input_switch: bool = True) -> lis
 
 
 def uninstall() -> list[str]:
-    """Remove dictospeak shortcuts and restore anything we moved aside."""
+    """Remove tacheles shortcuts and restore anything we moved aside."""
     if not is_gnome():
         raise HotkeyError("Not a GNOME session.")
     notes: list[str] = []
 
-    mine = _dictospeak_slots()
+    mine = _tacheles_slots()
     if mine:
         remaining = [p for p in _existing_paths() if p not in set(mine.values())]
         _set(SCHEMA, "custom-keybindings", _to_gvariant_list(remaining))
@@ -206,7 +206,7 @@ def uninstall() -> list[str]:
             for k in ("name", "command", "binding"):
                 with contextlib.suppress(HotkeyError):
                     _gsettings("reset", f"{CUSTOM_SCHEMA}:{path}", k)
-            notes.append(f"removed dictospeak:{key}")
+            notes.append(f"removed tacheles:{key}")
 
     if backup_path().exists():
         try:
@@ -222,9 +222,9 @@ def uninstall() -> list[str]:
 
 
 def status() -> list[dict]:
-    """What dictospeak shortcuts are currently registered."""
+    """What tacheles shortcuts are currently registered."""
     out = []
-    for key, path in _dictospeak_slots().items():
+    for key, path in _tacheles_slots().items():
         out.append(
             {
                 "key": key,

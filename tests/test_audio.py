@@ -1,7 +1,7 @@
 import struct
 import wave
 
-from dictospeak import audio
+from tacheles import audio
 
 
 def _make_wav(path, frames, rate=16000, amplitude=0):

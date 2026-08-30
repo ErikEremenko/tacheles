@@ -4,7 +4,7 @@ body:
   - type: textarea
     id: doctor
     attributes:
-      label: Output of `dictospeak doctor`
+      label: Output of `tacheles doctor`
       description: This reports your compositor, audio backend and injection method. Redact nothing except your API key.
       render: shell
     validations: { required: true }

@@ -1,6 +1,6 @@
 import textwrap
 
-from dictospeak import config
+from tacheles import config
 
 
 def test_defaults_load_without_a_file():

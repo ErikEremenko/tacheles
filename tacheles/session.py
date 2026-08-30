@@ -56,7 +56,7 @@ def exclusive_lock(timeout: float = 10.0):
     """Serialise toggles across processes.
 
     Held only around state transitions, never across the network call, so a long transcription
-    does not block `dictospeak status`.
+    does not block `tacheles status`.
     """
     p = lock_path()
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -69,7 +69,7 @@ def exclusive_lock(timeout: float = 10.0):
                 break
             except BlockingIOError:
                 if time.monotonic() > deadline:
-                    raise SessionError("Timed out waiting for the dictospeak lock") from None
+                    raise SessionError("Timed out waiting for the tacheles lock") from None
                 time.sleep(0.02)
         yield
     finally:
@@ -186,7 +186,7 @@ class Session:
         limit = int(self.cfg.audio.get("max_seconds", 600) or 0)
         if limit <= 0:
             return
-        cmd = [sys.executable, "-m", "dictospeak"]
+        cmd = [sys.executable, "-m", "tacheles"]
         # --config is a top-level flag, so it must precede the subcommand. Passing it through
         # keeps the watchdog on the same settings as the recording it is guarding.
         if self.cfg.source_path:

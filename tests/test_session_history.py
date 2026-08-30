@@ -1,6 +1,6 @@
 import time
 
-from dictospeak import audio, history, session
+from tacheles import audio, history, session
 
 
 def test_state_roundtrip():

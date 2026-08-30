@@ -22,7 +22,7 @@ from pathlib import Path
 
 from .config import Config, Profile, config_dir
 
-# Rough per-minute USD prices, used only for the optional cost readout in `dictospeak history`.
+# Rough per-minute USD prices, used only for the optional cost readout in `tacheles history`.
 # Wrong numbers here cost nothing but a cosmetic estimate; update as pricing changes.
 PRICE_PER_MIN = {
     "gpt-transcribe": 0.0045,
@@ -68,7 +68,7 @@ def sanitise_keywords(words) -> list[str]:
 # Parameters we will strip and retry without, in the order we give them up.
 OPTIONAL_PARAMS = ("keywords", "languages", "temperature", "language", "prompt")
 
-_KEYRING_ATTRS = ("service", "dictospeak", "key", "openai")
+_KEYRING_ATTRS = ("service", "tacheles", "key", "openai")
 
 
 class TranscribeError(RuntimeError):
@@ -146,7 +146,7 @@ def store_key_in_keyring(key: str) -> bool:
         return False
     try:
         r = subprocess.run(
-            ["secret-tool", "store", "--label=dictospeak OpenAI API key", *_KEYRING_ATTRS],
+            ["secret-tool", "store", "--label=tacheles OpenAI API key", *_KEYRING_ATTRS],
             input=key.encode(),
             capture_output=True,
             timeout=30,
@@ -186,7 +186,7 @@ def get_client(cfg: Config):
     key, origin = find_api_key()
     if not key:
         raise MissingCredentials(
-            "No OpenAI API key found. Run `dictospeak auth login` to store one, or set OPENAI_API_KEY."
+            "No OpenAI API key found. Run `tacheles auth login` to store one, or set OPENAI_API_KEY."
         )
     kwargs = {
         "api_key": key,
@@ -196,7 +196,7 @@ def get_client(cfg: Config):
     if base := cfg.openai.get("base_url"):
         kwargs["base_url"] = base
     client = OpenAI(**kwargs)
-    client._dictospeak_key_origin = origin  # noqa: SLF001  (surfaced by `dictospeak doctor`)
+    client._tacheles_key_origin = origin  # noqa: SLF001  (surfaced by `tacheles doctor`)
     return client
 
 
@@ -348,9 +348,9 @@ def _friendly_error(exc: Exception) -> str:
     import openai
 
     if isinstance(exc, openai.AuthenticationError):
-        return "OpenAI rejected the API key. Check `dictospeak auth status`."
+        return "OpenAI rejected the API key. Check `tacheles auth status`."
     if isinstance(exc, openai.PermissionDeniedError):
-        return "This API key is not allowed to use that model. Try `dictospeak models`."
+        return "This API key is not allowed to use that model. Try `tacheles models`."
     if isinstance(exc, openai.RateLimitError):
         return "Rate limited or out of credit — check your OpenAI billing."
     if isinstance(exc, openai.APIConnectionError):

@@ -16,8 +16,8 @@ jobs:
       - name: Install
         run: uv sync --extra dev
       - name: Lint
-        run: uv run ruff check dictospeak tests
+        run: uv run ruff check tacheles tests
       - name: Format check
-        run: uv run ruff format --check dictospeak tests
+        run: uv run ruff format --check tacheles tests
       - name: Tests
         run: uv run pytest -q

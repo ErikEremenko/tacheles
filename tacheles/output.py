@@ -6,14 +6,14 @@ let an arbitrary client synthesise input into another client's window.
 The strategy, in order of preference:
 
 1. **Clipboard** (always done, zero setup, cannot fail). ``wl-copy`` puts the text on the
-   clipboard; you press Ctrl+V. This is the default because it works the moment dictospeak is
+   clipboard; you press Ctrl+V. This is the default because it works the moment tacheles is
    installed, with no permissions, no daemon and no keyboard-layout hazards.
 2. **Clipboard + a synthesised paste chord** (``paste`` mode). Needs an injector — on GNOME this
    means ydotool, which writes to /dev/uinput and therefore needs one-time setup. Only the two
    modifier keys of the chord travel through the keyboard, so the *text* is still layout-safe.
 3. **Direct typing** (``type`` mode). Deliberately NOT the default: ydotool emits raw US keycodes
    and ignores the active XKB layout, so on a de/ru layout every character comes out wrong. Only
-   sensible on a US-only setup, and `dictospeak doctor` warns when that is not the case.
+   sensible on a US-only setup, and `tacheles doctor` warns when that is not the case.
 
 Because the clipboard is written first in every mode, a failed injection degrades to "press
 Ctrl+V yourself" rather than losing the transcript.
@@ -65,7 +65,7 @@ class OutputError(RuntimeError):
 class DeliveryResult:
     mode: str  # clipboard | paste | type
     injected: bool  # did we actually put it in the focused window?
-    detail: str  # human-readable explanation, shown by `dictospeak doctor` and on failure
+    detail: str  # human-readable explanation, shown by `tacheles doctor` and on failure
 
 
 # --------------------------------------------------------------------------- clipboard
