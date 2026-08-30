@@ -204,9 +204,9 @@ def find_api_key(cfg: Config | None = None) -> tuple[str | None, str]:
     """
     if key := os.environ.get("OPENAI_API_KEY"):
         return key, "environment"
-    if cfg is not None and (cmd := cfg.openai.get("api_key_command", "")):
-        if key := _key_from_command(cmd):
-            return key, f"api_key_command ({cmd.split()[0]})"
+    cmd = cfg.openai.get("api_key_command", "") if cfg is not None else ""
+    if cmd and (key := _key_from_command(cmd)):
+        return key, f"api_key_command ({cmd.split()[0]})"
     if key := _key_from_env_file():
         return key, str(env_file())
     if key := _key_from_keyring():

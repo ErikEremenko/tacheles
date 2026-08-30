@@ -200,8 +200,8 @@ Technical software-development dictation. Keep technical terms in canonical casi
 keywords = ["pnpm", "FastAPI", "PostgreSQL", "Polymarket", "CLOB"]
 ```
 
-`inherits = "coding"` merges another profile's keywords, which is how the bundled `projects`
-profile extends `coding` with repository names.
+`inherits = "coding"` merges another profile's keywords, so a profile of your own project's names
+can extend the general technical vocabulary rather than repeat it.
 
 ```bash
 tacheles profiles              # list them

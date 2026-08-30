@@ -670,9 +670,16 @@ DEFAULT_HOTKEYS = [
 
 def cmd_install_hotkeys(args, cfg: Config) -> int:
     cmd = launcher_command()
+    available = set(list_profiles())
     bindings = []
+    skipped = []
     for key, accel, sub, profile, label in DEFAULT_HOTKEYS:
         if args.only and key not in args.only:
+            continue
+        # Binding a key to a profile that is not installed gives the user an error the first
+        # time they press it, which is a poor way to learn the profile is missing.
+        if profile and profile not in available:
+            skipped.append((accel, profile))
             continue
         line = f"{cmd} {sub}"
         if profile:
@@ -689,7 +696,9 @@ def cmd_install_hotkeys(args, cfg: Config) -> int:
     print()
     for b in bindings:
         print(f"  {b.binding:22s} {b.label}")
-    print("\nHotkeys are live immediately — no logout needed.")
+    for accel, profile in skipped:
+        print(f"  {accel:22s} skipped, no {profile!r} profile installed")
+    print("\nHotkeys are live immediately, with no logout needed.")
     return 0
 
 
@@ -863,6 +872,9 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         return 130
     except transcribe.MissingCredentials as exc:
+        return _err(str(exc))
+    except ConfigError as exc:
+        # A bad profile name or an unparseable config is a user mistake, not a crash.
         return _err(str(exc))
     except BrokenPipeError:
         with contextlib.suppress(OSError):

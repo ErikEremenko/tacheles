@@ -166,8 +166,9 @@ def run(cfg: Config) -> int:
     langs = prof.languages or ((prof.language,) if prof.language else ("en",))
     dicts, missing = correct.resolve_dictionaries(tuple(langs))
     out.append(_line(OK, f"languages declared: {', '.join(langs)}"))
-    aliases = correct.load_aliases()
-    out.append(_line(OK, f"{len(aliases)} learned correction(s)"))
+    learned = correct.load_aliases(include_defaults=False)
+    shipped = correct.default_aliases() if cfg.data["correct"].get("default_aliases", True) else {}
+    out.append(_line(OK, f"{len(learned)} learned, {len(shipped)} built-in correction(s)"))
     if missing:
         warnings += 1
         pkgs = " ".join(f"hunspell-{m}" for m in missing)
