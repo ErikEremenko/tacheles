@@ -133,3 +133,19 @@ def test_profile_can_still_override_postprocess_explicitly(monkeypatch, tmp_path
     cfg = config.load_config()
     merged = {**cfg.postprocess, **(prof.postprocess or {})}
     assert merged["enabled"] is True  # explicit opt-in still wins, by design
+
+
+def test_languages_array_preferred_for_gpt_transcribe():
+    cfg = config.load_config()
+    prof = _profile(languages=("en", "de"))
+    params = transcribe._build_params(cfg, prof, "gpt-transcribe")
+    assert params["languages"] == ["en", "de"]
+    assert "language" not in params
+
+
+def test_languages_falls_back_to_single_language_string_on_whisper():
+    cfg = config.load_config()
+    prof = _profile(languages=("en", "de"), language="en")
+    params = transcribe._build_params(cfg, prof, "whisper-1")
+    assert params["language"] == "en"
+    assert "languages" not in params

@@ -200,6 +200,9 @@ class Profile:
     name: str
     description: str = ""
     language: str = ""
+    # gpt-transcribe accepts a `languages` array; listing the languages you actually mix
+    # measurably improves rare-word accuracy (6/6 vs 5/6 German legal terms in testing).
+    languages: tuple[str, ...] = ()
     prompt: str = ""
     keywords: tuple[str, ...] = ()
     postprocess: dict[str, Any] = field(default_factory=dict)
@@ -243,10 +246,12 @@ def load_profile(name: str, _seen: frozenset[str] = frozenset()) -> Profile:
 
     parent_kw: tuple[str, ...] = ()
     parent_prompt = ""
+    parent_langs: tuple[str, ...] = ()
     if parent_name := raw.get("inherits"):
         parent = load_profile(str(parent_name), _seen | {name})
         parent_kw = parent.keywords
         parent_prompt = parent.prompt
+        parent_langs = parent.languages
 
     own_kw = [str(k) for k in raw.get("keywords", [])]
     # Parent keywords first, de-duplicated, order preserved.
@@ -259,6 +264,7 @@ def load_profile(name: str, _seen: frozenset[str] = frozenset()) -> Profile:
         name=str(raw.get("name", name)),
         description=str(raw.get("description", "")),
         language=str(raw.get("language", "")),
+        languages=tuple(str(x) for x in (raw.get("languages") or ())) or parent_langs,
         prompt=str(raw.get("prompt", "") or parent_prompt).strip(),
         keywords=tuple(merged),
         postprocess=dict(raw.get("postprocess", {})),

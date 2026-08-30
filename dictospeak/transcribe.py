@@ -242,13 +242,13 @@ def _build_params(cfg: Config, profile: Profile, model: str) -> dict:
     caps = caps_for(model)
     params: dict = {"model": model, "response_format": "json"}
 
+    langs = [x.strip() for x in profile.languages if x.strip()]
     lang = (profile.language or cfg.openai.get("language") or "").strip()
-    if lang:
-        # Exactly one of these, never both.
-        if "languages" in caps:
-            params["languages"] = [lang]
-        elif "language" in caps:
-            params["language"] = lang
+    # Exactly one of `languages` / `language`, never both.
+    if "languages" in caps and (langs or lang):
+        params["languages"] = langs or [lang]
+    elif "language" in caps and lang:
+        params["language"] = lang
 
     if profile.prompt and "prompt" in caps:
         params["prompt"] = profile.prompt.strip()
