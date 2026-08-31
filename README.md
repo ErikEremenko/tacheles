@@ -52,6 +52,9 @@ Point it at a local whisper.cpp, faster-whisper or Speaches server and **no audi
 computer at all**. The vocabulary and learning layers work exactly the same, and they matter
 more, because small local models are worse at rare terms rather than better.
 
+The wiring is a config change and the endpoint is a standard four servers implement, but this
+path has not yet been run end to end by anyone. See [LOCAL.md](docs/LOCAL.md#status-built-not-yet-proven).
+
 ```toml
 [transcription]
 backend = "local"

@@ -31,7 +31,11 @@ toward those terms, and it corrects the returned text against the same list afte
 Yes. Set `backend = "local"` and point tacheles at whisper.cpp, faster-whisper-server, Speaches or
 LocalAI. They all speak the same API. No audio leaves your machine. The vocabulary and correction
 layers work identically, and matter more locally, because smaller models make more of exactly the
-errors those layers fix. See [LOCAL.md](LOCAL.md).
+errors those layers fix.
+
+Worth knowing before you rely on it: the client and config are done and tested, but no transcript
+in this project has yet been produced by a local server, so treat the path as unproven rather than
+broken. [LOCAL.md](LOCAL.md#status-built-not-yet-proven) says exactly how far it has been taken.
 
 ## Does it work with more than one language at a time?
 

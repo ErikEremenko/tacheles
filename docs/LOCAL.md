@@ -53,8 +53,9 @@ so the gap between local and cloud is narrower in tacheles than the raw model co
 **`keywords` is not sent.** No local server implements it, and sending it earns a 400. The profile
 `prompt` and `language` are still used, and the correction layer picks up the slack.
 
-**Latency depends on your hardware, not your connection.** On CPU, `base.en` runs roughly
-real-time; a 60-second dictation takes about a minute. A GPU changes that completely.
+**Latency depends on your hardware, not your connection.** Whisper's own published figures put
+`base` at roughly real-time on a modern desktop CPU, with a GPU far faster, but that is their
+number and not one measured through tacheles. Expect to benchmark your own box.
 
 ## Where this is going
 
@@ -67,5 +68,14 @@ The roadmap, in the order it is likely to happen:
    corrections needed locally are exactly the aliases worth teaching. That feedback loop is the
    interesting part, and it only exists because correction is separate from transcription.
 
-If you care about the local path, that is the most useful thing to open an issue about. It is
-built and it works; what it needs is people running it on hardware that is not this laptop.
+## Status: built, not yet proven
+
+Be aware of exactly how far this has been tested. The client correctly targets a configured
+`base_url` without requiring a credential, and that is covered by a test. **No transcript in this
+project has yet been produced by a local server** - every dictation behind the accuracy and
+latency numbers elsewhere in these docs came from `gpt-transcribe`.
+
+So the wiring is real and the endpoint is a published standard that four separate servers
+implement, but nobody has yet run the whole path end to end and reported back. If you do, an issue
+saying which server, which model, which hardware and how it went is the single most valuable
+contribution to this feature right now - including if it does not work.
