@@ -4,8 +4,12 @@ Everything here shells out to system tools (pw-record / parecord / arecord / ffm
 tacheles has no compiled dependencies. Nothing in this module imports the OpenAI SDK.
 
 Design notes grounded in measurements on Fedora 44 / PipeWire:
-  * pw-record produces its first samples ~65 ms after exec, so a short warm-up before telling the
-    user "recording" is enough to stop the first word being clipped.
+  * pw-record writes its first bytes ~40 ms after exec, but an ALSA capture node emits exact
+    zeros for roughly its first 190 ms before real room tone appears. The warm-up covers that,
+    otherwise the opening word lands in digital silence.
+  * A capture device that is present but dead — a Bluetooth headset in A2DP, whose microphone
+    only carries audio in HFP — records zeros forever without erroring. That is indistinguishable
+    from a working mic during warm-up and is why `Recorder` verifies signal and fails over.
   * pw-record finalises a correct RIFF header on both SIGINT and SIGTERM, but we repair the header
     anyway because a killed or crashed recorder leaves the size fields at zero.
   * `audioop` was removed in Python 3.13, so RMS is computed here with `array` + arithmetic.
@@ -15,12 +19,14 @@ from __future__ import annotations
 
 import array
 import contextlib
+import json
 import os
 import shutil
 import signal
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import wave
 from dataclasses import dataclass
@@ -95,6 +101,184 @@ BACKENDS = {"pw-record": _pw_record, "parecord": _parecord, "arecord": _arecord}
 BACKEND_ORDER = ("pw-record", "parecord", "arecord")
 
 
+# --------------------------------------------------------------------------- input devices
+
+
+@dataclass(frozen=True)
+class Source:
+    """One capture device, as the recording backends address it."""
+
+    name: str  # node.name — what goes after --target / --device / -D
+    description: str
+    kind: str  # builtin | usb | bluetooth | other
+    is_default: bool = False
+
+    @property
+    def label(self) -> str:
+        return self.description or self.name
+
+
+def _classify(props: dict) -> str:
+    """Which physical class of microphone this is.
+
+    Bluetooth headsets are the reason this exists. Their microphone only carries audio in the
+    HFP/HSP profile; while the earbuds are playing music over A2DP the input node still exists,
+    still enumerates, and still accepts a recording — it simply returns digital silence. A
+    dictation tool must not follow the system default onto a device that behaves like that.
+    """
+    name = str(props.get("node.name") or "")
+    if name.startswith("bluez") or any(k.startswith("api.bluez5") for k in props):
+        return "bluetooth"
+    if props.get("bluez5.loopback"):
+        return "bluetooth"
+    bus = str(props.get("device.bus") or "")
+    if props.get("device.api") == "alsa":
+        return "usb" if bus == "usb" else "builtin"
+    return "other"
+
+
+def list_sources() -> list[Source]:
+    """Every capture device PipeWire knows about, built-in microphones first.
+
+    Falls back to `pactl` where pw-dump is unavailable, and returns [] rather than raising: a
+    machine with neither still records fine against the system default.
+    """
+    sources = _sources_from_pw_dump()
+    if not sources:
+        sources = _sources_from_pactl()
+    default = default_source_name()
+    ordering = {"builtin": 0, "usb": 1, "other": 2, "bluetooth": 3}
+    sources = [Source(s.name, s.description, s.kind, s.name == default) for s in sources if s.name]
+    return sorted(sources, key=lambda s: (ordering.get(s.kind, 9), s.description.lower()))
+
+
+def _sources_from_pw_dump() -> list[Source]:
+    out = _run(["pw-dump"])
+    if not out:
+        return []
+    try:
+        nodes = json.loads(out)
+    except (json.JSONDecodeError, ValueError):
+        return []
+    found = []
+    for obj in nodes:
+        if not isinstance(obj, dict):
+            continue
+        props = ((obj.get("info") or {}).get("props")) or {}
+        if props.get("media.class") != "Audio/Source":
+            continue
+        found.append(
+            Source(
+                str(props.get("node.name") or ""),
+                str(props.get("node.description") or props.get("node.nick") or ""),
+                _classify(props),
+            )
+        )
+    return found
+
+
+def _sources_from_pactl() -> list[Source]:
+    out = _run(["pactl", "list", "sources", "short"])
+    found = []
+    for line in (out or "").splitlines():
+        parts = line.split("\t")
+        if len(parts) < 2:
+            continue
+        name = parts[1]
+        kind = "bluetooth" if name.startswith("bluez") else "builtin" if "alsa" in name else "other"
+        found.append(Source(name, name, kind))
+    return found
+
+
+def default_source_name() -> str | None:
+    """The system default source, as `@DEFAULT_SOURCE@` would resolve it."""
+    out = _run(["pactl", "get-default-source"])
+    return (out or "").strip() or None
+
+
+def _run(cmd: list[str], timeout: float = 4.0) -> str | None:
+    if not shutil.which(cmd[0]):
+        return None
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return res.stdout if res.returncode == 0 else None
+
+
+def probe_source(name: str | None, ms: int = 500, backend: str = "auto") -> tuple[bool, int]:
+    """Record briefly from one device and report (produced_signal, peak_amplitude).
+
+    Used by `tacheles mics` to answer the only question that matters about a microphone you are
+    about to trust: does anything at all come out of it?
+    """
+    try:
+        chosen = pick_backend(backend)
+    except AudioError:
+        return False, 0
+    with tempfile.TemporaryDirectory(prefix="tacheles-probe-") as tmp:
+        path = Path(tmp) / "probe.wav"
+        cmd = BACKENDS[chosen](path, 16000, 1, name)
+        try:
+            proc = subprocess.Popen(
+                cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True
+            )
+        except OSError:
+            return False, 0
+        deadline = time.monotonic() + ms / 1000
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                break
+            time.sleep(0.01)
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(proc.pid, signal.SIGINT)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=1.0)
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(proc.pid, signal.SIGKILL)
+        repair_wav_header(path)
+        try:
+            _, _, peak, _ = analyse_wav(path)
+        except (wave.Error, EOFError, OSError):
+            return False, 0
+        return peak > 0, peak
+
+
+def resolve_sources(value: str | None) -> list[str]:
+    """Turn the configured `audio.source` into an ordered list of candidates to try.
+
+      ""/"default"  the system default, then anything built in as a safety net
+      "builtin"     built-in microphones, then the system default
+      "<node.name>" that device, then built-ins, then the default
+
+    Returning a list rather than one name is the whole point: the first candidate is only a
+    preference, and the recorder falls through to the next if it produces no signal.
+    """
+    value = (value or "").strip()
+    devices = list_sources()
+    builtin = [s.name for s in devices if s.kind == "builtin"]
+    default = default_source_name()
+    known = {s.name for s in devices}
+
+    if value in ("", "default", "auto"):
+        head = [default] if default else []
+    elif value == "builtin":
+        head = builtin
+    else:
+        # An explicit device may be unplugged; keep it first but do not depend on it.
+        head = [value] if value in known or not devices else [value]
+
+    ordered = [*head, *builtin, *([default] if default else [])]
+    seen: set[str] = set()
+    out = []
+    for name in ordered:
+        if name and name not in seen:
+            seen.add(name)
+            out.append(name)
+    # An empty list means "let the backend pick", which is the old behaviour.
+    return out
+
+
 def available_backends() -> list[str]:
     return [b for b in BACKEND_ORDER if shutil.which(b)]
 
@@ -154,6 +338,24 @@ def repair_wav_header(path: Path) -> bool:
         fh.flush()
         os.fsync(fh.fileno())
     return True
+
+
+def has_signal(path: Path, skip_bytes: int = 44) -> bool:
+    """Whether the capture so far contains any non-zero sample.
+
+    Deliberately reads raw bytes rather than going through `wave`: the header of a recording still
+    in progress has zeroed size fields, so `wave` refuses it. Any non-zero byte after the header
+    is enough — this answers "is this device alive", not "is anyone speaking".
+    """
+    try:
+        with path.open("rb") as fh:
+            fh.seek(skip_bytes)
+            while chunk := fh.read(65536):
+                if any(chunk):
+                    return True
+    except OSError:
+        return False
+    return False
 
 
 def _rms_and_peak(samples: array.array, stride: int) -> tuple[int, int]:
@@ -276,7 +478,9 @@ class Recorder:
         rate: int = 16000,
         channels: int = 1,
         source: str | None = None,
-        warmup_ms: int = 150,
+        warmup_ms: int = 250,
+        liveness_ms: int = 400,
+        candidates: list[str] | None = None,
     ) -> None:
         self.wav_path = wav_path
         self.pid_path = pid_path
@@ -285,15 +489,56 @@ class Recorder:
         self.channels = channels
         self.source = source
         self.warmup_ms = warmup_ms
+        self.liveness_ms = liveness_ms
+        # The ordered devices to try. Falls back to the single `source` (or the backend default)
+        # when the caller has not resolved a list.
+        self.candidates = list(candidates) if candidates else ([source] if source else [None])
+        self.chosen: str | None = None
+        self.rejected: list[str] = []
         self._proc: subprocess.Popen | None = None
 
     def start(self) -> int:
-        """Spawn the capture process, wait out the mic warm-up, and return its PID."""
-        self.wav_path.parent.mkdir(parents=True, exist_ok=True)
-        with contextlib.suppress(OSError):
-            self.wav_path.unlink()
+        """Spawn the capture process, verify the device is actually live, and return its PID.
 
-        cmd = BACKENDS[self.backend](self.wav_path, self.rate, self.channels, self.source)
+        A microphone that returns digital silence is the failure this works around: a Bluetooth
+        headset in A2DP still exposes a capture node, still accepts a recording, and yields
+        nothing but zeros. Detecting that at *stop* time means the dictation is already lost, so
+        each candidate is checked for signal here and abandoned within half a second if dead.
+        """
+        self.wav_path.parent.mkdir(parents=True, exist_ok=True)
+        last_error: str | None = None
+
+        for index, candidate in enumerate(self.candidates):
+            with contextlib.suppress(OSError):
+                self.wav_path.unlink()
+            try:
+                pid = self._spawn(candidate)
+            except AudioError as exc:
+                last_error = str(exc)
+                continue
+
+            # Waiting for real audio doubles as the warm-up: returning the moment the first
+            # non-zero sample lands is both the liveness proof and the guarantee that the opening
+            # word is not spoken into the node's initial run of digital silence.
+            live = self._wait_for_signal()
+            # The last candidate is used whatever it reports: a wrong guess about liveness must
+            # never lose a recording the user is already speaking into.
+            if live or index == len(self.candidates) - 1:
+                self.chosen = candidate
+                self.pid_path.parent.mkdir(parents=True, exist_ok=True)
+                self.pid_path.write_text(f"{pid}\n{self.backend}\n{candidate or ''}\n")
+                return pid
+
+            self.rejected.append(candidate or "default")
+            # SIGKILL, not a polite stop: this capture is being thrown away, and a dead Bluetooth
+            # node can sit on SIGINT long enough to add seconds before the real microphone starts.
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal.SIGKILL)
+
+        raise AudioError(last_error or "No microphone produced any audio.")
+
+    def _spawn(self, candidate: str | None) -> int:
+        cmd = BACKENDS[self.backend](self.wav_path, self.rate, self.channels, candidate)
         try:
             self._proc = subprocess.Popen(
                 cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True
@@ -313,10 +558,23 @@ class Recorder:
             except OSError:
                 pass
             time.sleep(0.005)
-
-        self.pid_path.parent.mkdir(parents=True, exist_ok=True)
-        self.pid_path.write_text(f"{self._proc.pid}\n{self.backend}\n")
         return self._proc.pid
+
+    def _wait_for_signal(self) -> bool:
+        """True once any non-zero sample appears, False if the device stays silent.
+
+        Measured on Fedora 44 / PipeWire: an ALSA capture node emits exact zeros for its first
+        ~190 ms and only then real room tone, so a verdict before ~250 ms would reject working
+        microphones. A dead node emits zeros indefinitely. The window below separates the two.
+        """
+        deadline = time.monotonic() + max(self.liveness_ms, self.warmup_ms) / 1000
+        while time.monotonic() < deadline:
+            if self._proc is not None and self._proc.poll() is not None:
+                return False
+            if has_signal(self.wav_path):
+                return True
+            time.sleep(0.01)
+        return False
 
     def stop(self, timeout: float = 5.0) -> Recording:
         """Stop the capture cleanly and analyse the result."""

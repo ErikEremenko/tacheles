@@ -57,8 +57,33 @@ def run(cfg: Config) -> int:
     else:
         problems += 1
         out.append(_line(BAD, "no recorder", "dnf install pipewire-utils"))
-    src = cfg.audio.get("source") or "system default"
-    out.append(_line(OK, f"source: {src}", f"{cfg.audio.get('rate')} Hz mono"))
+    configured = str(cfg.audio.get("source") or "default")
+    candidates = audio.resolve_sources(configured)
+    devices = {d.name: d for d in audio.list_sources()}
+    if candidates:
+        first = candidates[0]
+        label = devices[first].label if first in devices else first
+        # A microphone that enumerates but returns silence is the failure mode worth a real probe
+        # here: everything else in this section can be checked without touching the hardware.
+        live, peak = audio.probe_source(first)
+        detail = f"{cfg.audio.get('rate')} Hz mono, peak {peak}"
+        if live:
+            out.append(_line(OK, f"microphone: {label}", detail))
+        else:
+            problems += 1
+            spare = len(candidates) - 1
+            out.append(
+                _line(
+                    BAD if not spare else WARN,
+                    f"microphone silent: {label}",
+                    f"{spare} fallback(s) will be tried; run `tacheles mics`"
+                    if spare
+                    else "unmute it, or pick another with `tacheles mics --set`",
+                )
+            )
+    else:
+        out.append(_line(OK, "microphone: system default", f"{cfg.audio.get('rate')} Hz mono"))
+    out.append(_line(OK, f"source setting: {configured}", f"{len(candidates)} candidate(s)"))
     limit = int(cfg.audio.get("max_seconds", 300) or 0)
     if limit:
         act = cfg.audio.get("max_seconds_action", "transcribe")

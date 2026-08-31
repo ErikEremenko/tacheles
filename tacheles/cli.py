@@ -531,6 +531,75 @@ def cmd_models(args, cfg: Config) -> int:
     return 0
 
 
+def cmd_mics(args, cfg: Config) -> int:
+    """List capture devices and, unless told not to, say which ones actually produce audio."""
+    devices = audio.list_sources()
+    configured = str(cfg.audio.get("source") or "builtin")
+
+    if args.set:
+        wanted = args.set
+        if wanted not in ("builtin", "default"):
+            names = {d.name for d in devices}
+            if wanted not in names:
+                matches = [d for d in devices if wanted.lower() in d.label.lower()]
+                if len(matches) == 1:
+                    wanted = matches[0].name
+                elif not matches:
+                    return _err(f"no capture device matching {args.set!r}; run `tacheles mics`")
+                else:
+                    print("that matches more than one device:", file=sys.stderr)
+                    for d in matches:
+                        print(f"  {d.label}", file=sys.stderr)
+                    return 1
+        path = cfg_module.set_value("audio", "source", wanted)
+        print(f"microphone set to {wanted}")
+        print(f"written to {path}")
+        return 0
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "configured": configured,
+                    "resolved": audio.resolve_sources(configured),
+                    "devices": [
+                        {
+                            "name": d.name,
+                            "label": d.label,
+                            "kind": d.kind,
+                            "is_default": d.is_default,
+                        }
+                        for d in devices
+                    ],
+                }
+            )
+        )
+        return 0
+
+    if not devices:
+        print("no capture devices found; recording will use the system default")
+        return 0
+
+    resolved = audio.resolve_sources(configured)
+    in_use = resolved[0] if resolved else None
+    for d in devices:
+        marks = []
+        if d.name == in_use:
+            marks.append("in use")
+        if d.is_default:
+            marks.append("system default")
+        status = ""
+        if not args.no_probe:
+            live, peak = audio.probe_source(d.name)
+            status = f"  {'signal' if live else 'SILENT':6s} peak={peak:<5d}"
+        print(f"{'*' if d.name == in_use else ' '} {d.label}")
+        print(f"    {d.kind:9s}{status}  {', '.join(marks)}")
+        print(f"    {d.name}")
+    print(f"\nconfigured as: {configured}", file=sys.stderr)
+    print("change it with: tacheles mics --set builtin|default|<name>", file=sys.stderr)
+    return 0
+
+
 def cmd_profiles(args, cfg: Config) -> int:
     default = cfg.general.get("profile")
     if getattr(args, "json", False):
@@ -860,6 +929,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     add("doctor", cmd_doctor, "check the whole setup and explain any problems")
     add("models", cmd_models, "list transcription models available to your key")
+
+    sp = add("mics", cmd_mics, "list microphones and show which ones actually work")
+    sp.add_argument("--set", metavar="DEVICE", help="builtin | default | a node name or label")
+    sp.add_argument("--no-probe", action="store_true", help="skip the liveness test (faster)")
+    sp.add_argument("--json", action="store_true", help="machine-readable, for the indicator")
 
     sp = add("profiles", cmd_profiles, "list vocabulary profiles")
     sp.add_argument("-v", "--verbose", action="store_true")

@@ -64,8 +64,18 @@ DEFAULTS: dict[str, Any] = {
         "backend": "auto",  # auto | pw-record | parecord | arecord
         "rate": 16000,
         "channels": 1,
-        "source": "",  # empty means the system default source
-        "warmup_ms": 150,
+        # "builtin" records from the laptop's own microphone; "default" follows the system
+        # default; anything else is a PipeWire node name (see `tacheles mics`). The default is
+        # deliberately NOT the system default: connecting Bluetooth earbuds moves that to a
+        # headset mic which returns silence while the earbuds are playing audio over A2DP.
+        "source": "builtin",
+        # Whether a device that produces no signal is abandoned for the next candidate.
+        "fallback": True,
+        # An ALSA capture node emits zeros for ~190 ms before real audio; announcing "recording"
+        # earlier clips the first word.
+        "warmup_ms": 250,
+        # How long a candidate device gets to produce a non-zero sample before it is judged dead.
+        "liveness_ms": 400,
         # Cost/runaway safety: a forgotten recording is stopped automatically.
         "max_seconds": 300,
         # What to do when max_seconds is hit: "transcribe" keeps the audio captured so far,

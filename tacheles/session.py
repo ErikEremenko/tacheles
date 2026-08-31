@@ -166,7 +166,13 @@ class Session:
                 rate=int(self.cfg.audio.get("rate", 16000)),
                 channels=int(self.cfg.audio.get("channels", 1)),
                 source=(self.cfg.audio.get("source") or None),
-                warmup_ms=int(self.cfg.audio.get("warmup_ms", 150)),
+                warmup_ms=int(self.cfg.audio.get("warmup_ms", 250)),
+                liveness_ms=int(self.cfg.audio.get("liveness_ms", 400)),
+                candidates=(
+                    audio.resolve_sources(self.cfg.audio.get("source"))
+                    if self.cfg.audio.get("fallback", True)
+                    else None
+                ),
             )
             pid = rec.start()
             new = State(

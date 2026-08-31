@@ -144,29 +144,48 @@ function clockTime(ts) {
     return dt ? dt.format('%H:%M') : '';
 }
 
-/* Profiles come from the CLI rather than being parsed here: it already resolves user profiles
- * over bundled ones and follows `inherits` chains, and duplicating that in GJS would drift. */
-function loadProfiles(callback) {
+/* Lists come from the CLI rather than being parsed here: it already resolves user profiles over
+ * bundled ones, follows `inherits` chains and classifies capture devices, and duplicating any of
+ * that in GJS would drift. */
+function loadJson(args, fallback, callback) {
     const cli = cliPath();
     if (!cli) {
-        callback([]);
+        callback(fallback);
         return;
     }
     try {
         const proc = Gio.Subprocess.new(
-            [cli, 'profiles', '--json'],
+            [cli, ...args],
             Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
         proc.communicate_utf8_async(null, null, (obj, res) => {
             try {
                 const [, stdout] = obj.communicate_utf8_finish(res);
                 callback(JSON.parse(stdout));
             } catch {
-                callback([]);
+                callback(fallback);
             }
         });
     } catch {
-        callback([]);
+        callback(fallback);
     }
+}
+
+function loadProfiles(callback) {
+    loadJson(['profiles', '--json'], [], callback);
+}
+
+/* --no-probe matters: probing records half a second from every device, which is fine for
+ * `tacheles mics` in a terminal but far too slow for a menu that has to appear on click. */
+function loadMics(callback) {
+    loadJson(['mics', '--json', '--no-probe'],
+        {devices: [], configured: '', resolved: []}, callback);
+}
+
+/* PipeWire descriptions repeat the audio controller's name on every device of a machine, which
+ * pushes the part that actually distinguishes them off the edge of the menu. */
+function micLabel(device) {
+    const label = (device.label || device.name || '').replace(/^.*Audio Controller\s*/, '');
+    return label || device.name;
 }
 
 const Indicator = GObject.registerClass(
@@ -205,6 +224,9 @@ class Indicator extends PanelMenu.Button {
         this._profileMenu = new PopupMenu.PopupSubMenuMenuItem('Profile');
         this.menu.addMenuItem(this._profileMenu);
 
+        this._micMenu = new PopupMenu.PopupSubMenuMenuItem('Microphone');
+        this.menu.addMenuItem(this._micMenu);
+
         this._actionItem = new PopupMenu.PopupMenuItem('Start dictation');
         this._actionItem.connect('activate', () => this._primaryAction());
         this.menu.addMenuItem(this._actionItem);
@@ -223,6 +245,7 @@ class Indicator extends PanelMenu.Button {
             if (open) {
                 this._buildHistory();
                 this._buildProfiles();
+                this._buildMics();
             }
         });
 
@@ -305,6 +328,94 @@ class Indicator extends PanelMenu.Button {
                 this._profileMenu.menu.addMenuItem(item);
             }
         });
+    }
+
+    _buildMics() {
+        loadMics(data => {
+            this._micMenu.menu.removeAll();
+            const inUse = (data.resolved && data.resolved[0]) || '';
+            const configured = data.configured || 'builtin';
+
+            /* The two symbolic choices come first because they are the ones that keep working
+             * when hardware comes and goes: a pinned node name is stale the moment the device is
+             * unplugged, whereas these are resolved again on every dictation. */
+            for (const [value, label] of [['builtin', 'Built-in microphone'],
+                                          ['default', 'Follow system default']]) {
+                const item = new PopupMenu.PopupMenuItem(label);
+                if (configured === value)
+                    item.setOrnament(PopupMenu.Ornament.DOT);
+                item.connect('activate', () => this._setMic(value, label));
+                this._micMenu.menu.addMenuItem(item);
+            }
+
+            const devices = data.devices || [];
+            if (devices.length) {
+                this._micMenu.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+                for (const device of devices) {
+                    const label = micLabel(device);
+                    const item = new PopupMenu.PopupMenuItem(
+                        device.kind === 'bluetooth' ? `${label} (Bluetooth)` : label);
+                    if (configured === device.name)
+                        item.setOrnament(PopupMenu.Ornament.DOT);
+                    else if (device.name === inUse)
+                        item.setOrnament(PopupMenu.Ornament.CHECK);
+                    item.connect('activate', () => this._setMic(device.name, label));
+                    this._micMenu.menu.addMenuItem(item);
+                }
+            }
+
+            this._micMenu.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+            const test = new PopupMenu.PopupMenuItem('Test microphones…');
+            test.connect('activate', () => this._testMics());
+            this._micMenu.menu.addMenuItem(test);
+
+            const current = devices.find(d => d.name === inUse);
+            this._micMenu.label.text = current
+                ? `Microphone · ${micLabel(current)}`
+                : 'Microphone';
+        });
+    }
+
+    _setMic(value, label) {
+        const cli = cliPath();
+        if (!cli)
+            return;
+        try {
+            const proc = Gio.Subprocess.new([cli, 'mics', '--set', value], Gio.SubprocessFlags.NONE);
+            proc.wait_async(null, () => {
+                this._buildMics();
+                Main.notify('tacheles', `Microphone: ${label}`);
+            });
+        } catch (e) {
+            Main.notify('tacheles', `Could not switch microphone: ${e.message}`);
+        }
+    }
+
+    /* Answers the question the menu cannot: a device that enumerates is not a device that
+     * records. This actually captures from each one and reports which produced a signal. */
+    _testMics() {
+        Main.notify('tacheles', 'Testing microphones, speak now…');
+        const cli = cliPath();
+        if (!cli)
+            return;
+        try {
+            const proc = Gio.Subprocess.new(
+                [cli, 'mics'],
+                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
+            proc.communicate_utf8_async(null, null, (obj, res) => {
+                try {
+                    const [, stdout] = obj.communicate_utf8_finish(res);
+                    const live = (stdout.match(/^\s+\S+\s+signal/gm) || []).length;
+                    const dead = (stdout.match(/^\s+\S+\s+SILENT/gm) || []).length;
+                    Main.notify('tacheles',
+                        `${live} microphone(s) produced audio, ${dead} silent.`);
+                } catch (e) {
+                    Main.notify('tacheles', `Microphone test failed: ${e.message}`);
+                }
+            });
+        } catch (e) {
+            Main.notify('tacheles', `Microphone test failed: ${e.message}`);
+        }
     }
 
     _setProfile(name) {

@@ -72,3 +72,124 @@ def test_pick_backend_rejects_unknown(monkeypatch):
     except audio.AudioError:
         return
     raise AssertionError("expected AudioError")
+
+
+# --------------------------------------------------------------------------- input devices
+
+
+def _props(name, **extra):
+    return {"node.name": name, "media.class": "Audio/Source", **extra}
+
+
+def test_classify_separates_builtin_usb_and_bluetooth():
+    assert audio._classify(_props("bluez_input.AA:BB", bluez5={})) == "bluetooth"
+    assert (
+        audio._classify(_props("x", **{"api.bluez5.profile": "headset-head-unit"})) == "bluetooth"
+    )
+    assert (
+        audio._classify(
+            _props("alsa_input.usb-Blue_Yeti", **{"device.api": "alsa", "device.bus": "usb"})
+        )
+        == "usb"
+    )
+    assert (
+        audio._classify(
+            _props("alsa_input.pci-0000", **{"device.api": "alsa", "device.bus": "pci"})
+        )
+        == "builtin"
+    )
+
+
+def test_builtin_is_preferred_over_the_bluetooth_default(monkeypatch):
+    """The bug this whole layer exists for: connecting earbuds moves the system default onto a
+    microphone that returns digital silence while they are playing audio over A2DP."""
+    devices = [
+        audio.Source("alsa_input.pci-0000.Mic1", "Digital Microphone", "builtin"),
+        audio.Source("bluez_input.AA:BB", "FreeBuds", "bluetooth", is_default=True),
+    ]
+    monkeypatch.setattr(audio, "list_sources", lambda: devices)
+    monkeypatch.setattr(audio, "default_source_name", lambda: "bluez_input.AA:BB")
+
+    assert audio.resolve_sources("builtin")[0] == "alsa_input.pci-0000.Mic1"
+    # Even following the system default, the built-in mic stays in the list as a fallback.
+    assert audio.resolve_sources("default") == ["bluez_input.AA:BB", "alsa_input.pci-0000.Mic1"]
+
+
+def test_resolve_sources_never_repeats_a_device(monkeypatch):
+    devices = [audio.Source("mic", "Mic", "builtin", is_default=True)]
+    monkeypatch.setattr(audio, "list_sources", lambda: devices)
+    monkeypatch.setattr(audio, "default_source_name", lambda: "mic")
+    assert audio.resolve_sources("builtin") == ["mic"]
+
+
+def test_has_signal_ignores_the_header_and_leading_silence(tmp_path):
+    p = tmp_path / "a.wav"
+    p.write_bytes(b"RIFF" + b"\x00" * 40 + b"\x00" * 2000)
+    assert audio.has_signal(p) is False
+    p.write_bytes(b"RIFF" + b"\x00" * 40 + b"\x00" * 2000 + b"\x11\x02")
+    assert audio.has_signal(p) is True
+
+
+def test_has_signal_on_a_missing_file(tmp_path):
+    assert audio.has_signal(tmp_path / "nope.wav") is False
+
+
+def test_recorder_falls_over_to_the_next_device(tmp_path, monkeypatch):
+    """A dead device must be abandoned during start, not discovered at stop when audio is lost.
+
+    The fake backend mimics the real failure exactly: both devices accept the recording and write
+    a WAV header, but only one of them ever produces a non-zero sample.
+    """
+    started: list[str | None] = []
+
+    def fake(path, rate, channels, source):
+        started.append(source)
+        writes = "head -c 44 /dev/zero" if source == "dead" else "head -c 44 /dev/zero; printf 'xx'"
+        return ["sh", "-c", f"{{ {writes}; }} > {path}; sleep 5"]
+
+    monkeypatch.setitem(audio.BACKENDS, "fake", fake)
+    monkeypatch.setattr(audio, "pick_backend", lambda pref="auto": "fake")
+
+    rec = audio.Recorder(
+        tmp_path / "r.wav",
+        tmp_path / "r.pid",
+        backend="fake",
+        warmup_ms=60,
+        liveness_ms=250,
+        candidates=["dead", "live"],
+    )
+    pid = rec.start()
+    try:
+        assert started == ["dead", "live"]
+        assert rec.rejected == ["dead"]
+        assert rec.chosen == "live"
+    finally:
+        audio.stop_pid(pid, timeout=1.0)
+
+
+def test_recorder_keeps_the_last_device_even_if_it_looks_dead(tmp_path, monkeypatch):
+    """Better a silent recording than none: a wrong liveness verdict must not lose a dictation."""
+    monkeypatch.setitem(
+        audio.BACKENDS,
+        "fake",
+        lambda path, rate, channels, source: [
+            "sh",
+            "-c",
+            f"head -c 44 /dev/zero > {path}; sleep 5",
+        ],
+    )
+    monkeypatch.setattr(audio, "pick_backend", lambda pref="auto": "fake")
+    rec = audio.Recorder(
+        tmp_path / "r.wav",
+        tmp_path / "r.pid",
+        backend="fake",
+        warmup_ms=60,
+        liveness_ms=120,
+        candidates=["only"],
+    )
+    pid = rec.start()
+    try:
+        assert rec.chosen == "only"
+        assert rec.rejected == []
+    finally:
+        audio.stop_pid(pid, timeout=1.0)

@@ -37,6 +37,42 @@ Worth knowing before you rely on it: the client and config are done and tested, 
 in this project has yet been produced by a local server, so treat the path as unproven rather than
 broken. [LOCAL.md](LOCAL.md#status-built-not-yet-proven) says exactly how far it has been taken.
 
+## It records nothing, or only sometimes. Why?
+
+Almost always a Bluetooth headset. Its microphone carries audio only in the HFP/HSP profile, so
+while the earbuds are playing anything over A2DP the capture node still exists, still accepts a
+recording, and returns pure digital silence. Connecting them also moves the *system default*
+input onto that node, which is why dictation can break the moment you put your earbuds in.
+
+tacheles records from your laptop's built-in microphone by default rather than following the
+system default, for exactly this reason. To see what is on offer and which devices actually
+produce audio:
+
+```bash
+tacheles mics
+```
+
+```
+* Digital Microphone
+    builtin    signal peak=62     in use
+  Stereo Microphone
+    builtin    SILENT peak=0
+  FreeBuds Pro 2
+    bluetooth  SILENT peak=0      system default
+```
+
+That probe records briefly from each device, so it reports what is real rather than what is
+merely plugged in. Change the choice with `tacheles mics --set builtin`, `--set default` to follow
+the system, or `--set "Blue Yeti"` to pin one device. The GNOME indicator has the same list under
+**Microphone**.
+
+Two symbolic values are worth preferring over a pinned device name: `builtin` and `default` are
+resolved fresh on every dictation, whereas a pinned node name goes stale as soon as that device is
+unplugged.
+
+If the chosen device turns out to be silent anyway, tacheles abandons it within about half a
+second and tries the next candidate, so a bad guess costs a moment rather than the dictation.
+
 ## Does it work with more than one language at a time?
 
 Yes, within a single sentence. Declare the languages you mix:
