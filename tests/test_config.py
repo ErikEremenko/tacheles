@@ -127,3 +127,12 @@ def test_set_value_on_a_nonexistent_file(tmp_path):
     import tomllib
 
     assert tomllib.loads(p.read_text())["audio"]["silence_rms"] == 5
+
+
+def test_shipped_coding_profile_knows_the_tool_name():
+    """You end up dictating "tacheles" constantly while setting tacheles up.
+
+    Without it in the vocabulary the model has nothing to anchor on and produces things like
+    "tachyless", which then scores 0.82 and stalls in the suggested tier instead of being fixed.
+    """
+    assert "tacheles" in config.load_profile("coding").keywords
