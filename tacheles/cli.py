@@ -13,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, audio, correct, doctor, history, keys, output, session, transcribe
+from . import __version__, audio, correct, doctor, history, keep, keys, output, session, transcribe
 from . import config as cfg_module
 from .config import (
     DEFAULTS,
@@ -84,16 +84,31 @@ def launcher_command() -> str:
 # --------------------------------------------------------------------------- commands
 
 
+def _self_argv(cfg: Config) -> list[str]:
+    """How to run this same tacheles again, with the same config."""
+    argv = [sys.executable, "-m", "tacheles"]
+    if cfg.source_path:
+        argv += ["--config", str(cfg.source_path)]
+    return argv
+
+
+def _fail(s: session.Session, cfg: Config, exc: Exception, prefix: str = "") -> int:
+    """Report a failed dictation. When its recording was saved, say where and offer a retry."""
+    msg = f"{prefix}{exc}"
+    kept = session.kept_path(exc)
+    if kept is None:
+        s.notifier.error(msg)
+        return _err(msg)
+    s.notifier.error_with_retry(msg, [*_self_argv(cfg), "retry", str(kept)])
+    return _err(f"{msg}\nThe recording is saved: {kept}\nTranscribe it with: tacheles retry")
+
+
 def cmd_toggle(args, cfg: Config) -> int:
     s = session.Session(cfg)
     try:
         result = s.toggle(args.profile)
-    except session.SessionError as exc:
-        s.notifier.error(str(exc))
-        return _err(str(exc))
-    except (transcribe.TranscribeError, audio.AudioError) as exc:
-        s.notifier.error(str(exc))
-        return _err(str(exc))
+    except (session.SessionError, transcribe.TranscribeError, audio.AudioError) as exc:
+        return _fail(s, cfg, exc)
     if result is None:
         print("recording… press the hotkey again to transcribe")
         return 0
@@ -121,8 +136,7 @@ def cmd_stop(args, cfg: Config) -> int:
     try:
         res, delivery = s.stop(args.profile)
     except (session.SessionError, transcribe.TranscribeError, audio.AudioError) as exc:
-        s.notifier.error(str(exc))
-        return _err(str(exc))
+        return _fail(s, cfg, exc)
     print(res.text)
     print(f"\n[{res.model} · {res.audio_seconds:.1f}s · {delivery.detail}]", file=sys.stderr)
     return 0
@@ -177,7 +191,7 @@ def cmd_reap(args, cfg: Config) -> int:
     try:
         res, delivery = s.stop()
     except Exception as exc:  # noqa: BLE001
-        s.notifier.error(f"Auto-stop failed: {exc}")
+        _fail(s, cfg, exc, prefix="Auto-stop failed: ")
         return 1
     print(res.text)
     return 0
@@ -245,6 +259,68 @@ def cmd_transcribe(args, cfg: Config) -> int:
     if res.dropped_params:
         print(f"[dropped unsupported params: {', '.join(res.dropped_params)}]", file=sys.stderr)
     print(f"[{res.model} · {res.latency_s:.1f}s]", file=sys.stderr)
+    return 0
+
+
+def cmd_recordings(args, cfg: Config) -> int:
+    """List kept recordings, newest first, numbered for `tacheles retry N`."""
+    rows = keep.entries()[: max(1, args.n)]
+    if args.json:
+        print(json.dumps([{**r, "path": str(r["path"])} for r in rows]))
+        return 0
+    if not rows:
+        print(f"no recordings kept (they are saved in {keep.recordings_dir()})")
+        return 0
+    for i, r in enumerate(rows, 1):
+        when = time.strftime("%d.%m %H:%M", time.localtime(r["mtime"]))
+        dur = r.get("duration_s")
+        dur_txt = f"{dur:6.1f}s" if isinstance(dur, (int, float)) else "      ?"
+        level = r.get("rms")
+        level_txt = f"level {level:<5}" if isinstance(level, int) else "level ?    "
+        line = f"{i:3}  {when}  {dur_txt}  {level_txt}  {r.get('status', '?'):<9}"
+        if r.get("error") and r.get("status") != "done":
+            err = r["error"] if len(r["error"]) <= 70 else r["error"][:67] + "..."
+            line += f"  {err}"
+        print(line)
+        if args.paths:
+            print(f"     {r['path']}")
+    print(f"\nin {keep.recordings_dir()} · kept {_keep_days(cfg)} days · tacheles retry [N]")
+    return 0
+
+
+def _keep_days(cfg: Config) -> str:
+    return str(cfg.audio.get("keep_days", keep.DEFAULT_KEEP_DAYS))
+
+
+def cmd_retry(args, cfg: Config) -> int:
+    """Transcribe a kept recording again: the newest unfinished one, a number from
+    `tacheles recordings`, or a path."""
+    if args.which is None:
+        entry = keep.latest_unfinished()
+        if entry is None:
+            return _err("no failed recording to retry; `tacheles recordings` lists them all")
+        wav = entry["path"]
+    elif args.which.isdigit():
+        rows = keep.entries()
+        n = int(args.which)
+        if not 1 <= n <= len(rows):
+            return _err(f"there is no recording {n}; `tacheles recordings` lists them")
+        wav = rows[n - 1]["path"]
+    else:
+        wav = Path(args.which).expanduser()
+    if not wav.exists():
+        return _err(f"no such file: {wav}")
+    s = session.Session(cfg)
+    try:
+        res, delivery = s.retry(wav, args.profile)
+    except (session.SessionError, transcribe.TranscribeError, audio.AudioError) as exc:
+        s.notifier.error(str(exc))
+        return _err(f"{exc}\nThe recording is still saved: {wav}")
+    print(res.text)
+    print(
+        f"\n[{res.model} · {res.audio_seconds:.1f}s audio · {res.latency_s:.1f}s · {delivery.detail}]",
+        file=sys.stderr,
+    )
     return 0
 
 
@@ -881,7 +957,18 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("stop", cmd_stop, "stop recording and transcribe")
     sp.add_argument("-p", "--profile")
 
-    add("cancel", cmd_cancel, "discard the current recording")
+    add("cancel", cmd_cancel, "stop the current recording without transcribing (it stays saved)")
+
+    sp = add("recordings", cmd_recordings, "list saved recordings, failed ones included")
+    sp.add_argument("-n", type=int, default=20, help="how many to show")
+    sp.add_argument("--paths", action="store_true", help="show each file's path")
+    sp.add_argument("--json", action="store_true", help="machine-readable, for the indicator")
+
+    sp = add(
+        "retry", cmd_retry, "transcribe a saved recording again (default: the last failed one)"
+    )
+    sp.add_argument("which", nargs="?", help="a number from `tacheles recordings`, or a WAV path")
+    sp.add_argument("-p", "--profile")
 
     sp = add("status", cmd_status, "show whether a recording is in progress")
     sp.add_argument("--json", action="store_true")

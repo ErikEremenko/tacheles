@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- Every recording is saved to `~/.local/share/tacheles/recordings` before anything can reject it,
+  and kept after a failure, a cancel, or a recorder that exited on its own. Until now the audio was
+  deleted on every outcome, so a take rejected as silence, or one whose upload failed, was lost.
+- `tacheles recordings` lists saved recordings; `tacheles retry [N|FILE]` transcribes one again,
+  skipping the silence guard. The failure notification has a **Transcribe anyway** button, and the
+  top-bar menu has a **Saved recordings** submenu.
+- If the recorder has exited by itself (a headset disconnected, a crash), the next hotkey press
+  transcribes what it captured instead of starting a new recording over it.
+- New setting `audio.keep_days` (default 14; 0 keeps everything).
+- The silence guard no longer rejects quiet speech. It averaged the whole take, so at a low input
+  volume (background 1, speech around 100) a dictation averaged 40 and was called silence. A take
+  now also counts as speech when its loud parts stand 6x above its own background.
+- Quiet takes are amplified before upload (`audio.boost_quiet`, on by default); the saved file is
+  unchanged.
+
 ## 0.1.0
 
 First release. Everything below was tested on Fedora 44 with GNOME 50 on Wayland; other

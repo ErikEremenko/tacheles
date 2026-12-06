@@ -11,16 +11,18 @@ States: idle -> recording -> transcribing -> idle
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import fcntl
 import json
 import os
 import subprocess
 import sys
 import time
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import audio, history
+from . import audio, history, keep
 from . import correct as correct_mod
 from .config import Config, resolve_profile, runtime_dir
 from .notify import Notifier
@@ -33,6 +35,11 @@ STALE_TRANSCRIBE_S = 300.0
 
 class SessionError(RuntimeError):
     pass
+
+
+def kept_path(exc: BaseException) -> Path | None:
+    """Where the recording behind a failed dictation was saved, if it was."""
+    return getattr(exc, "kept", None)
 
 
 def state_path() -> Path:
@@ -100,8 +107,8 @@ class State:
         return max(0.0, time.time() - self.started_at) if self.started_at else 0.0
 
 
-def read_state() -> State:
-    """Read state, self-healing when it disagrees with reality."""
+def read_state(raw: bool = False) -> State:
+    """Read state, self-healing when it disagrees with reality (unless `raw`)."""
     try:
         d = json.loads(state_path().read_text())
     except (OSError, json.JSONDecodeError):
@@ -113,6 +120,8 @@ def read_state() -> State:
         pid=int(d.get("pid") or 0),
         backend=d.get("backend", ""),
     )
+    if raw:
+        return st
     # A recorder that died (OOM, logout, crash) must not leave us stuck in "recording".
     if st.state == RECORDING and st.pid and not audio.is_running(st.pid):
         return State()
@@ -158,6 +167,7 @@ class Session:
             st = read_state()
             if st.state != IDLE:
                 raise SessionError(f"Already {st.state}")
+            self._rescue_leftover()
             profile = resolve_profile(self.cfg, profile_name)
             rec = audio.Recorder(
                 wav_path(),
@@ -205,107 +215,205 @@ class Session:
 
     # ------------------------------------------------------------------ stop
 
+    def _rescue_leftover(self) -> None:
+        """Save a capture that no stop ever collected, before a new recording overwrites it."""
+        wav = wav_path()
+        if not wav.exists():
+            return
+        raw = read_state(raw=True)
+        with contextlib.suppress(OSError, wave.Error, EOFError):
+            audio.repair_wav_header(wav)
+        try:
+            keep.keep(
+                wav, "orphaned", profile=raw.profile or None, started_at=raw.started_at or None
+            )
+        except OSError:
+            # The data dir is unwritable (disk full?): at least move it out of the recorder's way.
+            with contextlib.suppress(OSError):
+                wav.rename(wav.with_name(f"orphan-{int(time.time())}.wav"))
+
+    def _keep_days(self) -> float:
+        try:
+            return float(self.cfg.audio.get("keep_days", keep.DEFAULT_KEEP_DAYS))
+        except (TypeError, ValueError):
+            return float(keep.DEFAULT_KEEP_DAYS)
+
     def stop(self, profile_name: str | None = None):
         """Finish a recording and return (TranscriptResult, DeliveryResult).
 
-        The lock is released before the network call so the UI stays responsive.
+        The WAV is moved to the kept recordings before anything can reject it, and is never
+        deleted here: a failure leaves it there for `tacheles retry`, with the exception's
+        `kept` attribute pointing at it. The lock is released before the network call so the UI
+        stays responsive.
         """
-        from . import output, transcribe
-
         with exclusive_lock():
             st = read_state()
-            if st.state == IDLE:
-                raise SessionError("Not recording")
             if st.state == TRANSCRIBING:
                 raise SessionError("Already transcribing")
+            if st.state == IDLE:
+                raw = read_state(raw=True)
+                if not (raw.state == RECORDING and wav_path().exists()):
+                    raise SessionError("Not recording")
+                # The recorder exited on its own (its device went away, or it crashed). What it
+                # captured is still on disk, so transcribe that. Its PID is dead and may since
+                # have been reused, so forget it rather than signal it.
+                st = raw
+                with contextlib.suppress(OSError):
+                    pid_path().unlink()
             write_state(State(state=TRANSCRIBING, profile=st.profile, started_at=time.time()))
 
+        kept: Path | None = None
         try:
             rec_obj = audio.Recorder(
                 wav_path(), pid_path(), backend=st.backend or self.cfg.audio.get("backend", "auto")
             )
             rec_obj._proc = None  # noqa: SLF001 - stopping a recorder from another process
             recording = rec_obj.stop()
+            kept = keep.keep(
+                recording.path,
+                "recorded",
+                profile=st.profile or None,
+                started_at=st.started_at or None,
+                duration_s=round(recording.duration_s, 2),
+                rms=recording.rms,
+                peak=recording.peak,
+            )
+            recording = dataclasses.replace(recording, path=kept)
 
             if recording.duration_s < 0.25:
                 raise SessionError("Recording was too short — nothing to transcribe.")
             threshold = int(self.cfg.audio.get("silence_rms", audio.DEFAULT_SILENCE_RMS))
             if recording.rms < threshold:
-                raise SessionError(
-                    f"Only silence captured (level {recording.rms} < {threshold}). "
-                    "Is the microphone muted or the wrong input selected?"
-                )
-
-            self.notifier.transcribing(recording.duration_s)
-
-            profile = resolve_profile(self.cfg, profile_name or st.profile or None)
-            upload, encoded = audio.encode_for_upload(
-                recording.path,
-                self.cfg.audio.get("encode", "auto"),
-                int(self.cfg.audio.get("opus_bitrate", 32)),
-            )
-            client = transcribe.get_client(self.cfg)
-            result = transcribe.transcribe_file(client, upload, self.cfg, profile)
-            text, was_pp = transcribe.postprocess_text(client, result.text, self.cfg, profile)
-            result = transcribe.TranscriptResult(
-                # Token-billed models report no duration; fall back to the measured WAV length.
-                text=text,
-                model=result.model,
-                audio_seconds=result.audio_seconds or recording.duration_s,
-                latency_s=result.latency_s,
-                dropped_params=result.dropped_params,
-                postprocessed=was_pp,
-            )
-            if encoded:
-                with contextlib.suppress(OSError):
-                    upload.unlink()
-
-            if not result.text.strip():
-                raise SessionError("The model returned an empty transcript.")
-
-            # Correct against the vocabulary. Keywords bias the decode but cannot fix it, so
-            # this is where "Dockploy" becomes "Dokploy" and learned aliases are applied.
-            corrections = None
-            if self.cfg.data.get("correct", {}).get("enabled", True) and profile.keywords:
-                corrections = correct_mod.correct(
-                    result.text,
-                    profile.keywords,
-                    languages=profile.languages or (profile.language or "en",),
-                )
-                if self.cfg.data["correct"].get("auto_apply", True) and corrections.applied:
-                    result = transcribe.TranscriptResult(
-                        text=corrections.text,
-                        model=result.model,
-                        audio_seconds=result.audio_seconds,
-                        latency_s=result.latency_s,
-                        dropped_params=result.dropped_params,
-                        postprocessed=result.postprocessed,
+                speech, floor = audio.speech_and_floor(recording.path)
+                keep.mark(kept, "recorded", speech=speech, floor=floor)
+                if not audio.has_speech(speech, floor, threshold):
+                    raise SessionError(
+                        f"Only silence captured (loudest parts {speech}, background {floor}). "
+                        "Is the microphone muted, too quiet, or the wrong input selected?"
                     )
-                if self.cfg.data["correct"].get("suggest", True):
-                    correct_mod.write_pending(corrections, result.text)
 
-            delivery = output.deliver(result.text, self.cfg)
-
-            if self.cfg.general.get("history", True):
-                history.append(
-                    history.Entry(
-                        ts=history.now(),
-                        text=result.text,
-                        model=result.model,
-                        profile=profile.name,
-                        audio_seconds=result.audio_seconds,
-                        latency_s=result.latency_s,
-                        mode=delivery.mode,
-                        cost_usd=result.estimated_cost_usd,
-                    )
-                )
-            self.notifier.done(result.text, result.audio_seconds, delivery.mode)
+            result, delivery = self._transcribe(
+                recording.path, recording.duration_s, profile_name or st.profile or None
+            )
+            keep.mark(kept, "done", model=result.model)
             return result, delivery
+        except Exception as exc:
+            if kept is None and wav_path().exists():
+                with contextlib.suppress(Exception):
+                    kept = keep.keep(
+                        wav_path(),
+                        "failed",
+                        profile=st.profile or None,
+                        started_at=st.started_at or None,
+                    )
+            if kept is not None:
+                keep.mark(kept, "failed", error=str(exc))
+                with contextlib.suppress(AttributeError):
+                    exc.kept = kept
+            raise
         finally:
             with exclusive_lock():
                 clear_state()
-            with contextlib.suppress(OSError):
-                wav_path().unlink()
+            with contextlib.suppress(Exception):
+                keep.prune(self._keep_days())
+
+    def retry(self, wav: Path, profile_name: str | None = None):
+        """Transcribe a kept recording again. There is no silence gate: asking is the override."""
+        meta = keep.read_meta(wav)
+        try:
+            duration, _rms, _peak, _rate = audio.analyse_wav(wav)
+        except (OSError, wave.Error, EOFError) as exc:
+            raise audio.AudioError(f"{wav} is not a readable WAV: {exc}") from exc
+        try:
+            result, delivery = self._transcribe(
+                wav, duration, profile_name or meta.get("profile") or None
+            )
+        except Exception as exc:
+            keep.mark(wav, "done" if meta.get("status") == "done" else "failed", error=str(exc))
+            with contextlib.suppress(AttributeError):
+                exc.kept = wav
+            raise
+        keep.mark(wav, "done", model=result.model, error="")
+        return result, delivery
+
+    def _transcribe(self, path: Path, duration_s: float, profile_name: str | None):
+        """Upload, correct, deliver and log one WAV. Returns (TranscriptResult, DeliveryResult)."""
+        from . import output, transcribe
+
+        self.notifier.transcribing(duration_s)
+
+        profile = resolve_profile(self.cfg, profile_name)
+        source, gain = path, 1.0
+        if self.cfg.audio.get("boost_quiet", True):
+            with contextlib.suppress(OSError, wave.Error, EOFError, audio.AudioError):
+                source, gain = audio.boost_quiet(path)
+        upload, encoded = audio.encode_for_upload(
+            source,
+            self.cfg.audio.get("encode", "auto"),
+            int(self.cfg.audio.get("opus_bitrate", 32)),
+        )
+        try:
+            client = transcribe.get_client(self.cfg)
+            result = transcribe.transcribe_file(client, upload, self.cfg, profile)
+            text, was_pp = transcribe.postprocess_text(client, result.text, self.cfg, profile)
+        finally:
+            if encoded:
+                with contextlib.suppress(OSError):
+                    upload.unlink()
+            if source != path:
+                with contextlib.suppress(OSError):
+                    source.unlink()
+        result = transcribe.TranscriptResult(
+            # Token-billed models report no duration; fall back to the measured WAV length.
+            text=text,
+            model=result.model,
+            audio_seconds=result.audio_seconds or duration_s,
+            latency_s=result.latency_s,
+            dropped_params=result.dropped_params,
+            postprocessed=was_pp,
+        )
+
+        if not result.text.strip():
+            raise SessionError("The model returned an empty transcript.")
+
+        # Correct against the vocabulary. Keywords bias the decode but cannot fix it, so
+        # this is where "Dockploy" becomes "Dokploy" and learned aliases are applied.
+        corrections = None
+        if self.cfg.data.get("correct", {}).get("enabled", True) and profile.keywords:
+            corrections = correct_mod.correct(
+                result.text,
+                profile.keywords,
+                languages=profile.languages or (profile.language or "en",),
+            )
+            if self.cfg.data["correct"].get("auto_apply", True) and corrections.applied:
+                result = transcribe.TranscriptResult(
+                    text=corrections.text,
+                    model=result.model,
+                    audio_seconds=result.audio_seconds,
+                    latency_s=result.latency_s,
+                    dropped_params=result.dropped_params,
+                    postprocessed=result.postprocessed,
+                )
+            if self.cfg.data["correct"].get("suggest", True):
+                correct_mod.write_pending(corrections, result.text)
+
+        delivery = output.deliver(result.text, self.cfg)
+
+        if self.cfg.general.get("history", True):
+            history.append(
+                history.Entry(
+                    ts=history.now(),
+                    text=result.text,
+                    model=result.model,
+                    profile=profile.name,
+                    audio_seconds=result.audio_seconds,
+                    latency_s=result.latency_s,
+                    mode=delivery.mode,
+                    cost_usd=result.estimated_cost_usd,
+                )
+            )
+        self.notifier.done(result.text, result.audio_seconds, delivery.mode)
+        return result, delivery
 
     # ------------------------------------------------------------------ cancel / toggle
 
@@ -318,9 +426,18 @@ class Session:
                 audio.stop_pid(st.pid)
             clear_state()
         with contextlib.suppress(OSError):
-            wav_path().unlink()
-        with contextlib.suppress(OSError):
             pid_path().unlink()
+        # Cancelled is not deleted: a slipped finger on the cancel key must not cost a dictation.
+        if wav_path().exists():
+            with contextlib.suppress(OSError, wave.Error, EOFError):
+                audio.repair_wav_header(wav_path())
+            with contextlib.suppress(OSError):
+                keep.keep(
+                    wav_path(),
+                    "cancelled",
+                    profile=st.profile or None,
+                    started_at=st.started_at or None,
+                )
         self.notifier.cancelled()
         return True
 
@@ -331,6 +448,12 @@ class Session:
             return self.stop(profile_name)
         if st.state == TRANSCRIBING:
             raise SessionError("Still transcribing the previous clip")
+        raw = read_state(raw=True)
+        limit = float(self.cfg.audio.get("max_seconds", 600) or 600)
+        if raw.state == RECORDING and wav_path().exists() and raw.elapsed <= limit + 60:
+            # The recorder stopped by itself mid-dictation (a headset disconnecting does this).
+            # This press was meant as "stop", so transcribe what was captured.
+            return self.stop(profile_name)
         self.start(profile_name)
         return None
 

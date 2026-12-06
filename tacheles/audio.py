@@ -404,6 +404,84 @@ def analyse_wav(path: Path, max_samples: int = 200_000) -> tuple[float, int, int
     return duration, rms, peak, rate
 
 
+# A take counts as speech when its loud parts stand this far above its own quiet parts, even if
+# the whole clip averages below `silence_rms`. Measured 2026-12-06 on the laptop mic at a 29 %
+# input volume: background level 1, speech 68-153, the clip average 40, so the average-only
+# check rejected every take as silence. Room tone alone stays within about 3x of its floor.
+SPEECH_WINDOW_MS = 30
+SPEECH_RATIO = 6
+SPEECH_MIN_LEVEL = 8  # below this the "loud" windows are still digital near-silence
+
+# Quiet takes are amplified for upload (never the saved file) until their peak reaches this.
+BOOST_TARGET_PEAK = 16000  # about -6 dBFS
+BOOST_MAX_GAIN = 60.0  # about +36 dB
+
+
+def _read_mono_s16(path: Path) -> tuple[array.array, int, int]:
+    with contextlib.closing(wave.open(str(path), "rb")) as w:
+        rate, width, channels = w.getframerate(), w.getsampwidth(), w.getnchannels()
+        raw = w.readframes(w.getnframes())
+    if width != 2:
+        raise AudioError("only 16-bit WAV can be analysed")
+    samples = array.array("h")
+    samples.frombytes(raw[: len(raw) - (len(raw) % 2)])
+    if sys.byteorder == "big":
+        samples.byteswap()
+    return samples, rate, channels
+
+
+def speech_and_floor(path: Path) -> tuple[int, int]:
+    """(speech, floor): the 95th and 10th percentile of 30 ms window levels.
+
+    The whole-clip average sinks with every pause and with a quiet microphone; the loud windows
+    against the quiet ones tell speech from silence at any input volume.
+    """
+    samples, rate, channels = _read_mono_s16(path)
+    win = max(1, rate * SPEECH_WINDOW_MS // 1000) * max(1, channels)
+    step = 4  # every 4th sample is plenty for a level and keeps a 10-minute take under a second
+    levels = []
+    for start in range(0, len(samples) - win + 1, win):
+        chunk = samples[start : start + win : step]
+        if chunk:
+            levels.append(int((sum(v * v for v in chunk) / len(chunk)) ** 0.5))
+    if not levels:
+        return 0, 0
+    levels.sort()
+    n = len(levels)
+    return levels[min(n - 1, int(n * 0.95))], levels[int(n * 0.10)]
+
+
+def has_speech(speech: int, floor: int, threshold: int) -> bool:
+    if speech >= threshold:
+        return True
+    return speech >= SPEECH_MIN_LEVEL and speech >= SPEECH_RATIO * max(floor, 1)
+
+
+def boost_quiet(path: Path) -> tuple[Path, float]:
+    """Write an amplified copy of a quiet WAV next to it. Returns (path, gain); gain 1.0 = as is.
+
+    A take at a few percent of full scale is plain to hear once amplified but marginal for the
+    model as recorded. The saved recording is never changed.
+    """
+    samples, rate, channels = _read_mono_s16(path)
+    peak = max((abs(v) for v in samples), default=0)
+    if peak == 0 or peak >= BOOST_TARGET_PEAK // 2:
+        return path, 1.0
+    gain = min(BOOST_MAX_GAIN, BOOST_TARGET_PEAK / peak)
+    if gain < 1.5:
+        return path, 1.0
+    out = array.array("h", (max(-32768, min(32767, int(v * gain))) for v in samples))
+    if sys.byteorder == "big":
+        out.byteswap()
+    dest = path.with_name(path.stem + ".boosted.wav")
+    with contextlib.closing(wave.open(str(dest), "wb")) as w:
+        w.setnchannels(channels)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(out.tobytes())
+    return dest, gain
+
+
 # --------------------------------------------------------------------------- encoding
 
 

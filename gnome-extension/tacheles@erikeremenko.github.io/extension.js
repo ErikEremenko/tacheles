@@ -24,6 +24,7 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 const HISTORY_ITEMS = 8;
+const RECORDING_ITEMS = 10;
 /* Which application had focus when recording began. A plain process cannot ask this on
  * Wayland — only code inside the shell can — and it is what decides whether the transcript
  * should be pasted with Ctrl+V or Ctrl+Shift+V. Captured at the START of a recording, because
@@ -181,6 +182,12 @@ function loadMics(callback) {
         {devices: [], configured: '', resolved: []}, callback);
 }
 
+/* Saved recordings, newest first. Every dictation's audio is kept, failed ones included, so a
+ * take the microphone or the network spoiled can be transcribed again from here. */
+function loadRecordings(callback) {
+    loadJson(['recordings', '--json', '-n', String(RECORDING_ITEMS)], [], callback);
+}
+
 /* PipeWire descriptions repeat the audio controller's name on every device of a machine, which
  * pushes the part that actually distinguishes them off the edge of the menu. */
 function micLabel(device) {
@@ -227,6 +234,9 @@ class Indicator extends PanelMenu.Button {
         this._micMenu = new PopupMenu.PopupSubMenuMenuItem('Microphone');
         this.menu.addMenuItem(this._micMenu);
 
+        this._recMenu = new PopupMenu.PopupSubMenuMenuItem('Saved recordings');
+        this.menu.addMenuItem(this._recMenu);
+
         this._actionItem = new PopupMenu.PopupMenuItem('Start dictation');
         this._actionItem.connect('activate', () => this._primaryAction());
         this.menu.addMenuItem(this._actionItem);
@@ -246,6 +256,7 @@ class Indicator extends PanelMenu.Button {
                 this._buildHistory();
                 this._buildProfiles();
                 this._buildMics();
+                this._buildRecordings();
             }
         });
 
@@ -431,6 +442,42 @@ class Indicator extends PanelMenu.Button {
         } catch (e) {
             Main.notify('tacheles', `Could not switch profile: ${e.message}`);
         }
+    }
+
+    _buildRecordings() {
+        loadRecordings(rows => {
+            this._recMenu.menu.removeAll();
+            const failed = rows.filter(r => r.status !== 'done' && r.status !== 'cancelled');
+            this._recMenu.label.text = failed.length
+                ? `Saved recordings · ${failed.length} not transcribed` : 'Saved recordings';
+            if (!rows.length) {
+                this._recMenu.menu.addMenuItem(
+                    new PopupMenu.PopupMenuItem('None yet', {reactive: false}));
+                return;
+            }
+            /* Clicking any row transcribes that recording again and copies the result, the same
+             * as a dictation; a failed one is the usual reason to be here. */
+            for (const row of rows) {
+                const secs = Number(row.duration_s);
+                const dur = Number.isFinite(secs) ? `${Math.round(secs)} s` : '? s';
+                const status = row.status === 'done' ? 'transcribed' : (row.status || '?');
+                const item = new PopupMenu.PopupMenuItem(
+                    `${clockTime(row.mtime)}  ${dur}  ${status} · transcribe again`);
+                item.label.add_style_class_name('tacheles-history-item');
+                item.connect('activate', () => this._spawn(['retry', String(row.path)]));
+                this._recMenu.menu.addMenuItem(item);
+            }
+            const open = new PopupMenu.PopupMenuItem('Open folder');
+            open.connect('activate', () => {
+                const dir = GLib.path_get_dirname(String(rows[0].path));
+                try {
+                    Gio.AppInfo.launch_default_for_uri(`file://${dir}`, null);
+                } catch (e) {
+                    Main.notify('tacheles', `Could not open ${dir}: ${e.message}`);
+                }
+            });
+            this._recMenu.menu.addMenuItem(open);
+        });
     }
 
     _buildHistory() {

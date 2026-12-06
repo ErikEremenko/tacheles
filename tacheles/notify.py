@@ -9,6 +9,7 @@ bubble in place instead of stacking a second one below it.
 from __future__ import annotations
 
 import contextlib
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -165,6 +166,43 @@ class Notifier:
             transient=False,
             timeout_ms=8000,
         )
+        self._cue("error")
+
+    def error_with_retry(self, message: str, retry_argv: list[str]) -> None:
+        """A failure bubble with a "Transcribe anyway" button that runs `retry_argv`.
+
+        notify-send waits for a click once it has an action, so a detached shell does the
+        waiting and the hotkey process can exit at once.
+        """
+        if not self.enabled:
+            self.error(message)
+            return
+        cmd = [
+            "notify-send",
+            "-a",
+            APP_NAME,
+            "-u",
+            "critical",
+            "-i",
+            ICON_ERROR,
+            "-A",
+            "retry=Transcribe anyway",
+        ]
+        if prev := _read_id():
+            cmd += ["-r", prev]
+        cmd += ["Dictation failed · recording saved", message]
+        script = 'a=$("$@") && [ "$a" = retry ] && exec ' + shlex.join(retry_argv)
+        try:
+            subprocess.Popen(
+                ["sh", "-c", script, "sh", *cmd],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except (OSError, subprocess.SubprocessError):
+            self.error(message)
+            return
         self._cue("error")
 
     def info(self, summary: str, body: str = "") -> None:

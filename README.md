@@ -219,6 +219,14 @@ tacheles toggle -p coding      # use one for a single dictation
   and transcribes what it captured. Set `max_seconds_action = "discard"` to spend nothing
   instead, or `max_seconds = 0` to disable.
 - **Silence guard.** An all-silent recording is never uploaded, so a muted mic costs nothing.
+  Quiet speech still counts: a take passes when its loud parts stand well above its own
+  background, and quiet takes are amplified before upload.
+- **Saved recordings.** Every recording is saved, whatever happens to it: rejected as silence,
+  failed upload, cancelled, or a recorder that stopped on its own. A failed dictation's
+  notification has a **Transcribe anyway** button, `tacheles recordings` lists what is saved, and
+  `tacheles retry [N]` transcribes one again (default: the newest that was not transcribed). The
+  top-bar menu has the same list. Files live in `~/.local/share/tacheles/recordings` and are deleted
+  after `audio.keep_days` (default 14).
 - **Spend tracking.** `tacheles history --totals` shows minutes dictated and estimated cost.
 
 ## Commands

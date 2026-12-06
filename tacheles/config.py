@@ -81,6 +81,12 @@ DEFAULTS: dict[str, Any] = {
         # What to do when max_seconds is hit: "transcribe" keeps the audio captured so far,
         # "discard" throws it away without spending anything.
         "max_seconds_action": "transcribe",
+        # Every recording is saved to ~/.local/share/tacheles/recordings, failed ones included, and
+        # `tacheles retry` transcribes one again. Recordings older than this many days are deleted;
+        # 0 keeps them forever.
+        "keep_days": 14,
+        # Amplify a quiet take (a low input volume) before uploading it. The saved file is unchanged.
+        "boost_quiet": True,
         "encode": "auto",  # auto | wav | opus
         "opus_bitrate": 32,
         "silence_rms": 30,
