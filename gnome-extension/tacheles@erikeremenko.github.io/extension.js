@@ -99,6 +99,25 @@ function writeFocusTarget() {
     }
 }
 
+/* The menu items come from menu.json, which scripts/generate_menu_json.py writes from
+ * tacheles/menu.py. Generated rather than listed here as well: a second list is exactly what let
+ * "Start dictation" exist on macOS and not on Windows, and a test fails when the two disagree.
+ * If it cannot be read the menu still builds -- the items below it are the ones that matter least
+ * often, and an indicator with no menu is worse than one with a short menu. */
+function menuItems(extensionPath) {
+    try {
+        const file = Gio.File.new_for_path(GLib.build_filenamev([extensionPath, 'menu.json']));
+        const [ok, bytes] = file.load_contents(null);
+        if (!ok)
+            return [];
+        const parsed = JSON.parse(new TextDecoder().decode(bytes));
+        return Array.isArray(parsed.items) ? parsed.items : [];
+    } catch (e) {
+        logError(e, 'tacheles: menu.json could not be read');
+        return [];
+    }
+}
+
 function readState() {
     const raw = readFile(GLib.build_filenamev([runtimeDir(), 'state.json']));
     if (!raw)
@@ -237,18 +256,38 @@ class Indicator extends PanelMenu.Button {
         this._recMenu = new PopupMenu.PopupSubMenuMenuItem('Saved recordings');
         this.menu.addMenuItem(this._recMenu);
 
-        this._actionItem = new PopupMenu.PopupMenuItem('Start dictation');
-        this._actionItem.connect('activate', () => this._primaryAction());
-        this.menu.addMenuItem(this._actionItem);
-
-        this._cancelItem = new PopupMenu.PopupMenuItem('Cancel recording');
-        this._cancelItem.connect('activate', () => this._spawn(['cancel']));
-        this.menu.addMenuItem(this._cancelItem);
-
-        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-        const settings = new PopupMenu.PopupMenuItem('Edit configuration…');
-        settings.connect('activate', () => this._openConfig());
-        this.menu.addMenuItem(settings);
+        /* Built from the generated table, so this menu and the two tray menus offer the same
+         * things. The two with their own behaviour keep it: dictation's label follows the state,
+         * and Edit settings writes a default config first if there is none. */
+        this._actionItem = null;
+        this._cancelItem = null;
+        for (const item of menuItems(this._ext.path)) {
+            if (item.key === 'dictate') {
+                this._actionItem = new PopupMenu.PopupMenuItem(item.label);
+                this._actionItem.connect('activate', () => this._primaryAction());
+                this.menu.addMenuItem(this._actionItem);
+                continue;
+            }
+            if (item.key === 'cancel') {
+                this._cancelItem = new PopupMenu.PopupMenuItem(item.label);
+                this._cancelItem.connect('activate', () => this._spawn(item.command));
+                this.menu.addMenuItem(this._cancelItem);
+                this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+                continue;
+            }
+            if (item.key === 'settings') {
+                const settings = new PopupMenu.PopupMenuItem(item.label);
+                settings.connect('activate', () => this._openConfig());
+                this.menu.addMenuItem(settings);
+                continue;
+            }
+            /* recent, history, retry_failed, recordings, network: each is one CLI call. */
+            if (item.key === 'recent' || item.key === 'recordings')
+                continue;  /* these two already have their own submenus above */
+            const entry = new PopupMenu.PopupMenuItem(item.label);
+            entry.connect('activate', () => this._spawn(item.command));
+            this.menu.addMenuItem(entry);
+        }
 
         /* Rebuilding the transcript list on open keeps it correct without polling the file. */
         this.menu.connect('open-state-changed', (_m, open) => {

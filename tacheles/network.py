@@ -323,6 +323,41 @@ def guide_lines(cfg: Config, brief: bool = False) -> list[str]:
     return out
 
 
+def guide_path(cfg: Config) -> Path:
+    from .config import data_dir, secure_dir
+
+    return secure_dir(data_dir()) / "network-setup.txt"
+
+
+def show_guide(cfg: Config) -> tuple[bool, str]:
+    """Write the guide out and open it with whatever handles plain text.
+
+    A file rather than a terminal: the commands are still there to copy, it needs no shell, and on
+    a managed machine a dictation tool opening a terminal window is one more thing somebody has to
+    explain. One implementation, used by `network --guide --show` and by both tray menus, so the
+    three cannot drift apart.
+    """
+    import subprocess
+    import sys
+
+    path = guide_path(cfg)
+    try:
+        path.write_text("\n".join(guide_lines(cfg)) + "\n", encoding="utf-8")
+    except OSError as exc:
+        return False, f"could not write {path}: {exc}"
+
+    try:
+        if sys.platform == "win32":
+            os.startfile(str(path))  # noqa: S606 - a text file this process just wrote
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", "-t", str(path)])  # noqa: S603, S607
+        else:
+            subprocess.Popen(["xdg-open", str(path)])  # noqa: S603, S607
+    except OSError as exc:
+        return False, f"written to {path}, but it could not be opened: {exc}"
+    return True, str(path)
+
+
 def export(cfg: Config) -> dict[str, str]:
     """The settings as environment variables, for the subprocesses that are not the SDK.
 
