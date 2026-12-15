@@ -620,9 +620,27 @@ def cmd_sounds(args, cfg: Config) -> int:
 def cmd_paste_target(args, cfg: Config) -> int:
     """Show which window the transcript would be pasted into, and the chord chosen for it."""
     if (plat := host.active()) is not None:
-        key = "paste_chord_macos" if plat == "macos" else "paste_chord"
-        default = "cmd+v" if plat == "macos" else "ctrl+v"
-        print(f"paste chord: {cfg.output.get(key, default)}, into the focused window")
+        if plat == "macos":
+            print(f"paste chord: {cfg.output.get('paste_chord_macos', 'cmd+v')}")
+            print("  into whichever window has focus when a dictation finishes")
+            return 0
+        clipboard = host.module("clipboard")
+        target = clipboard.foreground_target()
+        if target is None:
+            print(f"paste chord: {cfg.output.get('paste_chord', 'ctrl+v')}")
+            print("  no window has focus right now, so there is nothing to choose a chord for")
+            return 0
+        window_class, exe = target
+        print(f"  window class : {window_class or 'unknown'}")
+        print(f"  program      : {exe or 'could not be read'}")
+        print(f"  paste chord  : {clipboard.chord_for_target(cfg)}")
+        if unreachable := clipboard.target_is_unreachable():
+            print("")
+            print(f"  ! {unreachable}")
+            print("  The transcript is left on the clipboard instead; press Ctrl+V yourself.")
+        print("")
+        print("A console or terminal gets output.terminal_paste_chord instead, because Ctrl+V")
+        print("does nothing in some of them. Both are under [output] in: tacheles config edit")
         return 0
     target = output.focus_target()
     if target is None:
