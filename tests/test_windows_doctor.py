@@ -27,7 +27,10 @@ def test_doctor_checks_every_part_without_crashing(
         "Ctrl+Alt+Space",
         "no API key",
         "run: tacheles setup",
-        "no spell checker on Windows",
+        # Not the "no spell checker" warning: that now depends on whether a dictionary is
+        # actually installed, which on Windows is almost never but is not guaranteed, and on the
+        # Linux host these tests also run on is usually yes.
+        "Vocabulary correction",
         "Notifications",
     ):
         assert expected in out, expected

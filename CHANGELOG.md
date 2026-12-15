@@ -2,6 +2,25 @@
 
 ## 0.2.0 (15.12.2026)
 
+- macOS support. `curl -fsSL https://raw.githubusercontent.com/ErikEremenko/tacheles/main/install.sh | bash`
+  installs a self-contained binary into `~/.local/bin`, with no administrator rights and no Python,
+  clears the download's quarantine flag, registers a LaunchAgent so it returns at login, and runs
+  `tacheles setup`, which keeps the OpenAI key in the login Keychain. `tacheles run` then listens
+  for Ctrl+Shift+Space (configurable under `[hotkeys]`), records through Core Audio with the Linux
+  device rules, pastes with Cmd+V and puts the previous clipboard text back, and shows its state as
+  tones and a menu-bar icon. `tacheles doctor` reports the three privacy permissions macOS requires
+  — Microphone, Input Monitoring and Accessibility — because each of them fails silently: a denied
+  microphone records digital silence with no error at all. Built and tested on GitHub's macOS
+  runners, Apple silicon and Intel, with the devices faked; not yet run on real hardware.
+- The default macOS hotkey is deliberately not the Windows one. Ctrl+Option+Space is already
+  *select next input source* on macOS, as are Ctrl+Space, Cmd+Space and Ctrl+Cmd+Space, and a
+  global hook swallows the key it matches.
+- The Windows app's platform-neutral half moved to `tacheles/desktop/`: the PortAudio capture
+  layer, chord parsing and matching, the recording tones, the status icon, the tray notifier, the
+  keychain wrapper, the setup flow and the shared `doctor` sections. `tacheles/windows/` and
+  `tacheles/macos/` are now adapters over it, which is what stops the same bug being fixed in one
+  and missed in the other. No behaviour changed.
+
 - Windows support. `irm https://raw.githubusercontent.com/ErikEremenko/tacheles/main/install.ps1 | iex`
   installs a self-contained `tacheles.exe` per user, with no administrator rights and no Python,
   adds Start-menu and Startup shortcuts, and runs `tacheles setup`, which asks for the OpenAI key

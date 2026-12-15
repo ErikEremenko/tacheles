@@ -1,0 +1,163 @@
+name: macOS
+# Tests the macOS seams on real macOS runners, builds the self-contained binary that install.sh
+# downloads for both architectures, and attaches them to the GitHub release on a v* tag.
+#
+# What these runners cannot prove is as important as what they can: they have no microphone, and
+# no interactive desktop session that a CGEvent tap or a menu-bar icon could attach to. So the
+# smoke test insists on everything that is purely a packaging question — the binary starts, its
+# vocabulary came along, PortAudio and the OpenAI client load, api.openai.com is reachable — and
+# only reports what needs a real Mac in front of a real person.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest   # Apple silicon
+            arch: arm64
+          - runner: macos-13       # Intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # The corrector asks hunspell whether a word is real; without a dictionary it cannot tell
+      # a mistranscription from a word, and those tests skip themselves rather than lie.
+      - name: Install a spell checker
+        run: brew install hunspell && curl -fsSL -o "$(brew --prefix)/share/hunspell/en_US.dic" https://raw.githubusercontent.com/wooorm/dictionaries/main/dictionaries/en/index.dic && curl -fsSL -o "$(brew --prefix)/share/hunspell/en_US.aff" https://raw.githubusercontent.com/wooorm/dictionaries/main/dictionaries/en/index.aff
+        continue-on-error: true
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      # The test_macos_* files fake PortAudio, pynput, Quartz and keyring; the real Keychain,
+      # pbcopy/pbpaste and launchctl are not touched, so this is safe on a shared runner.
+      - name: Tests
+        run: python -m pytest -q
+
+  build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+          - runner: macos-13
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: python -m pip install -e . pyinstaller==6.22.3 pyinstaller-hooks-contrib==2026.10
+      # --onefile: one binary, nothing else to install. The hidden imports are the backends that
+      # pynput, pystray and keyring choose by name at runtime, which PyInstaller cannot see.
+      - name: Build the tacheles binary
+        run: >-
+          python -m PyInstaller --noconfirm --clean --onefile --console
+          --name tacheles
+          --paths .
+          --add-data "tacheles/profiles:tacheles/profiles"
+          --add-data "tacheles/data:tacheles/data"
+          --hidden-import pynput.keyboard._darwin
+          --hidden-import pynput.mouse._darwin
+          --hidden-import pystray._darwin
+          --hidden-import keyring.backends.macOS
+          packaging/entry.py
+      - name: Smoke-test the binary
+        run: |
+          set -uo pipefail
+          exe=./dist/tacheles
+          fail=0
+          run() {
+            local label="$1"; shift
+            echo "--- tacheles $*"
+            local text
+            text="$("$exe" "$@" 2>&1)"; local code=$?
+            echo "$text"
+            echo "(exit $code)"
+            if printf '%s' "$text" | grep -Eq 'Traceback|ModuleNotFoundError|ImportError|Failed to execute script'; then
+              echo "::error::$label crashed"; fail=1
+            fi
+            LAST_OUTPUT="$text"
+          }
+          need() {
+            if printf '%s' "$LAST_OUTPUT" | grep -Eq "$1"; then
+              echo "ok: $2"
+            else
+              echo "::error::$2"; fail=1
+            fi
+          }
+          note() {
+            if printf '%s' "$LAST_OUTPUT" | grep -Eq "$1"; then
+              echo "ok: $2"
+            else
+              echo "::warning::$2 — needs a real desktop session, not checked here"
+            fi
+          }
+
+          run version --version;        need 'tacheles [0-9]' 'no version printed'
+          run profiles profiles;        need 'coding' 'the bundled profiles are missing'
+          run check check -p coding 'install it with P and PM'
+          need 'pnpm' 'the bundled corrections are missing'
+          run hotkeys hotkeys;          need 'Ctrl\+Shift\+Space' 'the macOS hotkey defaults are missing'
+          run mics mics --no-probe
+          run launchd-plist config show
+          export OPENAI_API_KEY=sk-smoke-test-not-a-real-key-000000
+          run doctor doctor
+          # Packaging questions: each of these fails only when PyInstaller left something out.
+          need 'PortAudio V[0-9]' 'PortAudio did not load'
+          need 'Permissions' 'the macOS permission section is missing'
+          if printf '%s' "$LAST_OUTPUT" | grep -q 'Keychain is not available'; then
+            echo "::error::keyring did not load"; fail=1
+          else
+            echo "ok: keyring loaded"
+          fi
+          # Needs a logged-in Mac; a runner has no WindowServer session to attach to.
+          note 'event tap installs' 'the CGEvent tap could not be installed'
+          note 'menu-bar icon available' 'pystray or Pillow could not start'
+          run models models
+          exit $fail
+      - name: Rename for the release
+        run: mv dist/tacheles "dist/tacheles-macos-${{ matrix.arch }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tacheles-macos-${{ matrix.arch }}
+          path: dist/tacheles-macos-${{ matrix.arch }}
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tacheles-macos-*
+          merge-multiple: true
+      - name: Attach the macOS binaries to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          files=(tacheles-macos-arm64 tacheles-macos-x86_64)
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" \
+              --title "$TAG" --generate-notes
+          fi

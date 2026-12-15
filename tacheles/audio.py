@@ -14,9 +14,10 @@ Design notes grounded in measurements on Fedora 44 / PipeWire:
     anyway because a killed or crashed recorder leaves the size fields at zero.
   * `audioop` was removed in Python 3.13, so RMS is computed here with `array` + arithmetic.
 
-On Windows there are no recording tools to shell out to, so the device and recorder functions
-below hand over to windows/audio.py, which records through PortAudio inside `tacheles run`. The
-WAV analysis, the silence guard and the device-choice rules in resolve_sources are shared.
+Neither Windows nor macOS has a recording tool to shell out to, so the device and recorder
+functions below hand over to that platform's audio module, which records through PortAudio inside
+`tacheles run`. The WAV analysis, the silence guard and the device-choice rules in resolve_sources
+are shared by all three.
 """
 
 from __future__ import annotations
@@ -36,7 +37,7 @@ import wave
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import windows
+from . import host
 
 # A quiet room measures RMS ~5 on this hardware; speech is in the hundreds to low thousands.
 # 30 is comfortably above room tone and far below even quiet speech.
@@ -149,10 +150,8 @@ def list_sources() -> list[Source]:
     Falls back to `pactl` where pw-dump is unavailable, and returns [] rather than raising: a
     machine with neither still records fine against the system default.
     """
-    if windows.ACTIVE:
-        from .windows import audio as win
-
-        return win.list_sources()
+    if (plat := host.module("audio")) is not None:
+        return plat.list_sources()
     sources = _sources_from_pw_dump()
     if not sources:
         sources = _sources_from_pactl()
@@ -202,10 +201,8 @@ def _sources_from_pactl() -> list[Source]:
 
 def default_source_name() -> str | None:
     """The system default source, as `@DEFAULT_SOURCE@` would resolve it."""
-    if windows.ACTIVE:
-        from .windows import audio as win
-
-        return win.default_source_name()
+    if (plat := host.module("audio")) is not None:
+        return plat.default_source_name()
     out = _run(["pactl", "get-default-source"])
     return (out or "").strip() or None
 
@@ -226,10 +223,8 @@ def probe_source(name: str | None, ms: int = 500, backend: str = "auto") -> tupl
     Used by `tacheles mics` to answer the only question that matters about a microphone you are
     about to trust: does anything at all come out of it?
     """
-    if windows.ACTIVE:
-        from .windows import audio as win
-
-        return win.probe_source(name, ms)
+    if (plat := host.module("audio")) is not None:
+        return plat.probe_source(name, ms)
     try:
         chosen = pick_backend(backend)
     except AudioError:
@@ -298,19 +293,15 @@ def resolve_sources(value: str | None) -> list[str]:
 
 
 def available_backends() -> list[str]:
-    if windows.ACTIVE:
-        from .windows import audio as win
-
-        return [win.BACKEND] if win.available() else []
+    if (plat := host.module("audio")) is not None:
+        return [plat.BACKEND] if plat.available() else []
     return [b for b in BACKEND_ORDER if shutil.which(b)]
 
 
 def pick_backend(preference: str = "auto") -> str:
     """Return the name of the recording backend to use, honouring an explicit preference."""
-    if windows.ACTIVE:
-        from .windows import audio as win
-
-        return win.pick_backend(preference)
+    if (plat := host.module("audio")) is not None:
+        return plat.pick_backend(preference)
     found = available_backends()
     if not found:
         raise AudioError(
@@ -572,15 +563,21 @@ class Recorder:
     The PID is written to `pid_path` so a separate `tacheles` invocation (the second hotkey press,
     which is a different process) can stop a recording it did not start.
 
-    On Windows, constructing one returns windows.audio.WinRecorder instead: same arguments, same
-    start/stop contract, but a PortAudio stream inside this process rather than a child process.
+    On Windows and macOS, constructing one returns that platform's recorder instead: same
+    arguments, same start/stop contract, but a PortAudio stream inside this process rather than a
+    child process.
     """
 
-    def __new__(cls, *args, **kwargs):
-        if cls is Recorder and windows.ACTIVE:
-            from .windows.audio import WinRecorder
+    #: Each platform's audio module names its recorder class here.
+    _RECORDERS = {"windows": "WinRecorder", "macos": "MacRecorder"}
 
-            return WinRecorder(*args, **kwargs)
+    def __new__(cls, *args, **kwargs):
+        if cls is not Recorder:
+            return super().__new__(cls)
+        plat = host.active()
+        if plat is not None:
+            module = host.module("audio")
+            return getattr(module, cls._RECORDERS[plat])(*args, **kwargs)
         return super().__new__(cls)
 
     def __init__(
@@ -717,11 +714,10 @@ def _read_pid(pid_path: Path) -> int | None:
 
 def stop_pid(pid: int, timeout: float = 5.0) -> None:
     """SIGINT a recorder and wait for it to finalise; escalate if it will not go."""
-    if windows.ACTIVE:
-        # Never os.kill here: on Windows it terminates the process outright, whatever the signal.
-        from .windows import audio as win
-
-        win.stop_pid(pid, timeout)
+    if (plat := host.module("audio")) is not None:
+        # The recording is a stream in this process, not a child, so it is stopped through the
+        # registry. Never os.kill on Windows: it terminates the target whatever the signal.
+        plat.stop_pid(pid, timeout)
         return
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
         try:
@@ -740,11 +736,9 @@ def stop_pid(pid: int, timeout: float = 5.0) -> None:
 
 
 def is_running(pid: int) -> bool:
-    if windows.ACTIVE:
+    if (plat := host.module("audio")) is not None:
         # os.kill(pid, 0) would not test the process on Windows, it would end it.
-        from .windows import audio as win
-
-        return win.is_running(pid)
+        return plat.is_running(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

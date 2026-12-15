@@ -65,11 +65,21 @@ def needs_dictionaries():
 
 @pytest.fixture
 def on_windows(monkeypatch):
-    """Take the Windows code paths, whatever this machine is."""
+    """Take the Windows code paths, whatever this machine is.
+
+    config.DEFAULTS gets the Windows table merged in too, for the reason on_macos explains:
+    ACTIVE is flipped after config.py has already chosen a platform's defaults.
+    """
+    from tacheles import config as config_module
     from tacheles import windows
     from tacheles.desktop import capture
 
     monkeypatch.setattr(windows, "ACTIVE", True)
+    monkeypatch.setattr(
+        config_module,
+        "DEFAULTS",
+        config_module._deep_merge(config_module.DEFAULTS, config_module.WINDOWS_DEFAULTS),
+    )
     monkeypatch.setattr(capture, "_last_refresh", 0.0)
     capture._ACTIVE.clear()
     yield
@@ -97,6 +107,61 @@ def fake_portaudio(monkeypatch, on_windows):
     pa.earbuds = earbuds
     monkeypatch.setitem(sys.modules, "sounddevice", pa)
     return pa
+
+
+@pytest.fixture
+def on_macos(monkeypatch):
+    """Take the macOS code paths, whatever this machine is.
+
+    config.DEFAULTS gets the macOS table merged in as well. On a Mac that happens at import,
+    because macos.ACTIVE is already true then; here ACTIVE is flipped afterwards, so without
+    this a test would read Linux's defaults and quietly assert the wrong platform's behaviour.
+    """
+    from tacheles import config as config_module
+    from tacheles import macos
+    from tacheles.desktop import capture
+
+    monkeypatch.setattr(macos, "ACTIVE", True)
+    monkeypatch.setattr(
+        config_module,
+        "DEFAULTS",
+        config_module._deep_merge(config_module.DEFAULTS, config_module.MACOS_DEFAULTS),
+    )
+    monkeypatch.setattr(capture, "_last_refresh", 0.0)
+    capture._ACTIVE.clear()
+    yield
+    for cap in list(capture._ACTIVE.values()):
+        cap.close()
+    capture._ACTIVE.clear()
+
+
+@pytest.fixture
+def fake_coreaudio(monkeypatch, on_macos):
+    """A MacBook: its own microphone, AirPods that are the system default and deliver only
+    zeros because they are playing audio, and a BlackHole virtual device."""
+    from macfakes import FakeCoreAudio
+
+    builtin = "MacBook Pro Microphone"
+    airpods = "Erik's AirPods Pro"
+    pa = FakeCoreAudio(
+        inputs=[airpods, builtin, "BlackHole 2ch"],
+        default=airpods,
+        levels={airpods: 0, builtin: 1200, "BlackHole 2ch": 900},
+    )
+    pa.builtin = builtin
+    pa.airpods = airpods
+    monkeypatch.setitem(sys.modules, "sounddevice", pa)
+    return pa
+
+
+@pytest.fixture
+def fake_keychain(monkeypatch, on_macos):
+    from macfakes import FakeKeychain, keyring_modules
+
+    for name, module in keyring_modules().items():
+        monkeypatch.setitem(sys.modules, name, module)
+    FakeKeychain.store = {}
+    return FakeKeychain
 
 
 @pytest.fixture

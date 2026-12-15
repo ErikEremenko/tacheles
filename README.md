@@ -128,7 +128,7 @@ plainly and getting to the point. *Tacheles reden.* Pronounced **TAH-khe-les**.
 
 ## Install
 
-On Linux (Windows is one line in PowerShell, see [Windows](#windows)):
+On Linux (Windows is one line of PowerShell, see [Windows](#windows); macOS one line of bash, see [macOS](#macos)):
 
 ```bash
 git clone https://github.com/ErikEremenko/tacheles && cd tacheles
@@ -223,6 +223,100 @@ Worth knowing before you use it on a work machine:
 Status: built and unit-tested on GitHub's Windows runners, with the microphone and keyboard faked
 because the runners have neither. It has not yet been run on a real Windows machine. If yours is
 the first, an issue saying how it went is genuinely useful.
+
+## macOS
+
+One line, no administrator rights and no Python, because what it installs is a single
+self-contained binary:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ErikEremenko/tacheles/main/install.sh | bash
+```
+
+That puts `tacheles` in `~/.local/bin`, clears the quarantine flag the download carries, adds the
+directory to your PATH if it is not there already, and runs `tacheles setup`. Setup asks once for
+your OpenAI API key (the input is hidden), checks it with one free API call, stores it in your
+login Keychain, registers a login item so tacheles comes back after a restart, and starts it. If
+`OPENAI_API_KEY` is set in your environment it is used instead, and the key is never written to a
+file.
+
+Then, in any application:
+
+| Keys | |
+|---|---|
+| **Ctrl+Shift+Space** | start recording; press again to transcribe and paste at the cursor |
+| **Ctrl+Option+C** | the same, with the coding vocabulary |
+| **Ctrl+Option+Esc** | cancel; the recording is kept |
+
+Not Ctrl+Option+Space, which Windows uses, because macOS has already taken it for *select next
+input source* — along with Ctrl+Space, Cmd+Space and Ctrl+Cmd+Space. A global hotkey swallows the
+key it matches, so binding one of those would break it everywhere.
+
+The text is pasted through the clipboard, and a second later whatever text you had copied before is
+put back. Short tones mark start, done, cancel and failure, and the menu-bar icon turns red while
+recording. Its menu copies the last transcript again, transcribes a failed recording, and opens the
+settings.
+
+Change the keys under `[hotkeys]` with `tacheles config edit`, then choose *Reload settings* in the
+menu. `tacheles doctor` checks the permissions, the microphone, the event tap, the key and the
+connection to OpenAI. Everything else in this README (profiles, `fix`, `review`, `recordings`,
+`retry`, `history`) works the same. Recording happens inside the background app, so `toggle`,
+`start`, `stop` and `cancel` are the hotkeys' job here rather than commands.
+
+### The three permissions
+
+macOS will not let any of this happen until you allow it, and each denial fails in its own quiet
+way. `tacheles doctor` reports all three and says where to go.
+
+| System Settings > Privacy & Security | Without it |
+|---|---|
+| **Microphone** | Core Audio hands over a stream of digital silence. No error, no warning |
+| **Input Monitoring** | The event tap installs and simply never sees a key. The hotkey does nothing |
+| **Accessibility** | Cmd+V is sent and dropped. The transcript stays on the clipboard |
+
+The first two are prompted for the first time tacheles records or starts its tap. Accessibility is
+never prompted automatically — add tacheles by hand, or use `general.output_mode = "clipboard"` and
+press Cmd+V yourself.
+
+To uninstall:
+
+```bash
+pkill -x tacheles
+tacheles auth logout
+launchctl bootout "gui/$(id -u)/io.github.erikeremenko.tacheles" 2>/dev/null
+rm -f ~/.local/bin/tacheles ~/Library/LaunchAgents/io.github.erikeremenko.tacheles.plist
+```
+
+The second line removes the key from the Keychain. Settings, history and saved recordings stay in
+`~/.config/tacheles` and `~/.local/share/tacheles` until you delete those too.
+
+Worth knowing before you use it on a work machine:
+
+- **The binary is not signed or notarised.** The installer clears the quarantine flag itself,
+  because you ran it; if you download the binary with a browser instead, Gatekeeper refuses to open
+  it at all and you will need `xattr -d com.apple.quarantine ./tacheles`.
+- **Security software may flag it.** To see the hotkey whatever application has focus, tacheles
+  installs a CGEvent tap, which is also what keyloggers do. It only checks whether a configured
+  chord was pressed, keeps nothing it sees, and swallows only the last key of a chord.
+- **Your audio goes to OpenAI**, as on Linux, together with your vocabulary profile. Check your
+  employer's policy before dictating anything confidential, or use the
+  [local backend](docs/LOCAL.md).
+- **Password fields take the whole keyboard.** macOS secure input blocks every tap while one is
+  focused, so the hotkey will not fire there. That is the operating system protecting you.
+- **Restoring the clipboard keeps text only.** pbcopy cannot put an image or a file back, so if
+  that is what you had copied, tacheles leaves the clipboard alone rather than replacing it with
+  nothing.
+- **No spell checker by default**, as on Windows, so fuzzy corrections are only suggested for
+  `tacheles review`. `brew install hunspell` plus a dictionary turns the automatic tier on; your
+  own aliases and the built-in ones apply either way.
+- **Behind a corporate proxy**, set `HTTPS_PROXY`; `tacheles doctor` says when api.openai.com
+  cannot be reached.
+
+Status: built and unit-tested on GitHub's macOS runners, Apple silicon and Intel, with the
+microphone, keyboard and Keychain faked because the runners have no microphone and no desktop
+session. **It has not been run on a real Mac.** If yours is the first, an issue saying how it went
+is genuinely useful — particularly whether the hotkey survives a German or Russian layout, and
+whether the paste lands in Electron apps.
 
 ## How the text reaches your app
 
@@ -346,6 +440,7 @@ What GNOME adds is convenience, and each piece degrades on its own when it is ab
 | KDE, sway, Hyprland, others | Core works; bind the commands yourself, see [docs/HOTKEYS.md](docs/HOTKEYS.md). Not tested |
 | Automatic paste-chord selection | GNOME only, because the extension is what can see the focused window. Falls back to the configured chord elsewhere |
 | Windows 10 and 11 | Everything above except hunspell's auto-correction tier, through a tray app; see [Windows](#windows). Tested in CI with the devices faked, not yet on real hardware |
+| macOS 13 and later | Everything above, through a menu-bar app, once its three privacy permissions are granted; see [macOS](#macos). Apple silicon and Intel. Tested in CI with the devices faked, not yet on real hardware |
 
 "Not tested" means exactly that. It is expected to work and nobody has confirmed it. If you run
 one of those, an issue saying so either way is genuinely useful.

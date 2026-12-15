@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import windows
+from . import host
 from .config import Config, Profile, config_dir, write_private
 
 # Rough per-minute USD prices, used only for the optional cost readout in `tacheles history`.
@@ -131,11 +131,9 @@ def _key_from_env_file() -> str | None:
 def _key_from_keyring() -> str | None:
     """Read the key from the GNOME keyring via secret-tool, if it is stored and unlocked.
 
-    On Windows the same seam reads Windows Credential Manager.
+    The same seam reads Windows Credential Manager, or the macOS login Keychain.
     """
-    if windows.ACTIVE:
-        from .windows import credentials
-
+    if (credentials := host.module("credentials")) is not None:
         return credentials.get_key()
     import shutil
 
@@ -155,9 +153,7 @@ def _key_from_keyring() -> str | None:
 
 
 def store_key_in_keyring(key: str) -> bool:
-    if windows.ACTIVE:
-        from .windows import credentials
-
+    if (credentials := host.module("credentials")) is not None:
         try:
             credentials.store_key(key)
         except credentials.CredentialError:
@@ -226,7 +222,8 @@ def find_api_key(cfg: Config | None = None) -> tuple[str | None, str]:
     if key := _key_from_env_file():
         return key, str(env_file())
     if key := _key_from_keyring():
-        return key, ("Windows Credential Manager" if windows.ACTIVE else "gnome-keyring")
+        credentials = host.module("credentials")
+        return key, (credentials.LABEL if credentials is not None else "gnome-keyring")
     return None, "not found"
 
 
@@ -263,7 +260,7 @@ def get_client(cfg: Config):
 
     key, origin = find_api_key(cfg)
     if not key:
-        store = "tacheles setup" if windows.ACTIVE else "tacheles auth login"
+        store = "tacheles setup" if host.active() else "tacheles auth login"
         raise MissingCredentials(
             f"No OpenAI API key found. Run `{store}` to store one, or set OPENAI_API_KEY."
         )

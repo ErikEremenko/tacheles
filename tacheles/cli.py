@@ -19,12 +19,12 @@ from . import (
     correct,
     doctor,
     history,
+    host,
     keep,
     keys,
     output,
     session,
     transcribe,
-    windows,
 )
 from . import config as cfg_module
 from .config import (
@@ -115,16 +115,22 @@ def _fail(s: session.Session, cfg: Config, exc: Exception, prefix: str = "") -> 
     return _err(f"{msg}\nThe recording is saved: {kept}\nTranscribe it with: tacheles retry")
 
 
+#: `tacheles config edit` falls back to this when $EDITOR is unset. macOS gets `open -t`, which
+#: hands the file to whatever is registered for plain text rather than assuming a terminal editor.
+_DEFAULT_EDITOR = {"windows": ["notepad"], "macos": ["open", "-t"]}
+
+
 def _in_the_background_app() -> int:
-    """On Windows a recording lives inside `tacheles run`, which another process cannot reach."""
+    """A recording lives inside `tacheles run`, which another process cannot reach."""
+    icon = "menu-bar icon" if host.active() == "macos" else "tray icon"
     return _err(
-        "on Windows, dictation runs in the background app: press the hotkey "
-        "(`tacheles hotkeys` lists them) or use its tray icon. Start it with: tacheles run"
+        f"on {host.label()}, dictation runs in the background app: press the hotkey "
+        f"(`tacheles hotkeys` lists them) or use its {icon}. Start it with: tacheles run"
     )
 
 
 def cmd_toggle(args, cfg: Config) -> int:
-    if windows.ACTIVE:
+    if host.active() is not None:
         return _in_the_background_app()
     s = session.Session(cfg)
     try:
@@ -144,7 +150,7 @@ def cmd_toggle(args, cfg: Config) -> int:
 
 
 def cmd_start(args, cfg: Config) -> int:
-    if windows.ACTIVE:
+    if host.active() is not None:
         return _in_the_background_app()
     s = session.Session(cfg)
     try:
@@ -156,7 +162,7 @@ def cmd_start(args, cfg: Config) -> int:
 
 
 def cmd_stop(args, cfg: Config) -> int:
-    if windows.ACTIVE:
+    if host.active() is not None:
         return _in_the_background_app()
     s = session.Session(cfg)
     try:
@@ -169,7 +175,7 @@ def cmd_stop(args, cfg: Config) -> int:
 
 
 def cmd_cancel(args, cfg: Config) -> int:
-    if windows.ACTIVE:
+    if host.active() is not None:
         return _in_the_background_app()
     s = session.Session(cfg)
     print("cancelled" if s.cancel() else "nothing to cancel")
@@ -475,9 +481,10 @@ def _extension_source() -> Path:
     raise FileNotFoundError("bundled GNOME extension not found")
 
 
-def _not_on_windows(what: str) -> int:
-    print(f"{what} is not needed on Windows: `tacheles run` listens for the hotkeys itself and")
-    print("shows its state in the notification area. `tacheles hotkeys` lists the keys.")
+def _not_needed_here(what: str) -> int:
+    where = "the menu bar" if host.active() == "macos" else "the notification area"
+    print(f"{what} is not needed on {host.label()}: `tacheles run` listens for the hotkeys")
+    print(f"itself and shows its state in {where}. `tacheles hotkeys` lists the keys.")
     return 0
 
 
@@ -490,8 +497,8 @@ def cmd_install_indicator(args, cfg: Config) -> int:
     """
     import shutil as _shutil
 
-    if windows.ACTIVE:
-        return _not_on_windows("The GNOME indicator")
+    if host.active() is not None:
+        return _not_needed_here("The GNOME indicator")
     if not keys.is_gnome():
         return _err("the indicator is a GNOME Shell extension; this is not a GNOME session")
     try:
@@ -594,8 +601,12 @@ def cmd_sounds(args, cfg: Config) -> int:
         notify_mod.play(event)
         time.sleep(1.2)
     print("\nChange them with `tacheles config edit` under [notify].")
-    if windows.ACTIVE:
+    if host.active() == "windows":
         print('A .wav file or a Windows sound such as SystemAsterisk also works; "" is silent.')
+        return 0
+    if host.active() == "macos":
+        print('A sound file, or a macOS sound such as Ping or Glass, also works; "" is silent.')
+        print("Available names: ls /System/Library/Sounds")
         return 0
     print("Available names: ls /usr/share/sounds/freedesktop/stereo/")
     return 0
@@ -603,8 +614,10 @@ def cmd_sounds(args, cfg: Config) -> int:
 
 def cmd_paste_target(args, cfg: Config) -> int:
     """Show which window the transcript would be pasted into, and the chord chosen for it."""
-    if windows.ACTIVE:
-        print(f"paste chord: {cfg.output.get('paste_chord', 'ctrl+v')}, into the focused window")
+    if (plat := host.active()) is not None:
+        key = "paste_chord_macos" if plat == "macos" else "paste_chord"
+        default = "cmd+v" if plat == "macos" else "ctrl+v"
+        print(f"paste chord: {cfg.output.get(key, default)}, into the focused window")
         return 0
     target = output.focus_target()
     if target is None:
@@ -785,8 +798,8 @@ def cmd_auth(args, cfg: Config) -> int:
             return 1
         print(f"key …{key[-4:]} from {origin}")
         return 0
-    if windows.ACTIVE:
-        return _auth_windows(args, cfg)
+    if host.active() is not None:
+        return _auth_in_keychain(args, cfg)
     if args.action == "logout":
         removed = []
         if shutil.which("secret-tool"):
@@ -841,10 +854,10 @@ def cmd_auth(args, cfg: Config) -> int:
     return 0
 
 
-def _auth_windows(args, cfg: Config) -> int:
-    """auth login / logout on Windows: Windows Credential Manager, never a plain file."""
-    from .windows import credentials
-    from .windows import setup as win_setup
+def _auth_in_keychain(args, cfg: Config) -> int:
+    """auth login / logout where a keychain holds the key, never a plain file."""
+    credentials = host.module("credentials")
+    plat_setup = host.module("setup")
 
     if args.action == "logout":
         removed = [credentials.LABEL] if credentials.delete_key() else []
@@ -854,20 +867,22 @@ def _auth_windows(args, cfg: Config) -> int:
         print("removed: " + (", ".join(removed) or "nothing"))
         return 0
     if args.store == "file":
-        return _err(f"on Windows the key is kept in {credentials.LABEL}, never in a file")
-    return win_setup.run(cfg, replace=True, start=False, key=args.key)
+        return _err(f"on {host.label()} the key is kept in {credentials.LABEL}, never in a file")
+    return plat_setup.run(cfg, replace=True, start=False, key=args.key)
 
 
 def cmd_run(args, cfg: Config) -> int:
-    from .windows import agent
-
+    agent = host.module("agent")
+    if agent is None:
+        return _err("`tacheles run` is for Windows and macOS; on Linux GNOME runs the hotkeys")
     return agent.run(cfg, foreground=args.foreground)
 
 
 def cmd_setup(args, cfg: Config) -> int:
-    from .windows import setup as win_setup
-
-    return win_setup.run(cfg, replace=args.replace, start=not args.no_start)
+    plat_setup = host.module("setup")
+    if plat_setup is None:
+        return _err("`tacheles setup` is for Windows and macOS; on Linux use `tacheles auth login`")
+    return plat_setup.run(cfg, replace=args.replace, start=not args.no_start)
 
 
 def cmd_config(args, cfg: Config) -> int:
@@ -890,8 +905,9 @@ def cmd_config(args, cfg: Config) -> int:
         if not p.exists():
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(_default_config_toml(), encoding="utf-8")
-        editor = os.environ.get("EDITOR") or ("notepad" if windows.ACTIVE else "nano")
-        subprocess.run([editor, str(p)], check=False)
+        chosen = os.environ.get("EDITOR")
+        editor = [chosen] if chosen else _DEFAULT_EDITOR.get(host.active() or "", ["nano"])
+        subprocess.run([*editor, str(p)], check=False)
         return 0
     return _err("unknown config action")
 
@@ -926,8 +942,8 @@ DEFAULT_HOTKEYS = [
 
 
 def cmd_install_hotkeys(args, cfg: Config) -> int:
-    if windows.ACTIVE:
-        return _not_on_windows("Installing hotkeys")
+    if host.active() is not None:
+        return _not_needed_here("Installing hotkeys")
     cmd = launcher_command()
     available = set(list_profiles())
     bindings = []
@@ -962,8 +978,8 @@ def cmd_install_hotkeys(args, cfg: Config) -> int:
 
 
 def cmd_uninstall_hotkeys(args, cfg: Config) -> int:
-    if windows.ACTIVE:
-        return _not_on_windows("Removing hotkeys")
+    if host.active() is not None:
+        return _not_needed_here("Removing hotkeys")
     try:
         for n in keys.uninstall():
             print(f"  {n}")
@@ -973,13 +989,14 @@ def cmd_uninstall_hotkeys(args, cfg: Config) -> int:
 
 
 def cmd_hotkeys(args, cfg: Config) -> int:
-    if windows.ACTIVE:
-        from .windows import agent, hotkeys
-
+    if (plat := host.active()) is not None:
+        agent = host.module("agent")
+        hotkeys = host.module("hotkeys")
         for name, text in hotkeys.configured(cfg).items():
             print(f"  {hotkeys.describe(text):22s} {hotkeys.meaning(name)}")
+        menu = "menu-bar menu" if plat == "macos" else "tray menu"
         print("\nchange them with `tacheles config edit` under [hotkeys], then Reload settings")
-        print("in the tray menu" + ("" if agent.is_running() else " (tacheles is not running)"))
+        print(f"in the {menu}" + ("" if agent.is_running() else " (tacheles is not running)"))
         return 0
     try:
         rows = keys.status()
@@ -995,8 +1012,13 @@ def cmd_hotkeys(args, cfg: Config) -> int:
 
 def cmd_setup_paste(args, cfg: Config) -> int:
     """Explain (and optionally perform) the one-time setup for automatic pasting."""
-    if windows.ACTIVE:
-        print("Pasting needs no setup on Windows: it is on by default (general.output_mode).")
+    if (plat := host.active()) is not None:
+        print(
+            f"Pasting needs no setup on {host.label()}: it is on by default (general.output_mode)."
+        )
+        if plat == "macos":
+            print("macOS does need Accessibility permission to send Cmd+V; `tacheles doctor`")
+            print("says whether it has been granted.")
         return 0
     inj, reasons = output.detect_injector()
     if inj:
@@ -1026,8 +1048,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="tacheles",
         description=(
-            "Push-to-talk dictation for Windows that knows your technical vocabulary."
-            if windows.ACTIVE
+            f"Push-to-talk dictation for {host.label()} that knows your technical vocabulary."
+            if host.active()
             else "Push-to-talk dictation for Linux, powered by the OpenAI transcription API."
         ),
     )
@@ -1040,7 +1062,7 @@ def build_parser() -> argparse.ArgumentParser:
         sp.set_defaults(func=fn)
         return sp
 
-    if windows.ACTIVE:
+    if host.active() is not None:
         sp = add("setup", cmd_setup, "store your OpenAI key and start tacheles (run this first)")
         sp.add_argument("--replace", action="store_true", help="replace a stored key that works")
         sp.add_argument("--no-start", action="store_true", help="do not start tacheles afterwards")
@@ -1186,11 +1208,11 @@ def _prepare_windows_console() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    if windows.ACTIVE:
+    if host.active() == "windows":
         _prepare_windows_console()
-        if not (sys.argv[1:] if argv is None else argv):
-            # Double-clicking tacheles.exe, or typing just `tacheles`: start it.
-            argv = ["run"]
+    if host.active() is not None and not (sys.argv[1:] if argv is None else argv):
+        # Double-clicking the binary, or typing just `tacheles`: start the background app.
+        argv = ["run"]
     args = build_parser().parse_args(argv)
     try:
         cfg = load_config(args.config)

@@ -137,9 +137,16 @@ class ChordMatcher:
     def held(self) -> frozenset[str]:
         return frozenset(self.keymap.codes[code] for code in self._mods_down)
 
-    def feed(self, code: int, down: bool) -> tuple[str | None, bool]:
-        """One key event in; (binding that fired or None, swallow this event) out."""
-        if code in self.keymap.codes:
+    def feed(
+        self, code: int, down: bool, held: frozenset[str] | None = None
+    ) -> tuple[str | None, bool]:
+        """One key event in; (binding that fired or None, swallow this event) out.
+
+        `held` is the set of modifiers down right now, for a platform whose key events carry it.
+        macOS does: every CGEvent has the modifier flags on it, which is authoritative, where
+        Windows reports modifiers as ordinary key events that have to be counted.
+        """
+        if held is None and code in self.keymap.codes:
             if down:
                 self._mods_down.add(code)
             else:
@@ -152,9 +159,10 @@ class ChordMatcher:
         if code in self._swallowing:
             return None, True  # auto-repeat while the chord is held: fire once only
 
-        if self._key_state is not None:
-            self._mods_down = {m for m in self._mods_down if self._key_state(m)}
-        held = self.held()
+        if held is None:
+            if self._key_state is not None:
+                self._mods_down = {m for m in self._mods_down if self._key_state(m)}
+            held = self.held()
         for name, chord in self.chords.items():
             if chord.code == code and chord.mods == held:
                 self._swallowing[code] = name

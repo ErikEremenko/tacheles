@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 
-from . import audio, correct, keys, output, transcribe, windows
+from . import audio, correct, host, keys, output, transcribe
 from .config import Config, config_path, list_profiles, resolve_profile, runtime_dir
 
 OK, WARN, BAD = "✓", "!", "✗"
@@ -33,10 +33,8 @@ def _line(mark: str, label: str, detail: str = "") -> str:
 
 
 def run(cfg: Config) -> int:
-    if windows.ACTIVE:
-        from .windows import doctor as win
-
-        return win.run(cfg)
+    if (plat := host.module("doctor")) is not None:
+        return plat.run(cfg)
     out: list[str] = []
     problems = 0
     warnings = 0

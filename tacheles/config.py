@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import windows
+from . import macos, windows
 
 APP = "tacheles"
 
@@ -156,6 +156,30 @@ WINDOWS_DEFAULTS: dict[str, Any] = {
 }
 
 
+# Merged over DEFAULTS on macOS only.
+MACOS_DEFAULTS: dict[str, Any] = {
+    "hotkeys": {
+        # Listened for by `tacheles run`: ctrl, option, shift or cmd, then one key.
+        #
+        # Not ctrl+alt+space, which is Windows' default: on macOS Ctrl+Option+Space already
+        # switches to the next input source, Ctrl+Space to the previous one, Cmd+Space is
+        # Spotlight and Ctrl+Cmd+Space opens Emoji & Symbols. A global hook swallows the key it
+        # matches, so binding one of those would break it system-wide.
+        "toggle": "ctrl+shift+space",
+        "coding": "ctrl+alt+c",
+        "cancel": "ctrl+alt+esc",
+    },
+    "output": {
+        # Pasting goes through the clipboard. Put back what was on it before, this long after the
+        # paste, unless something else has been copied in the meantime.
+        "restore_clipboard": True,
+        "restore_delay_ms": 1000,
+        # Cmd+V, not Ctrl+V. Kept under its own name so a config shared between a Mac and a PC
+        # (a dotfiles repo, say) does not have to choose one paste chord for both.
+        "paste_chord_macos": "cmd+v",
+    },
+}
+
 # --------------------------------------------------------------------------- XDG paths
 
 
@@ -267,6 +291,8 @@ def _deep_merge(base: dict, over: dict) -> dict:
 
 if windows.ACTIVE:
     DEFAULTS = _deep_merge(DEFAULTS, WINDOWS_DEFAULTS)
+elif macos.ACTIVE:
+    DEFAULTS = _deep_merge(DEFAULTS, MACOS_DEFAULTS)
 
 
 class ConfigError(RuntimeError):
