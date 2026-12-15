@@ -21,7 +21,7 @@ import wave
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import audio, history, host, keep
+from . import audio, history, host, keep, timing
 from . import correct as correct_mod
 from .config import Config, resolve_profile, runtime_dir
 from .notify import Notifier
@@ -392,15 +392,18 @@ class Session:
         if self.cfg.audio.get("boost_quiet", True):
             with contextlib.suppress(OSError, wave.Error, EOFError, audio.AudioError):
                 source, gain = audio.boost_quiet(path)
+        watch = timing.Stopwatch()
         upload, encoded = audio.encode_for_upload(
             source,
             self.cfg.audio.get("encode", "auto"),
             int(self.cfg.audio.get("opus_bitrate", 32)),
         )
+        watch.mark("encode")
         try:
             client = transcribe.get_client(self.cfg)
             result = transcribe.transcribe_file(client, upload, self.cfg, profile)
             text, was_pp = transcribe.postprocess_text(client, result.text, self.cfg, profile)
+            watch.mark("api")
         finally:
             if encoded:
                 with contextlib.suppress(OSError):
@@ -442,7 +445,9 @@ class Session:
             if self.cfg.data["correct"].get("suggest", True):
                 correct_mod.write_pending(corrections, result.text)
 
+        watch.mark("correct")
         delivery = output.deliver(result.text, self.cfg)
+        watch.mark("deliver")
 
         if self.cfg.general.get("history", True):
             history.append(
@@ -455,6 +460,7 @@ class Session:
                     latency_s=result.latency_s,
                     mode=delivery.mode,
                     cost_usd=result.estimated_cost_usd,
+                    timings=watch.as_dict(),
                 )
             )
         self.notifier.done(result.text, result.audio_seconds, delivery.mode)

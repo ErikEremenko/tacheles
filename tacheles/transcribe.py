@@ -251,7 +251,59 @@ def _transport(cfg: Config, timeout: float) -> dict:
     return out
 
 
+#: One client per configuration, so dictations reuse its connection pool.
+_CLIENT_CACHE: dict[tuple, object] = {}
+
+
+def _client_identity(cfg: Config) -> tuple:
+    """Everything that would make a different client. The key itself is hashed, never stored."""
+    from . import network
+
+    net = network.settings(cfg)
+    key, _origin = find_api_key(cfg) if not using_local(cfg) else (None, "")
+    local = cfg.data.get("local", {})
+    return (
+        using_local(cfg),
+        str(cfg.openai.get("base_url") or ""),
+        str(local.get("base_url") or ""),
+        float(cfg.openai.get("timeout", 120)),
+        float(local.get("timeout", 300)),
+        int(cfg.openai.get("max_retries", 3)),
+        net.proxy,
+        net.ca_bundle,
+        net.verify,
+        net.relay_token,
+        hash(key),
+    )
+
+
+def reset_client() -> None:
+    """Drop the cached client. Called when the configuration is reloaded."""
+    _CLIENT_CACHE.clear()
+
+
 def get_client(cfg: Config):
+    """A client for this configuration, reusing one where the configuration has not changed.
+
+    Reuse matters more than it looks. A fresh client means a fresh TLS handshake on the next
+    request, and a dictation is two round trips at most — so on a slow or inspected link the
+    handshake can cost as much as the transcription. The agent holds one process across every
+    dictation, so a cached client keeps the connection warm between them.
+    """
+    try:
+        identity = _client_identity(cfg)
+    except Exception:  # noqa: BLE001 - never let caching be the thing that fails a dictation
+        return _build_client(cfg)
+    cached = _CLIENT_CACHE.get(identity)
+    if cached is not None:
+        return cached
+    client = _build_client(cfg)
+    _CLIENT_CACHE.clear()  # one at a time; a changed config makes the old one dead weight
+    _CLIENT_CACHE[identity] = client
+    return client
+
+
+def _build_client(cfg: Config):
     """Build the API client.
 
     A local backend is the same client pointed at a different base_url: whisper.cpp's server,
@@ -312,8 +364,24 @@ def transcription_models(client) -> list[str]:
     return [m for m in list_available_models(client) if pat.search(m)]
 
 
+#: Errors that mean "this key cannot use that model", as opposed to anything else being wrong.
+_NO_SUCH_MODEL = re.compile(
+    r"(model[_ ]not[_ ]found|does not exist|do not have access|no such model)", re.I
+)
+
+
+def model_is_missing(exc: Exception) -> bool:
+    """Whether a failure was the model name rather than the request or the network."""
+    return bool(_NO_SUCH_MODEL.search(f"{getattr(exc, 'message', '') or ''} {exc}"))
+
+
 def resolve_model(client, preferred: str, fallbacks: list[str]) -> str:
     """Pick the first candidate the key can actually see, else trust the preferred name.
+
+    Called only when the preferred model has actually been refused — see transcribe_file. It was
+    once called before every dictation, which cost a full /v1/models round trip each time: 807 ms
+    of a 1387 ms dictation measured from Linux on a warm connection, and far more over a slow link
+    where it doubled the number of round trips. The answer it returns changes about once a year.
 
     We never hard-fail here: /v1/models can be restricted for some keys, and in that case
     optimistically trying the preferred model gives a better error than refusing to start.
@@ -398,17 +466,16 @@ def transcribe_file(
     """
     from openai import BadRequestError
 
-    chosen = model or resolve_model(
-        client,
-        cfg.openai.get("model", "gpt-transcribe"),
-        list(cfg.openai.get("fallback_models", [])),
-    )
+    # The preferred model is tried directly. Asking /v1/models first told us nothing we could not
+    # learn from the attempt itself, and cost a round trip on every single dictation.
+    chosen = model or str(cfg.openai.get("model", "gpt-transcribe"))
     params = _build_params(cfg, profile, chosen)
     dropped: list[str] = []
+    resolved_once = model is not None  # an explicit model is the caller's business, not ours
 
     started = time.monotonic()
     last_exc: Exception | None = None
-    for _ in range(len(OPTIONAL_PARAMS) + 1):
+    for _ in range(len(OPTIONAL_PARAMS) + 2):
         try:
             with path.open("rb") as fh:
                 resp = client.audio.transcriptions.create(file=fh, **params)
@@ -422,8 +489,18 @@ def transcribe_file(
                 dropped.append(victim)
                 last_exc = exc
                 continue
+            if not resolved_once and model_is_missing(exc):
+                chosen, params, resolved_once = _fall_back(client, cfg, profile, chosen, dropped)
+                last_exc = exc
+                continue
             raise TranscribeError(f"OpenAI rejected the request: {msg}") from exc
         except Exception as exc:  # noqa: BLE001 - normalised for the caller
+            # A model this key cannot use is the one failure worth a second attempt: ask which
+            # models it can see, pick one, and upload again. Everything else is reported.
+            if not resolved_once and model_is_missing(exc):
+                chosen, params, resolved_once = _fall_back(client, cfg, profile, chosen, dropped)
+                last_exc = exc
+                continue
             raise TranscribeError(_friendly_error(exc)) from exc
 
         text = (getattr(resp, "text", None) or "").strip()
@@ -438,6 +515,18 @@ def transcribe_file(
         )
 
     raise TranscribeError(f"Transcription failed after dropping {dropped}: {last_exc}")
+
+
+def _fall_back(client, cfg: Config, profile: Profile, refused: str, dropped: list[str]):
+    """Choose a model the key can see, after the preferred one was refused."""
+    fallbacks = [m for m in cfg.openai.get("fallback_models", []) if m != refused]
+    chosen = resolve_model(client, fallbacks[0] if fallbacks else refused, fallbacks[1:])
+    if chosen == refused and fallbacks:
+        chosen = fallbacks[0]
+    params = _build_params(cfg, profile, chosen)
+    for name in dropped:  # the same parameters were already known to be unsupported
+        params.pop(name, None)
+    return chosen, params, True
 
 
 def _friendly_error(exc: Exception) -> str:

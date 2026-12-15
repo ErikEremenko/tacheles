@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 
-from . import audio, correct, host, keys, network, output, transcribe
+from . import audio, correct, history, host, keys, network, output, timing, transcribe
 from .config import Config, config_path, list_profiles, resolve_profile, runtime_dir
 
 OK, WARN, BAD = "✓", "!", "✗"
@@ -99,6 +99,24 @@ def run(cfg: Config) -> int:
         out.append(_line(OK, "ffmpeg present", "long clips uploaded as Opus"))
     else:
         out.append(_line(WARN, "no ffmpeg", "long clips upload as raw WAV (slower)"))
+
+    out.append("")
+    out.append("Last dictation")
+    rows = history.tail(1)
+    if not rows:
+        out.append(_line(OK, "none yet"))
+    else:
+        row = rows[0]
+        line = timing.describe(row.get("timings"), row.get("audio_seconds"))
+        out.append(_line(OK, line or "recorded before timings existed"))
+        slow = timing.slowest(row.get("timings"))
+        seconds = float(row.get("audio_seconds") or 0)
+        total = float((row.get("timings") or {}).get("total") or 0)
+        if total > max(5.0, seconds * 4) and slow:
+            warnings += 1
+            out.append(
+                _line(WARN, f"that was slow, and {slow[0]} took most of it ({slow[1]:.1f}s)")
+            )
 
     out.append("")
     out.append("Network")
