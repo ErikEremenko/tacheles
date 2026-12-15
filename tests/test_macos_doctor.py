@@ -52,6 +52,9 @@ def test_doctor_says_the_clipboard_restore_only_keeps_text(
     monkeypatch.setattr(clipboard, "can_open", lambda: True)
     cfg = load_config()
     cfg.data["general"] = {**cfg.general, "output_mode": "paste"}
+    # The caveat only applies when a restore is actually configured, which is no longer the
+    # default: the transcript now stays on the clipboard so it can be pasted again by hand.
+    cfg.data["output"] = {**cfg.output, "restore_clipboard": True}
     doctor.run(cfg)
     out = capsys.readouterr().out
     assert "Cmd+V" in out

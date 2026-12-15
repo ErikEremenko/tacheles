@@ -52,23 +52,33 @@ def desk(monkeypatch, on_windows):
     monkeypatch.setattr(
         clipboard,
         "_schedule_restore",
-        lambda saved, seq, delay: state.restores.append((seq, delay)),
+        lambda saved, seq, delay, ours="": state.restores.append((seq, delay)),
     )
     return state
 
 
-def test_paste_writes_the_clipboard_sends_ctrl_v_and_schedules_the_restore(cfg, desk):
+def test_restore_is_scheduled_when_it_is_asked_for(cfg, desk):
+    cfg.data["output"] = {**cfg.output, "restore_clipboard": True, "restore_delay_ms": 1000}
+    cfg.data["general"] = {**cfg.general, "output_mode": "paste"}
+    result = output.deliver("hello", cfg)
+    assert result.injected is True
+    # Recorded against the sequence number as it stood after the transcript was written.
+    assert desk.restores == [(desk.seq, 1.0)]
+
+
+def test_paste_writes_the_clipboard_sends_ctrl_v_and_keeps_it_there(cfg, desk):
     r = output.deliver("hello", cfg)
     assert (r.mode, r.injected) == ("paste", True)
     assert desk.clipboard == "hello "  # trailing space, as on Linux
     assert desk.chords == ["ctrl+v"]
-    assert desk.restores == [(42, 1.0)]  # only if nothing is copied after the transcript
-
-
-def test_restore_can_be_switched_off(cfg, desk):
-    cfg.output["restore_clipboard"] = False
-    output.deliver("hello", cfg)
+    # No restore by default: the transcript stays on the clipboard so it can be pasted again.
     assert desk.restores == []
+
+
+def test_restore_can_be_switched_on(cfg, desk):
+    cfg.output["restore_clipboard"] = True
+    output.deliver("hello", cfg)
+    assert desk.restores == [(desk.seq, 1.0)]
 
 
 def test_clipboard_mode_never_sends_keys(cfg, desk):
@@ -101,9 +111,25 @@ def test_restore_only_when_nothing_new_was_copied(monkeypatch):
     restored = []
     monkeypatch.setattr(clipboard, "restore", lambda saved: restored.append(saved) or True)
     monkeypatch.setattr(clipboard, "sequence", lambda: 7)
-    assert clipboard._restore_if_unchanged([(13, b"x")], 7) is True
-    assert clipboard._restore_if_unchanged([(13, b"y")], 6) is False
+    # Something took the transcript, so the clipboard no longer holds it: safe to restore.
+    monkeypatch.setattr(clipboard, "get_text", lambda: "whatever the app put there")
+    assert clipboard._restore_if_unchanged([(13, b"x")], 7, "the transcript") is True
+    assert clipboard._restore_if_unchanged([(13, b"y")], 6, "the transcript") is False
     assert restored == [[(13, b"x")]]
+
+
+def test_the_restore_never_takes_the_transcript_off_the_clipboard(monkeypatch):
+    """The bug Erik hit: pasting does not change the clipboard sequence number, so the sequence
+    check alone was true after every paste — delivered or silently dropped — and one second later
+    the transcript was replaced by whatever had been there before."""
+    restored = []
+    monkeypatch.setattr(clipboard, "restore", lambda saved: restored.append(saved) or True)
+    monkeypatch.setattr(clipboard, "sequence", lambda: 7)
+    # Nothing consumed it: the transcript is still sitting on the clipboard.
+    monkeypatch.setattr(clipboard, "get_text", lambda: "the transcript")
+
+    assert clipboard._restore_if_unchanged([(13, b"old")], 7, "the transcript") is False
+    assert restored == [], "a transcript nobody has taken must stay where it can be pasted"
 
 
 def test_last_copy_uses_the_windows_clipboard(cfg, desk):
@@ -183,7 +209,7 @@ def test_tray_notifier_follows_a_dictation(cfg):
     n.transcribing(3.2)
     n.done("hello world", 3.2, "paste")
     assert [s for s, _ in tray.states] == ["recording", "transcribing", "done"]
-    assert "Pasted: hello world" in tray.states[-1][1]
+    assert "Pasted and copied: hello world" in tray.states[-1][1]
     assert tray.toasts == []  # a normal dictation leaves nothing in the notification centre
 
 
@@ -209,6 +235,9 @@ class FakeUser32:
 
     def MapVirtualKeyW(self, vk, _kind):  # noqa: N802 - the Win32 name
         return vk
+
+    def GetForegroundWindow(self):  # noqa: N802
+        return 0  # no focused window, so no target checks interfere
 
     def SendInput(self, count, array, _size):  # noqa: N802
         for i in range(count):
