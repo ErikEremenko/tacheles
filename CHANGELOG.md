@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.2 (2026-12-15)
 
 - **The transcript now stays on the clipboard after a paste.** It is the question people actually
   ask — "can I paste it again myself?" — and the answer was no: the clipboard restore put the
