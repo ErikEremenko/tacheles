@@ -15,6 +15,7 @@ import json
 import os
 import socket
 import stat
+import threading
 
 import pytest
 
@@ -382,12 +383,35 @@ def test_a_loose_short_directory_is_tightened(tmp_path, monkeypatch):
 
 def test_a_channel_that_will_not_open_says_why(monkeypatch, runtime):
     """`start()` returning a bare False is the silent kind of failure: `tacheles toggle` then
-    refuses with nothing to go on."""
+    refuses with nothing to go on.
 
-    def refuse(self):
-        raise OSError("AF_UNIX path too long")
+    Broken at whichever call the running platform actually makes. The first version patched
+    `_open_unix`, which Windows never calls, so the channel opened happily there and the assertion
+    failed -- a test that only tested one of the two transports it claimed to cover.
+    """
+    broken = "_create_pipe" if os.name == "nt" else "_open_unix"
 
-    monkeypatch.setattr(control.Server, "_open_unix", refuse)
+    def refuse(self, *args, **kwargs):
+        raise OSError("the transport refused")
+
+    monkeypatch.setattr(control.Server, broken, refuse)
     srv = control.Server(lambda a, p: control.Reply(True))
-    assert not srv.start()
-    assert "path too long" in srv.error
+    assert not srv.start(), f"the channel opened despite {broken} raising"
+    assert "the transport refused" in srv.error
+
+
+def test_the_named_pipe_is_created_before_start_reports_success(monkeypatch, runtime):
+    """It used to be created inside the serving thread, so `start()` returned True before anything
+    was listening -- and a pipe name already taken by another process was reported as a working
+    channel. That is the same silent success as a `False` with no reason, wearing the other face.
+    """
+    made: list[str] = []
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(
+        control.Server, "_create_pipe", lambda self: made.append("created") or object()
+    )
+    monkeypatch.setattr(threading.Thread, "start", lambda self: None)
+
+    srv = control.Server(lambda a, p: control.Reply(True))
+    assert srv.start()
+    assert made == ["created"], "start() reported success without creating the pipe"

@@ -277,6 +277,7 @@ class Server:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._listener: socket.socket | None = None
+        self._first_pipe = None
 
     def start(self) -> bool:
         """Begin listening. False when the channel could not be opened, which is not fatal:
@@ -284,6 +285,12 @@ class Server:
         try:
             self.token = issue_token()
             if os.name == "nt":
+                # Created here, not inside the thread. It used to be made in the loop, so start()
+                # returned True before anything was listening and a name already taken by another
+                # process was reported as a working channel -- the same silent success this whole
+                # class of bug keeps taking. The first instance is handed to the thread, which both
+                # proves the name is usable and avoids racing somebody else for it.
+                self._first_pipe = self._create_pipe()
                 self._thread = threading.Thread(
                     target=self._serve_pipe, name="tacheles-control", daemon=True
                 )
@@ -331,26 +338,47 @@ class Server:
                 conn.settimeout(TIMEOUT_S)
                 conn.sendall(self._answer(_read_line(conn)).encode() + b"\n")
 
+    def _create_pipe(self):
+        """One instance of the named pipe, or an OSError saying why not.
+
+        Called by start() for the first instance so a refusal is reported rather than discovered
+        later by a user whose `tacheles toggle` does nothing.
+        """
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = kernel32.CreateNamedPipeW(
+            pipe_name(),
+            0x00000003,  # PIPE_ACCESS_DUPLEX
+            0x00000000,  # PIPE_TYPE_BYTE | PIPE_WAIT
+            4,  # a small backlog; instructions are rare and quick
+            65536,
+            65536,
+            0,
+            None,
+        )
+        if handle in (-1, 0xFFFFFFFFFFFFFFFF, 0):
+            code = ctypes.get_last_error()
+            # 231 is ERROR_PIPE_BUSY: every instance is taken, which means another agent is up.
+            detail = "another tacheles already owns it" if code == 231 else f"error {code}"
+            raise OSError(f"the named pipe {pipe_name()} could not be created: {detail}")
+        return handle
+
     def _serve_pipe(self) -> None:
         import ctypes
         import ctypes.wintypes as wintypes
 
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        name = pipe_name()
+        first, self._first_pipe = self._first_pipe, None
         while not self._stop.is_set():
-            handle = kernel32.CreateNamedPipeW(
-                name,
-                0x00000003,  # PIPE_ACCESS_DUPLEX
-                0x00000000,  # PIPE_TYPE_BYTE | PIPE_WAIT
-                4,  # a small backlog; instructions are rare and quick
-                65536,
-                65536,
-                0,
-                None,
-            )
-            if handle == -1 or handle == 0xFFFFFFFFFFFFFFFF:
-                log.error("CreateNamedPipeW failed: %s", ctypes.get_last_error())
-                return
+            if first is not None:
+                handle, first = first, None
+            else:
+                try:
+                    handle = self._create_pipe()
+                except OSError:
+                    log.exception("the control pipe could not be recreated")
+                    return
             try:
                 connected = kernel32.ConnectNamedPipe(wintypes.HANDLE(handle), None)
                 # ERROR_PIPE_CONNECTED means a client arrived first, which is a success.
