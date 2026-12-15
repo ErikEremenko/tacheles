@@ -171,6 +171,9 @@ def _report_other_instance() -> None:
     nobody remembered, failing on every press.
     """
     running = instance.read(secure_dir(data_dir()))
+    if running is not None and running.is_same_install:
+        print(f"tacheles is running (pid {running.pid}).")
+        return
     print("tacheles is already running.")
     print(f"  {instance.stale_shortcut_hint(running, secure_dir(data_dir()))}")
 

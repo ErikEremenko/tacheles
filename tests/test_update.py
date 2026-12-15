@@ -1,0 +1,262 @@
+"""`tacheles update` and `tacheles restart`.
+
+Erik asked for update three times in one day and got a hand-written .cmd file each time. The
+things worth testing are therefore the two that make a shim unnecessary: that the install kind is
+worked out rather than remembered, and that finding the newest version does not depend on an
+endpoint a corporate NAT will have already exhausted.
+"""
+
+from __future__ import annotations
+
+import sys
+
+import pytest
+
+from tacheles import update
+
+# --------------------------------------------------------------------------- which install
+
+
+def test_a_frozen_build_is_recognised(monkeypatch):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(
+        sys, "executable", r"C:\Users\x\AppData\Local\Programs\Tacheles\tacheles.exe"
+    )
+    assert update.detect().kind == update.FROZEN
+
+
+def test_a_pipx_install_is_recognised(monkeypatch):
+    monkeypatch.setattr(
+        update, "__file__", "/home/x/.local/pipx/venvs/tacheles/lib/tacheles/update.py"
+    )
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    assert update.detect().kind == update.PIPX
+
+
+def test_an_ordinary_pip_install_is_the_default(monkeypatch):
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    assert update.detect().kind == update.PIP
+
+
+def test_nothing_is_remembered_so_an_existing_install_works(monkeypatch):
+    """The reason detection beats a recorded mode: today every install predates the record."""
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    install = update.detect()
+    assert install.kind in (update.PIP, update.PIPX)
+    assert install.describes
+
+
+# --------------------------------------------------------------------------- which version
+
+
+class FakeResponse:
+    def __init__(self, url):
+        self._url = url
+
+    def geturl(self):
+        return self._url
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_the_version_comes_from_the_redirect_not_the_api(monkeypatch):
+    """api.github.com allows 60 unauthenticated requests an hour per IP, shared by everyone
+    behind a corporate NAT — so an update check is exactly what finds it already spent."""
+    asked = []
+
+    def fake_open(url, timeout=0):
+        asked.append(url)
+        return FakeResponse("https://github.com/ErikEremenko/tacheles/releases/tag/v0.4.1")
+
+    monkeypatch.setattr(
+        update.urllib.request,
+        "build_opener",
+        lambda *a: type("O", (), {"open": staticmethod(fake_open)})(),
+    )
+    assert update.latest_version() == "0.4.1"
+    assert asked and "api.github.com" not in asked[0]
+    assert asked[0].endswith("/releases/latest")
+
+
+def test_a_redirect_without_a_tag_is_not_guessed_at(monkeypatch):
+    monkeypatch.setattr(
+        update.urllib.request,
+        "build_opener",
+        lambda *a: type(
+            "O",
+            (),
+            {
+                "open": staticmethod(
+                    lambda u, timeout=0: FakeResponse("https://github.com/x/y/releases")
+                )
+            },
+        )(),
+    )
+    assert update.latest_version() is None
+
+
+def test_a_network_failure_returns_none_rather_than_raising(monkeypatch):
+    def boom(url, timeout=0):
+        raise OSError("no route to host")
+
+    monkeypatch.setattr(
+        update.urllib.request,
+        "build_opener",
+        lambda *a: type("O", (), {"open": staticmethod(boom)})(),
+    )
+    assert update.latest_version() is None
+
+
+@pytest.mark.parametrize(
+    ("candidate", "current", "newer"),
+    [
+        ("0.3.6", "0.3.5", True),
+        ("0.4.0", "0.3.5", True),
+        ("1.0.0", "0.9.9", True),
+        ("0.3.5", "0.3.5", False),
+        ("0.3.4", "0.3.5", False),
+        ("0.10.0", "0.9.0", True),  # not a string comparison
+        ("0.3.6rc1", "0.3.5", True),
+        ("0.3.6", "0.3.6rc1", True),  # a release beats its own pre-release
+        ("0.3.6rc1", "0.3.6", False),
+    ],
+)
+def test_version_comparison(candidate, current, newer):
+    assert update.is_newer(candidate, current) is newer
+
+
+# --------------------------------------------------------------------------- doing it
+
+
+def test_pip_upgrades_from_the_tag(monkeypatch):
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    argv = update.upgrade_command(update.Install(update.PIP, sys.executable), "0.4.0")
+    assert argv[:4] == [sys.executable, "-m", "pip", "install"]
+    assert argv[-1].endswith("@v0.4.0")
+    assert "--upgrade" in argv
+
+
+def test_pipx_uses_pipx(monkeypatch):
+    argv = update.upgrade_command(update.Install(update.PIPX, sys.executable), "0.4.0")
+    assert argv == ["pipx", "upgrade", "tacheles"]
+
+
+def test_user_is_not_passed_inside_a_virtualenv(monkeypatch):
+    """pip refuses --user in a venv, where it is also pointless."""
+    monkeypatch.setattr(sys, "prefix", "/venv")
+    monkeypatch.setattr(sys, "base_prefix", "/usr")
+    assert "--user" not in update.upgrade_command(update.Install(update.PIP, "py"), "0.4.0")
+    monkeypatch.setattr(sys, "base_prefix", "/venv")
+    assert "--user" in update.upgrade_command(update.Install(update.PIP, "py"), "0.4.0")
+
+
+def test_up_to_date_does_nothing_and_says_so(monkeypatch, capsys):
+    monkeypatch.setattr(update, "latest_version", lambda: update.__version__)
+    ran = []
+    monkeypatch.setattr(update, "_run", lambda argv, timeout=0: ran.append(argv) or (True, ""))
+    assert update.run() == 0
+    assert ran == []
+    assert "already up to date" in capsys.readouterr().out
+
+
+def test_an_unknown_newest_version_is_reported_not_assumed(monkeypatch, capsys):
+    monkeypatch.setattr(update, "latest_version", lambda: None)
+    assert update.run() == 1
+    assert "could not find out" in capsys.readouterr().out
+
+
+def test_a_frozen_build_is_told_to_rerun_the_installer(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(update, "latest_version", lambda: "99.0.0")
+    ran = []
+    monkeypatch.setattr(update, "_run", lambda argv, timeout=0: ran.append(argv) or (True, ""))
+    assert update.run() == 0
+    assert ran == [], "pip must not be used to update a self-contained build"
+    assert "installer again" in capsys.readouterr().out
+
+
+def test_a_failed_upgrade_says_what_to_run_by_hand(monkeypatch, capsys):
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    monkeypatch.setattr(update, "latest_version", lambda: "99.0.0")
+    monkeypatch.setattr(update, "_run", lambda argv, timeout=0: (False, "pip exploded"))
+    assert update.run(restart_after=False) == 1
+    captured = capsys.readouterr()
+    assert "pip exploded" in captured.err
+    assert "by hand" in captured.err
+
+
+def test_restart_where_there_is_no_background_app_explains_itself(monkeypatch):
+    """Linux has no agent to restart. Both platform flags are cleared because on a real Windows
+    or macOS runner there genuinely is one — naming a test after a platform is not the same as
+    putting it on that platform, which is how this failed in CI the first time."""
+    from tacheles import macos, windows
+
+    monkeypatch.setattr(windows, "ACTIVE", False)
+    monkeypatch.setattr(macos, "ACTIVE", False)
+    worked, why = update.restart()
+    assert worked is False
+    assert "GNOME" in why
+
+
+def test_restart_stops_and_starts_the_agent_where_there_is_one(monkeypatch):
+    """And the other half, which no test covered: the path a Windows or macOS user takes."""
+    from tacheles import host
+
+    calls = []
+
+    class FakeAgent:
+        @staticmethod
+        def is_running():
+            return True
+
+        @staticmethod
+        def launch(cfg):
+            calls.append("launch")
+            return True
+
+    monkeypatch.setattr(host, "module", lambda name: FakeAgent if name == "agent" else None)
+    monkeypatch.setattr(update, "stop", lambda agent, timeout=10.0: calls.append("stop") or True)
+
+    worked, why = update.restart()
+    assert worked is True
+    assert calls == ["stop", "launch"], "it must stop before it starts"
+    assert "restarted" in why
+
+
+def test_restart_says_so_when_it_was_not_running(monkeypatch):
+    from tacheles import host
+
+    class FakeAgent:
+        @staticmethod
+        def is_running():
+            return False
+
+        @staticmethod
+        def launch(cfg):
+            return True
+
+    monkeypatch.setattr(host, "module", lambda name: FakeAgent if name == "agent" else None)
+    worked, why = update.restart()
+    assert worked is True and "not running" in why
+
+
+def test_restart_reports_an_agent_that_will_not_stop(monkeypatch):
+    from tacheles import host
+
+    class FakeAgent:
+        @staticmethod
+        def is_running():
+            return True
+
+        @staticmethod
+        def launch(cfg):
+            raise AssertionError("must not start a second copy while the first is alive")
+
+    monkeypatch.setattr(host, "module", lambda name: FakeAgent if name == "agent" else None)
+    monkeypatch.setattr(update, "stop", lambda agent, timeout=10.0: False)
+    worked, why = update.restart()
+    assert worked is False and "would not stop" in why

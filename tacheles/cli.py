@@ -1096,6 +1096,22 @@ def cmd_uninstall(args, cfg: Config) -> int:
     return plat.run(keep_data=not args.all, dry_run=args.dry_run)
 
 
+def cmd_update(args, cfg: Config) -> int:
+    """Update to the newest release, however this copy was installed."""
+    from . import update
+
+    return update.run(check_only=args.check, restart_after=not args.no_restart)
+
+
+def cmd_restart(args, cfg: Config) -> int:
+    """Stop the background app and start it again."""
+    from . import update
+
+    worked, why = update.restart()
+    print(f"tacheles: {why}")
+    return 0 if worked else 1
+
+
 def cmd_config(args, cfg: Config) -> int:
     if args.action == "path":
         print(config_path())
@@ -1347,6 +1363,13 @@ def build_parser() -> argparse.ArgumentParser:
         cmd_paste_target,
         "show which window would be pasted into, and the chord chosen",
     )
+
+    sp = add("update", cmd_update, "update to the newest release")
+    sp.add_argument("--check", action="store_true", help="say whether one is available and stop")
+    sp.add_argument(
+        "--no-restart", action="store_true", help="do not restart the background app afterwards"
+    )
+    add("restart", cmd_restart, "stop the background app and start it again")
 
     sp = add("uninstall", cmd_uninstall, "remove the installed build and its shortcuts")
     sp.add_argument(

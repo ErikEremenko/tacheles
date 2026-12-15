@@ -7,8 +7,8 @@ broken assembler would quietly bring those conflicts back.
 
 from __future__ import annotations
 
-import sys
 import os
+import sys
 from pathlib import Path
 
 import pytest

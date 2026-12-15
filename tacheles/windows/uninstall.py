@@ -26,11 +26,21 @@ from ..config import config_dir, data_dir, state_dir
 #: Where install.ps1 puts the build.
 INSTALL_DIR = "Programs\\Tacheles"
 SHORTCUT = "Tacheles.lnk"
+#: Already on PATH for every Windows user, so a shim there works in the terminal you are in
+#: rather than the next one you open. That is where the installer puts them.
+SHIM_DIR = "Microsoft\\WindowsApps"
+SHIMS = ("tacheles.cmd", "tacheles-restart.cmd", "tacheles-update.cmd")
 
 
 def install_dir() -> Path:
     local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
     return Path(local) / INSTALL_DIR
+
+
+def shim_paths() -> list[Path]:
+    """The .cmd shims, wherever LOCALAPPDATA is."""
+    local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    return [Path(local) / SHIM_DIR / name for name in SHIMS]
 
 
 def shortcut_paths() -> list[Path]:
@@ -114,7 +124,7 @@ def run(keep_data: bool = True, dry_run: bool = False) -> int:
             except OSError as exc:
                 problems.append(f"could not remove {target}: {exc}")
 
-    for link in shortcut_paths():
+    for link in [*shortcut_paths(), *shim_paths()]:
         if link.exists():
             if dry_run:
                 removed.append(f"{verb} {link}")
@@ -148,6 +158,21 @@ def run(keep_data: bool = True, dry_run: bool = False) -> int:
         print("  nothing to remove: no installed build was found")
     for line in problems:
         print(f"  ! {line}", file=sys.stderr)
+
+    # A Python install's package files are the ones this process is running from, and Windows
+    # will not let a process delete those. So say the one command that finishes the job rather
+    # than half-removing it and leaving no trace of what is left.
+    from .. import update
+
+    install = update.detect()
+    if install.kind != update.FROZEN:
+        print("")
+        print(f"This is {install.describes}, so the package itself is still installed.")
+        print("To remove it, in a terminal that is not running tacheles:")
+        if install.kind == update.PIPX:
+            print("    pipx uninstall tacheles")
+        else:
+            print(f"    {sys.executable} -m pip uninstall tacheles")
 
     if keep_data and not dry_run:
         print("")

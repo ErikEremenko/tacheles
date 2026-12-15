@@ -155,3 +155,57 @@ def test_macos_leaves_a_binary_it_did_not_put_there(tmp_path, monkeypatch, on_ma
 
 def test_load_config_still_works_after_all_this():
     assert load_config() is not None
+
+
+# ------------------------------------------------------- the shims, and a Python install
+
+
+def test_the_cmd_shims_are_removed_too(fake_windows_home, monkeypatch):
+    """They live in WindowsApps, which is already on PATH, so a left-behind one keeps answering
+    `tacheles` after everything it points at has gone."""
+    uninstall = fake_windows_home
+    for shim in uninstall.shim_paths():
+        shim.parent.mkdir(parents=True, exist_ok=True)
+        shim.write_text("@py -m tacheles %*")
+
+    uninstall.run(keep_data=True)
+    for shim in uninstall.shim_paths():
+        assert not shim.exists(), shim
+
+
+def test_the_shims_are_where_windows_already_looks(fake_windows_home):
+    paths = [str(p) for p in fake_windows_home.shim_paths()]
+    assert all("WindowsApps" in p for p in paths), paths
+    assert any(p.endswith("tacheles.cmd") for p in paths)
+
+
+def test_a_python_install_is_told_the_command_it_must_run_itself(
+    fake_windows_home, monkeypatch, capsys
+):
+    """Windows will not let a process delete the package files it is running from, so saying so
+    beats half-removing it and leaving no trace of what is left."""
+    from tacheles import update
+
+    monkeypatch.setattr(update, "detect", lambda: update.Install(update.PIP, "C:\\py\\python.exe"))
+    fake_windows_home.run(keep_data=True)
+    out = capsys.readouterr().out
+    assert "still installed" in out
+    assert "pip uninstall tacheles" in out
+
+
+def test_a_pipx_install_is_told_about_pipx(fake_windows_home, monkeypatch, capsys):
+    from tacheles import update
+
+    monkeypatch.setattr(update, "detect", lambda: update.Install(update.PIPX, "C:\\py\\python.exe"))
+    fake_windows_home.run(keep_data=True)
+    assert "pipx uninstall tacheles" in capsys.readouterr().out
+
+
+def test_a_frozen_build_is_not_told_to_run_pip(fake_windows_home, monkeypatch, capsys):
+    from tacheles import update
+
+    monkeypatch.setattr(
+        update, "detect", lambda: update.Install(update.FROZEN, "C:\\Tacheles\\tacheles.exe")
+    )
+    fake_windows_home.run(keep_data=True)
+    assert "pip uninstall" not in capsys.readouterr().out
