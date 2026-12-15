@@ -182,6 +182,9 @@ def run(cfg: Config, foreground: bool = False) -> int:
 def _report_other_instance() -> None:
     """Say which copy holds the hotkey, not merely that one does."""
     running = instance.read(secure_dir(data_dir()))
+    if running is not None and running.is_same_install:
+        print(f"tacheles is running (pid {running.pid}).")
+        return
     print("tacheles is already running.")
     print(f"  {instance.stale_shortcut_hint(running, secure_dir(data_dir()))}")
 

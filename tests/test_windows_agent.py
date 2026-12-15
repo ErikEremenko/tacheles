@@ -1,7 +1,9 @@
 """`tacheles run` end to end with the devices faked, plus the CLI, doctor and paths on Windows."""
 
+import os
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -280,3 +282,31 @@ def test_run_names_the_other_copy_instead_of_just_refusing(on_windows, monkeypat
     assert "already running" in out
     assert "Programs\\Tacheles\\tacheles.exe" in out
     assert "tacheles uninstall" in out, "say how to get rid of it"
+
+
+def test_the_same_install_running_is_not_mistaken_for_an_old_one(on_windows, monkeypatch, capsys):
+    """The message Erik got right after a restart: it told him to uninstall the very copy he had
+    just started. The agent runs under pythonw.exe and the command he typed under python.exe,
+    from the same directory — another process, the same install."""
+    import json
+
+    from tacheles.config import data_dir, secure_dir
+    from tacheles.desktop import instance
+
+    beside = str(Path(sys.executable).parent / "pythonw.exe")
+    instance.record_path(secure_dir(data_dir())).write_text(
+        json.dumps(
+            {
+                "pid": os.getpid() + 1,
+                "executable": beside,
+                "started_at": 0.0,
+                "frozen": bool(getattr(sys, "frozen", False)),
+            }
+        )
+    )
+    monkeypatch.setattr(win_agent, "is_running", lambda: True)
+
+    assert win_agent.run(load_config(), foreground=False) == 0
+    out = capsys.readouterr().out
+    assert "is running (pid" in out
+    assert "uninstall" not in out, "it is this install; there is nothing to uninstall"

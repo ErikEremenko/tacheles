@@ -39,6 +39,30 @@ class Instance:
         return self.pid == os.getpid()
 
     @property
+    def is_same_install(self) -> bool:
+        """Whether this record is the same installation as the process asking.
+
+        Not the same process: the agent runs under pythonw.exe while the command someone typed
+        runs under python.exe, from the same directory. Treating that as a different install told
+        Erik to uninstall the very thing he had just started, which is worse than saying nothing.
+        """
+        if self.is_me:
+            return True
+        if self.frozen != bool(getattr(sys, "frozen", False)):
+            return False
+        # Not resolve(): a virtualenv's `python` is a symlink to the system interpreter while
+        # the `pythonw` beside it is a real file, so resolving sends the two to different
+        # directories and makes one install look like two.
+        try:
+            mine = str(Path(sys.executable).absolute().parent)
+            theirs = str(Path(self.executable).absolute().parent)
+        except (OSError, ValueError):
+            return False
+        if os.name == "nt":  # Windows paths differ in case without differing
+            return mine.casefold() == theirs.casefold()
+        return mine == theirs
+
+    @property
     def kind(self) -> str:
         return "an installed build" if self.frozen else "a Python install"
 
@@ -97,19 +121,27 @@ def other(data_dir: Path) -> Instance | None:
 
 
 def stale_shortcut_hint(running: Instance | None, data_dir: Path) -> str:
-    """What to say when something else holds the hotkey.
+    """What to say when something already holds the hotkey.
 
-    The case worth naming out loud: a frozen build from an earlier install, still started by its
-    Startup shortcut at every login, taking the hotkey before anything else can. Nothing about
-    "already running" tells you that, and the newly installed copy looks broken instead.
+    Three different situations, and conflating them is how this went wrong the first time:
+
+    * The same installation is simply already running, which is the normal case and wants no
+      advice at all. The agent runs under pythonw.exe and the command someone typed runs under
+      python.exe from the same directory, so "another process" is not "another install".
+    * A different installation holds it — a frozen build from an earlier install, still started by
+      its Startup shortcut at every login, taking the hotkey before anything else can. That is the
+      case worth naming, and the one `tacheles uninstall` answers.
+    * Something holds the lock and left no record, so all that can be said is how to stop it.
     """
     if running is None:
         return (
             "Another copy holds the hotkey but did not record which. Close it from its tray or "
             "menu-bar icon, or end the process, then start this one."
         )
+    if running.is_same_install:
+        return f"It is this same install (pid {running.pid}), so there is nothing to do."
     return (
-        f"The hotkey is held by {running.describe()}. "
-        "If that is an older install you no longer want, `tacheles uninstall` removes it, its "
+        f"The hotkey is held by {running.describe()}, which is not this install. "
+        "If it is an older one you no longer want, `tacheles uninstall` removes it, its "
         "Start-menu and Startup shortcuts and its PATH entry."
     )
