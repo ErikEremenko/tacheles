@@ -53,6 +53,56 @@ jobs:
       - name: Tests
         run: python -m pytest -q
 
+      # The one thing a fake cannot prove: that Carbon accepts these arguments and hands back a
+      # hotkey reference. Everything else about registered hotkeys is covered against a fake
+      # framework, and a fake agrees with whatever the code asks of it -- including a wrong
+      # constant or a mis-sized struct, which would register nothing and fire never.
+      #
+      # Deliberately not asserting that the hotkey FIRES: that needs a window server with a
+      # focused application, which a headless runner does not have. Registration and clean
+      # unregistration are what can honestly be checked here.
+      - name: Carbon hotkey registration
+        run: |
+          set +e -uo pipefail
+          python - <<'PY'
+          import sys
+          from tacheles.desktop.hotkeys import Chord
+          from tacheles.macos import carbonkeys
+
+          if not carbonkeys.available():
+              print("FAIL: Carbon could not be loaded on a macOS runner")
+              sys.exit(1)
+
+          fired = []
+          registrar = carbonkeys.Registrar(on_fire=fired.append)
+          if not registrar.start():
+              print(f"FAIL: the event handler could not be installed: {registrar.errors}")
+              sys.exit(1)
+          print("ok: InstallEventHandler accepted the handler")
+
+          # F18 with four modifiers: nothing ships it and nothing sensible owns it, so a refusal
+          # here means the call itself is wrong rather than that the chord was taken.
+          chord = Chord(frozenset({"ctrl", "alt", "shift", "cmd"}), 0x4F, "ctrl+alt+shift+cmd+f18")
+          if not registrar.register("selftest", chord):
+              print(f"FAIL: {registrar.errors}")
+              sys.exit(1)
+          print(f"ok: RegisterEventHotKey accepted {chord.text}")
+
+          registrar.stop()
+          print("ok: unregistered cleanly")
+
+          # And the chords actually shipped, which is the set that has to work without the tap.
+          for text, mods, code in (
+              ("ctrl+shift+space", {"ctrl", "shift"}, 0x31),
+              ("ctrl+alt+c", {"ctrl", "alt"}, 0x08),
+              ("ctrl+alt+esc", {"ctrl", "alt"}, 0x35),
+          ):
+              if not carbonkeys.expressible(Chord(frozenset(mods), code, text)):
+                  print(f"FAIL: {text} is no longer registrable without the keyboard tap")
+                  sys.exit(1)
+          print("ok: every shipped chord is registrable")
+          PY
+
   build:
     needs: test
     runs-on: macos-latest

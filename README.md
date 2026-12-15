@@ -346,9 +346,24 @@ Worth knowing before you use it on a work machine:
 
   Either way, once macOS lets it run, finish with `tacheles setup`. Apple silicon only — on an
   Intel Mac use *Installing where binaries are blocked* above.
-- **Security software may flag it.** To see the hotkey whatever application has focus, tacheles
-  installs a CGEvent tap, which is also what keyloggers do. It only checks whether a configured
-  chord was pressed, keeps nothing it sees, and swallows only the last key of a chord.
+- **On a company-managed Mac, only the microphone permission is needed.** Input Monitoring and
+  Accessibility both ask for an administrator password, which a managed Mac will not give you.
+  Neither is required:
+  - The hotkey is **registered with the window server** rather than watched for. The window server
+    delivers only that one chord, so there is nothing to observe and nothing to permit. Every
+    shortcut tacheles ships works this way. A chord that cannot be registered falls back to the
+    keyboard tap, which does need Input Monitoring.
+  - Without Accessibility, tacheles cannot press Cmd+V for you, so the transcript is **left on the
+    clipboard** and the banner says to paste it yourself.
+  - The menu-bar icon has **Start dictation / Stop and transcribe**, which works with no hotkey at
+    all.
+
+  `tacheles doctor` reports both as *optional* and says what happens without them, rather than as
+  errors you cannot fix.
+- **Security software may flag it.** Where the keyboard tap is used — only for a chord that cannot
+  be registered — tacheles installs a CGEvent tap, which is also what keyloggers do. It only checks
+  whether a configured chord was pressed, keeps nothing it sees, and swallows only the last key of
+  a chord. Registered hotkeys involve no tap at all.
 - **Your audio goes to OpenAI**, as on Linux, together with your vocabulary profile. Check your
   employer's policy before dictating anything confidential, or use the
   [local backend](docs/LOCAL.md).

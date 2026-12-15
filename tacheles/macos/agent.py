@@ -35,7 +35,7 @@ from .. import config as cfg_module
 from .. import history, historyui, keep, network, output, session, transcribe
 from ..config import Config, data_dir, secure_dir
 from ..desktop import instance, startup
-from . import hotkeys, notify, permissions, tray
+from . import carbonkeys, hotkeys, notify, permissions, tray
 
 try:
     import fcntl
@@ -239,6 +239,8 @@ class Agent:
         self.listener = None
         self._actions: queue.Queue[str | None] = queue.Queue()
         self._quartz = None
+        self.registrar = None
+        self._registered: set[str] = set()
 
     # ------------------------------------------------------------------ the tap
 
@@ -355,6 +357,11 @@ class Agent:
 
     def _menu(self):
         return [
+            # First, and before the hotkey-shaped items, because on a managed Mac this may be the
+            # only way in: a registered hotkey can be refused by whatever already owns the chord,
+            # and the keyboard tap needs a permission an administrator has to grant.
+            (self._dictate_label, lambda: self.handle("toggle"), None),
+            ("-", None, None),
             ("Cancel recording", lambda: self.handle("cancel"), self._recording),
             ("Copy last transcript", self.copy_last, None),
             ("Recent transcripts", tray.submenu(self._recent_items), None),
@@ -367,6 +374,11 @@ class Agent:
             ("-", None, None),
             ("Quit tacheles", self.quit, None),
         ]
+
+    def _dictate_label(self) -> str:
+        """One item that is whichever half of the toggle comes next, so the menu reads as an
+        instruction rather than as a state to decode."""
+        return "Stop and transcribe" if self._recording() else "Start dictation"
 
     def _recent_items(self):
         """The last ten transcripts, rebuilt each time the menu opens so it is never stale."""
@@ -471,13 +483,39 @@ class Agent:
         self.tray.stop()
 
     def _stop_hook(self) -> None:
+        if self.registrar is not None:
+            with contextlib.suppress(Exception):
+                self.registrar.stop()
         if self.listener is not None:
             with contextlib.suppress(Exception):
                 self.listener.stop()
 
-    # ------------------------------------------------------------------ main loop
+    # ------------------------------------------------------------------ hotkeys
 
-    def serve(self) -> int:
+    def _register_hotkeys(self) -> set[str]:
+        """Register what Carbon can take. Returns the names it could not, for the tap to cover."""
+        self._registered = set()
+        chords = dict(self.matcher.chords)
+        if not chords:
+            return set()
+        registrar = carbonkeys.Registrar(on_fire=self._actions.put)
+        if not registrar.start():
+            log.info("registered hotkeys unavailable; the keyboard tap will be used")
+            return set(chords)
+        self.registrar = registrar
+        for name, chord in chords.items():
+            if registrar.register(name, chord):
+                self._registered.add(name)
+                log.info("registered %s = %s without a keyboard tap", name, chord.text)
+        for problem in registrar.errors.values():
+            log.info("not registered: %s", problem)
+        return set(chords) - self._registered
+
+    def _install_tap(self) -> bool:
+        """Install the CGEvent tap, for chords Carbon could not register. False if it cannot be."""
+        if permissions.input_monitoring().status == permissions.DENIED:
+            log.info("Input Monitoring is denied; not attempting the keyboard tap")
+            return False
         try:
             from pynput import keyboard
 
@@ -486,8 +524,27 @@ class Agent:
             self.listener.wait()
         except Exception as exc:  # noqa: BLE001
             log.exception("the keyboard tap could not be installed")
-            self.notifier.error(f"The keyboard tap could not be installed: {exc}")
-            return 1
+            self.notifier.info("The keyboard tap could not be installed", str(exc))
+            return False
+        return True
+
+    # ------------------------------------------------------------------ main loop
+
+    def serve(self) -> int:
+        # Registered hotkeys first, and the tap only for what is left. A registered hotkey needs no
+        # Input Monitoring, which on a managed Mac is a permission nobody without an administrator
+        # password can grant -- so on such a machine this is the difference between a working
+        # dictation tool and a menu-bar icon that cannot hear its own shortcut.
+        unregistered = self._register_hotkeys()
+        if unregistered and not self._install_tap():
+            if not self._registered:
+                self.notifier.error(
+                    "No hotkey could be set up",
+                    "Use the menu-bar icon to start and stop dictation.",
+                )
+            else:
+                missed = ", ".join(sorted(unregistered))
+                self.notifier.info(f"Hotkey {missed} needs Input Monitoring", "The others work.")
         threading.Thread(target=self._dispatch, name="tacheles-dispatch", daemon=True).start()
 
         for name, problem in self.matcher.errors.items():
