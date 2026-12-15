@@ -31,6 +31,11 @@ PROXY_VARS = ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
 #: Where Python and OpenSSL look for a certificate bundle, if told to.
 CA_VARS = ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE")
 
+#: Hosts a proxy is never used for, however it was configured. A proxy that is handed a request
+#: for localhost either fails or, worse, succeeds — and the local backend exists precisely so
+#: that audio does not leave the machine.
+ALWAYS_DIRECT = ("localhost", "127.0.0.1", "::1", "0.0.0.0")
+
 #: The header a self-hosted relay uses to gate access. Deliberately not Authorization, which
 #: carries the user's own OpenAI key and is forwarded upstream untouched.
 RELAY_HEADER = "X-Relay-Token"
@@ -182,6 +187,31 @@ def store_relay_token(token: str) -> bool:
     return done.returncode == 0
 
 
+def no_proxy_hosts() -> list[str]:
+    """What NO_PROXY excludes, lower-cased, with any leading dot removed."""
+    raw = os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or ""
+    return [h.strip().lstrip(".").lower() for h in raw.split(",") if h.strip()]
+
+
+def bypasses_proxy(host: str) -> bool:
+    """Whether this host must be reached directly.
+
+    Loopback always is. Beyond that it follows NO_PROXY, including the "*" that means everything
+    and the leading-dot form that means a domain and its subdomains.
+    """
+    host = (host or "").strip().lower().strip("[]")
+    if not host:
+        return False
+    if host in ALWAYS_DIRECT or host.startswith("127."):
+        return True
+    for entry in no_proxy_hosts():
+        if entry == "*":
+            return True
+        if host == entry or host.endswith("." + entry):
+            return True
+    return False
+
+
 def relay_headers(cfg: Config) -> dict[str, str]:
     """The extra header a self-hosted relay needs, or nothing.
 
@@ -198,9 +228,22 @@ def http_client(cfg: Config, timeout: float):
     None rather than a client configured with nothing: the SDK's own default has connection
     pooling and retry behaviour tuned for it, and there is no reason to replace that on the great
     majority of machines that need none of this.
+
+    Two things this has to get right, because getting them wrong sends audio somewhere it should
+    not go:
+
+    * A proxy that came from the environment is left to httpx, which applies NO_PROXY itself.
+      Turning it into an explicit `proxy=` argument overrides those exclusions, so a machine with
+      HTTPS_PROXY and NO_PROXY=127.0.0.1 would have sent its local-backend audio to the proxy.
+    * A proxy that came from the config is applied here, but never to a host that must be reached
+      directly — loopback always, plus whatever NO_PROXY lists.
     """
     resolved = settings(cfg)
-    if not resolved.configured:
+    host, _port = api_host(cfg)
+    direct = bypasses_proxy(host)
+    # Only a config proxy is ours to apply; an environment one is httpx's to resolve.
+    proxy = resolved.proxy if resolved.proxy_origin == "[network] proxy" and not direct else ""
+    if not proxy and not resolved.ca_bundle and resolved.verify:
         return None
     try:
         import httpx2 as httpx
@@ -210,9 +253,10 @@ def http_client(cfg: Config, timeout: float):
         except ImportError:
             return None
 
-    kwargs = {"timeout": timeout, "trust_env": True}
-    if resolved.proxy:
-        kwargs["proxy"] = resolved.proxy
+    # trust_env so httpx still reads HTTPS_PROXY and NO_PROXY for itself when we set no proxy.
+    kwargs = {"timeout": timeout, "trust_env": not direct}
+    if proxy:
+        kwargs["proxy"] = proxy
     if not resolved.verify:
         kwargs["verify"] = False
     elif resolved.ca_bundle:
@@ -233,6 +277,11 @@ def export(cfg: Config) -> dict[str, str]:
     if resolved.proxy and resolved.proxy_origin == "[network] proxy":
         out["HTTPS_PROXY"] = resolved.proxy
         out["https_proxy"] = resolved.proxy
+        # Whatever else is excluded, loopback is: a local backend started by the agent inherits
+        # these, and must not send its audio through a proxy.
+        existing = [h for h in no_proxy_hosts() if h not in ALWAYS_DIRECT]
+        out["NO_PROXY"] = ",".join([*ALWAYS_DIRECT, *existing])
+        out["no_proxy"] = out["NO_PROXY"]
     if resolved.ca_bundle and resolved.ca_origin == "[network] ca_bundle":
         out["SSL_CERT_FILE"] = resolved.ca_bundle
         out["REQUESTS_CA_BUNDLE"] = resolved.ca_bundle

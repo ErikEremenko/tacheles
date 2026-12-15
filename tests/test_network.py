@@ -70,12 +70,24 @@ def test_export_only_passes_on_what_the_config_knows(clean_env, monkeypatch):
     """A variable already in the environment is inherited anyway; re-exporting it is noise."""
     cfg = load_config()
     cfg.data["network"] = {"proxy": "http://proxy.corp:8080"}
-    assert network.export(cfg) == {
-        "HTTPS_PROXY": "http://proxy.corp:8080",
-        "https_proxy": "http://proxy.corp:8080",
-    }
+    exported = network.export(cfg)
+    assert exported["HTTPS_PROXY"] == "http://proxy.corp:8080"
+    assert exported["https_proxy"] == "http://proxy.corp:8080"
+    # Loopback is excluded whatever else is: a local backend the agent starts inherits these.
+    assert "127.0.0.1" in exported["NO_PROXY"]
+    assert "localhost" in exported["no_proxy"]
     monkeypatch.setenv("HTTPS_PROXY", "http://from-env:3128")
     assert network.export(load_config()) == {}
+
+
+def test_export_keeps_the_exclusions_the_machine_already_had(clean_env, monkeypatch):
+    monkeypatch.setenv("NO_PROXY", ".internal.example,10.0.0.5")
+    cfg = load_config()
+    cfg.data["network"] = {"proxy": "http://proxy.corp:8080"}
+    no_proxy = network.export(cfg)["NO_PROXY"].split(",")
+    assert "internal.example" in no_proxy
+    assert "10.0.0.5" in no_proxy
+    assert "127.0.0.1" in no_proxy
 
 
 def test_apply_puts_the_config_into_this_process(clean_env, monkeypatch):

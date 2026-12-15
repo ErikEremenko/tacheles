@@ -40,7 +40,14 @@ def pasteboard(monkeypatch, on_macos):
 
 
 @pytest.fixture
-def keys_sent(monkeypatch):
+def keys_allowed(monkeypatch):
+    """Accessibility granted. Off a Mac the real check cannot answer, and `deliver` then refuses
+    to paste at all, which is the point of the tests further down."""
+    monkeypatch.setattr(clipboard, "can_synthesise_keys", lambda: (True, ""))
+
+
+@pytest.fixture
+def keys_sent(monkeypatch, keys_allowed):
     sent = []
     monkeypatch.setattr(clipboard, "send_chord", lambda chord="cmd+v": sent.append(chord) or True)
     return sent
@@ -94,8 +101,10 @@ def test_the_old_clipboard_is_not_restored_over_something_newer(pasteboard, keys
     assert pasteboard.text == "the user copied this a moment ago"
 
 
-def test_a_failed_paste_still_leaves_the_text_on_the_clipboard(pasteboard, monkeypatch):
-    """Accessibility denied: CGEventPost gets nowhere, and the transcript must not be lost."""
+def test_a_failed_paste_still_leaves_the_text_on_the_clipboard(
+    pasteboard, keys_allowed, monkeypatch
+):
+    """A paste that was attempted and failed: the transcript must not be lost."""
     monkeypatch.setattr(clipboard, "send_chord", lambda chord="cmd+v": False)
     cfg = load_config()
     cfg.data["general"] = {**cfg.general, "output_mode": "paste"}
@@ -114,7 +123,7 @@ def test_clipboard_mode_names_the_mac_chord(pasteboard):
     assert "Cmd+V" in result.detail
 
 
-def test_a_held_modifier_defers_to_the_clipboard(pasteboard, monkeypatch):
+def test_a_held_modifier_defers_to_the_clipboard(pasteboard, keys_allowed, monkeypatch):
     monkeypatch.setattr(clipboard, "wait_for_modifiers", lambda timeout=2.0: False)
     cfg = load_config()
     cfg.data["general"] = {**cfg.general, "output_mode": "paste"}
@@ -130,3 +139,87 @@ def test_modifiers_held_is_false_where_coregraphics_is_missing(on_macos):
     """A machine that cannot be asked must not block pasting for ever."""
     assert clipboard.modifiers_held() is False
     assert clipboard.wait_for_modifiers(timeout=0.01) is True
+
+
+# ------------------------------------------------------- Accessibility, and the data loss it hid
+
+
+def _denied(status):
+    from tacheles.macos import permissions
+
+    return lambda: permissions.Permission("accessibility", status)
+
+
+@pytest.fixture
+def chords(monkeypatch):
+    """Record synthesised chords WITHOUT granting Accessibility, so the real check runs."""
+    sent = []
+    monkeypatch.setattr(clipboard, "send_chord", lambda chord="cmd+v": sent.append(chord) or True)
+    return sent
+
+
+@pytest.mark.parametrize("status", ["denied", "not asked", "unknown"])
+def test_a_paste_that_cannot_be_delivered_is_never_reported_as_one(
+    pasteboard, chords, monkeypatch, status
+):
+    """The bug this guards: CGEventPost succeeds when Accessibility is denied and macOS drops
+    the event. `deliver` reported a successful paste, and the restore behind it then took the
+    transcript off the clipboard a second later — so it was nowhere at all, and the user had been
+    told it worked."""
+    from tacheles.macos import permissions
+
+    monkeypatch.setattr(permissions, "accessibility", _denied(status))
+
+    cfg = load_config()
+    cfg.data["general"] = {**cfg.general, "output_mode": "paste"}
+    cfg.data["output"] = {**cfg.output, "restore_clipboard": True, "restore_delay_ms": 0}
+    pasteboard.text = "something I was holding"
+
+    result = output.deliver("the transcript", cfg)
+
+    assert result.injected is False
+    assert result.mode == "clipboard"
+    # No key was synthesised, and crucially no restore was scheduled.
+    assert chords == []
+    import time
+
+    time.sleep(0.05)
+    assert clipboard.get_text().startswith("the transcript"), "the transcript was taken away"
+
+
+def test_the_message_says_what_to_do_about_it(pasteboard, chords, monkeypatch):
+    from tacheles.macos import permissions
+
+    monkeypatch.setattr(permissions, "accessibility", _denied("denied"))
+    cfg = load_config()
+    cfg.data["general"] = {**cfg.general, "output_mode": "paste"}
+
+    detail = output.deliver("text", cfg).detail
+    assert "Cmd+V" in detail
+    assert "Accessibility" in detail
+    assert "System Settings" in detail
+
+
+def test_type_mode_is_refused_the_same_way(pasteboard, chords, monkeypatch):
+    """CGEventPost drops synthesised characters for the same reason it drops the chord."""
+    from tacheles.macos import permissions
+
+    monkeypatch.setattr(permissions, "accessibility", _denied("denied"))
+    typed = []
+    monkeypatch.setattr(clipboard, "type_text", lambda t, d: typed.append(t) or True)
+    cfg = load_config()
+    cfg.data["general"] = {**cfg.general, "output_mode": "type"}
+
+    result = output.deliver("text", cfg)
+    assert result.injected is False and typed == []
+
+
+def test_granted_accessibility_pastes_as_before(pasteboard, chords, monkeypatch):
+    from tacheles.macos import permissions
+
+    monkeypatch.setattr(permissions, "accessibility", _denied("granted"))
+    cfg = load_config()
+    cfg.data["general"] = {**cfg.general, "output_mode": "paste"}
+
+    result = output.deliver("text", cfg)
+    assert result.injected is True and chords == ["cmd+v"]

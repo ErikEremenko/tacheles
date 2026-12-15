@@ -193,3 +193,51 @@ def test_recorder_keeps_the_last_device_even_if_it_looks_dead(tmp_path, monkeypa
         assert rec.rejected == []
     finally:
         audio.stop_pid(pid, timeout=1.0)
+
+
+# --------------------------------------------------------------------- selectors and fallback
+
+
+def test_a_selector_is_resolved_even_when_fallback_is_off(monkeypatch):
+    """`source` holds a selector, not a device name. Handing "builtin" to a recorder asks for a
+    device called that, which nothing is — so with fallback off, every recording went nowhere."""
+    monkeypatch.setattr(
+        audio,
+        "list_sources",
+        lambda: [
+            audio.Source("alsa_input.pci-0000_00_1f.3", "Built-in Audio", "builtin", False),
+            audio.Source("bluez_input.AA", "FreeBuds", "bluetooth", True),
+        ],
+    )
+    monkeypatch.setattr(audio, "default_source_name", lambda: "bluez_input.AA")
+
+    both = audio.recording_candidates({"source": "builtin", "fallback": True})
+    assert both[0] == "alsa_input.pci-0000_00_1f.3"
+
+    only = audio.recording_candidates({"source": "builtin", "fallback": False})
+    assert only == ["alsa_input.pci-0000_00_1f.3"], "never the literal string 'builtin'"
+
+
+def test_fallback_off_keeps_the_preference_not_the_safety_net(monkeypatch):
+    monkeypatch.setattr(
+        audio,
+        "list_sources",
+        lambda: [audio.Source("builtin-node", "Built-in", "builtin", False)],
+    )
+    monkeypatch.setattr(audio, "default_source_name", lambda: "some-default")
+    assert audio.recording_candidates({"source": "default", "fallback": False}) == ["some-default"]
+    assert len(audio.recording_candidates({"source": "default", "fallback": True})) > 1
+
+
+def test_an_explicit_device_name_is_used_exactly_as_given(monkeypatch):
+    """MME truncates device names to 31 characters and the 31st is often a space. Stripping the
+    value produces a name that matches no device, which is silent and total."""
+    monkeypatch.setattr(audio, "list_sources", lambda: [])
+    monkeypatch.setattr(audio, "default_source_name", lambda: None)
+    name = "Microphone Array (Intel Smart "
+    assert audio.resolve_sources(name)[0] == name
+    # The keywords still match around whitespace and case.
+    monkeypatch.setattr(
+        audio, "list_sources", lambda: [audio.Source("b", "Built-in", "builtin", False)]
+    )
+    assert audio.resolve_sources("  BuiltIn ".replace("BuiltIn", "builtin"))[0] == "b"

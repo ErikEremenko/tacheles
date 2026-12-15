@@ -12,9 +12,11 @@ half, which goes through the Win32 API, does keep every plain-memory format.
 Keys are synthesised with pynput, which uses CGEventPost underneath. Two macOS-specific
 constraints:
 
-* Synthesised events need Accessibility permission. Without it CGEventPost succeeds and the event
-  is dropped on the floor, so `deliver` verifies the clipboard rather than trusting the paste, and
-  `permissions.accessibility()` is what `doctor` reports.
+* Synthesised events need Accessibility permission. Without it CGEventPost **succeeds** and the
+  event is dropped on the floor — nothing raises and nothing reports a failure. So the permission
+  is checked before the paste rather than inferred from it. Getting that wrong is not a cosmetic
+  bug: delivery would report a successful paste, and the restore scheduled behind it would then
+  take the transcript off the clipboard a second later, leaving it nowhere at all.
 * The paste must not go out while the hotkey's own modifiers are still down. Cmd+V with Ctrl and
   Shift also held is not Cmd+V, and in most apps it is nothing at all.
 """
@@ -130,8 +132,29 @@ def _controller():
     return keyboard, keyboard.Controller()
 
 
+def can_synthesise_keys() -> tuple[bool, str]:
+    """Whether a synthesised key event will actually be delivered, and why not if it will not.
+
+    CGEventPost does not fail when Accessibility is denied; it posts the event and macOS discards
+    it. The only way to know is to ask TCC beforehand.
+    """
+    from . import permissions
+
+    perm = permissions.accessibility()
+    if perm.ok:
+        return True, ""
+    if perm.status == permissions.UNKNOWN:
+        # Cannot be asked. Keys may well work, but an unverifiable paste must not be reported as
+        # a success, because the clipboard restore behind it would then destroy the transcript.
+        return False, "whether keystrokes are allowed could not be checked"
+    return False, f"Accessibility is {perm.status}: {perm.how_to_fix()}"
+
+
 def send_chord(chord_text: str = "cmd+v") -> bool:
-    """Press a chord such as "cmd+v". False when the keys could not be synthesised."""
+    """Press a chord such as "cmd+v". False when the keys could not be synthesised.
+
+    Callers must not treat True as proof that the paste landed; see can_synthesise_keys.
+    """
     parts = [p for p in str(chord_text).lower().replace(" ", "").split("+") if p]
     if not parts:
         return False
@@ -227,6 +250,14 @@ def deliver(text: str, cfg):
         )
     if mode == "clipboard":
         return DeliveryResult("clipboard", False, "copied to clipboard; press Cmd+V")
+
+    # Asked before anything is synthesised, because afterwards there is nothing to ask: a denied
+    # Accessibility permission makes CGEventPost succeed and macOS drop the event.
+    allowed, why = can_synthesise_keys()
+    if not allowed:
+        return DeliveryResult(
+            "clipboard", False, f"text is on the clipboard — press Cmd+V yourself. {why}"
+        )
 
     if not wait_for_modifiers():
         return DeliveryResult(

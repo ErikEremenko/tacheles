@@ -139,3 +139,78 @@ def test_the_reaper_is_not_spawned_because_the_agent_times_out_itself(on_macos, 
     """A second process cannot stop a stream living inside `tacheles run`."""
     s = session.Session(load_config())
     assert s._spawn_reaper(1234) is None
+
+
+# ------------------------------------------------------------ a write that failed is not success
+
+
+def test_a_wav_whose_writes_failed_is_not_transcribed_as_a_short_one(
+    fake_coreaudio, tmp_path, monkeypatch
+):
+    """The writer thread records the error and keeps draining, so the file stays readable. Until
+    this, `stop()` ignored it and handed Session a plausible prefix of what was said, which it
+    transcribed and marked done — the end of the sentence simply gone, with nothing reported."""
+    rec = audio.Recorder(
+        tmp_path / "take.wav",
+        tmp_path / "take.pid",
+        candidates=[fake_coreaudio.builtin],
+        liveness_ms=120,
+        warmup_ms=50,
+    )
+    rec.start()
+    import time
+
+    time.sleep(0.15)
+    # The disk filling up, or the file going away underneath the writer.
+    with capture._LOCK:
+        live = next(c for c in capture._ACTIVE.values() if c.path == rec.wav_path)
+    live.error = "No space left on device"
+
+    with pytest.raises(audio.AudioError, match="could not be written in full"):
+        rec.stop()
+    # The partial file is still there, for Session's failed-recording path to keep.
+    assert rec.wav_path.exists()
+
+
+def test_an_error_found_while_closing_a_stalled_device_still_reaches_the_recorder(
+    fake_coreaudio, tmp_path, monkeypatch
+):
+    """is_running() closes a capture whose device went away. That closer is not the one that
+    reports, so the error has to survive being found by it."""
+    monkeypatch.setattr(capture, "STALL_S", 0.1)
+    rec = audio.Recorder(
+        tmp_path / "take.wav",
+        tmp_path / "take.pid",
+        candidates=[fake_coreaudio.builtin],
+        liveness_ms=120,
+        warmup_ms=50,
+    )
+    token = rec.start()
+    import time
+
+    time.sleep(0.15)
+    with capture._LOCK:
+        live = next(c for c in capture._ACTIVE.values() if c.path == rec.wav_path)
+    live.error = "Input/output error"
+    fake_coreaudio.levels[fake_coreaudio.builtin] = None
+    time.sleep(0.2)
+
+    assert audio.is_running(token) is False  # this is the closer that finds the error
+    with pytest.raises(audio.AudioError, match="Input/output error"):
+        rec.stop()
+
+
+def test_a_clean_recording_still_returns_normally(fake_coreaudio, tmp_path):
+    rec = audio.Recorder(
+        tmp_path / "take.wav",
+        tmp_path / "take.pid",
+        candidates=[fake_coreaudio.builtin],
+        liveness_ms=120,
+        warmup_ms=50,
+    )
+    rec.start()
+    import time
+
+    time.sleep(0.15)
+    recording = rec.stop()
+    assert recording.peak > 0 and recording.duration_s > 0
