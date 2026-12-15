@@ -7,8 +7,8 @@ import pytest
 
 from tacheles import cli, config, keep, output, session, transcribe
 from tacheles.config import WINDOWS_DEFAULTS, load_config
+from tacheles.desktop import capture
 from tacheles.windows import agent as win_agent
-from tacheles.windows import audio as win_audio
 
 WM_KEYDOWN, WM_KEYUP = 0x0100, 0x0101
 CTRL_L, ALT_L, SPACE = 0xA2, 0xA4, 0x20
@@ -228,4 +228,4 @@ def test_the_config_template_reads_back_on_any_code_page(tmp_path):
 
 
 def test_win_audio_registry_is_empty_after_the_agent_tests():
-    assert win_audio._ACTIVE == {}
+    assert capture._ACTIVE == {}

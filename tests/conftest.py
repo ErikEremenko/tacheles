@@ -67,15 +67,15 @@ def needs_dictionaries():
 def on_windows(monkeypatch):
     """Take the Windows code paths, whatever this machine is."""
     from tacheles import windows
-    from tacheles.windows import audio as win_audio
+    from tacheles.desktop import capture
 
     monkeypatch.setattr(windows, "ACTIVE", True)
-    monkeypatch.setattr(win_audio, "_last_refresh", 0.0)
-    win_audio._ACTIVE.clear()
+    monkeypatch.setattr(capture, "_last_refresh", 0.0)
+    capture._ACTIVE.clear()
     yield
-    for cap in list(win_audio._ACTIVE.values()):
+    for cap in list(capture._ACTIVE.values()):
         cap.close()
-    win_audio._ACTIVE.clear()
+    capture._ACTIVE.clear()
 
 
 @pytest.fixture

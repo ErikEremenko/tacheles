@@ -12,6 +12,7 @@ import pytest
 
 from tacheles import audio, keep, output, session, transcribe
 from tacheles.config import load_config
+from tacheles.desktop import capture
 from tacheles.windows import audio as win_audio
 
 
@@ -171,7 +172,7 @@ def test_toggle_records_and_transcribes_in_one_process(sess, fake_portaudio, mon
     assert kept.parent == keep.recordings_dir() and keep.read_meta(kept)["status"] == "done"
     assert not session.wav_path().exists()
     assert session.read_state().state == session.IDLE
-    assert win_audio._ACTIVE == {}
+    assert capture._ACTIVE == {}
 
 
 def test_cancel_keeps_the_audio(sess, fake_portaudio):
@@ -180,12 +181,12 @@ def test_cancel_keeps_the_audio(sess, fake_portaudio):
     assert sess.cancel()
     rows = keep.entries()
     assert len(rows) == 1 and rows[0]["status"] == "cancelled"
-    assert win_audio._ACTIVE == {}
+    assert capture._ACTIVE == {}
 
 
 def test_a_device_that_vanishes_is_transcribed_on_the_next_press(sess, fake_portaudio, monkeypatch):
     """A headset disconnecting mid-dictation: the next press must stop, not start over it."""
-    monkeypatch.setattr(win_audio, "STALL_S", 0.15)
+    monkeypatch.setattr(capture, "STALL_S", 0.15)
     calls = []
     monkeypatch.setattr(session.Session, "_transcribe", _fake_transcribe(calls))
     sess.start()

@@ -16,10 +16,10 @@ def test_every_default_chord_parses():
 
 def test_parse_maps_names_to_virtual_keys():
     chord = hotkeys.parse("Ctrl + Alt + Space")
-    assert chord.mods == {"ctrl", "alt"} and chord.vk == SPACE
-    assert hotkeys.parse("ctrl+alt+c").vk == KEY_C  # the upper-case code, as Windows reports it
-    assert hotkeys.parse("win+f9").vk == 0x78
-    assert hotkeys.parse("shift+insert").vk == 0x2D
+    assert chord.mods == {"ctrl", "alt"} and chord.code == SPACE
+    assert hotkeys.parse("ctrl+alt+c").code == KEY_C  # the upper-case code, as Windows reports it
+    assert hotkeys.parse("win+f9").code == 0x78
+    assert hotkeys.parse("shift+insert").code == 0x2D
     assert hotkeys.parse("f8").mods == frozenset()
 
 

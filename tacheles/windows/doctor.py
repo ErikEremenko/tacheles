@@ -14,9 +14,9 @@ import time
 
 from .. import __version__, audio, correct, transcribe
 from ..config import Config, config_path, data_dir, list_profiles, resolve_profile
+from ..desktop import capture
 from ..doctor import BAD, OK, WARN, _line, _probe_local
 from . import agent, clipboard, credentials, hotkeys
-from . import audio as win_audio
 
 PRIVACY_HINT = (
     "check Settings > Privacy & security > Microphone > Let desktop apps access your "
@@ -59,7 +59,7 @@ def run(cfg: Config) -> int:
     out.append("")
     out.append("Microphone")
     try:
-        sd = win_audio._sd()  # noqa: SLF001
+        sd = capture.sounddevice()
         out.append(_line(OK, "PortAudio", sd.get_portaudio_version()[1]))
         portaudio = True
     except audio.AudioError as exc:
