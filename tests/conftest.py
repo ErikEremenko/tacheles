@@ -82,6 +82,21 @@ def needs_dictionaries():
 
 
 @pytest.fixture
+def on_linux(monkeypatch):
+    """Take the Linux code paths, whatever this machine is.
+
+    The counterpart to on_windows and on_macos, which existed while this did not -- so a test
+    covering Linux-only behaviour had no way to say so and silently took the host's paths instead.
+    On a Mac that sent `pick_backend` into tacheles.macos and failed on a backend name that only
+    exists on Linux.
+    """
+    from tacheles import macos, windows
+
+    monkeypatch.setattr(windows, "ACTIVE", False)
+    monkeypatch.setattr(macos, "ACTIVE", False)
+
+
+@pytest.fixture
 def on_windows(monkeypatch):
     """Take the Windows code paths, whatever this machine is.
 
