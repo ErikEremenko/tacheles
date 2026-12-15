@@ -9,6 +9,7 @@ with TACHELES_INSTALL_DRY_RUN=1, so a branch that is present but unreachable als
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -98,30 +99,38 @@ def test_the_installer_never_clears_the_quarantine_flag():
     assert not offenders, f"install.sh clears the quarantine flag: {offenders}"
 
 
+#: Documents that tell the user what to do. The changelog is deliberately not among them: its job
+#: is to record what changed, which means quoting a wrong sentence in order to say it was wrong.
+#: This test failed on exactly that -- the 0.3.9 changelog carries the entry describing this very
+#: fix, which quotes the old claim -- and rewording history to satisfy a test is the wrong way
+#: round. It also took main red, because the fragment that broke it was written by the same hand as
+#: the test.
+INSTRUCTIONAL_DOCS = ("README.md", "llms.txt", "docs/*.md")
+
+#: Text inside quotation marks is being reported, not asserted. A document may say that something
+#: used to claim "clears the quarantine flag"; it may not claim it.
+QUOTED = re.compile(
+    "[\"\u201c\u201d\u2018\u2019'][^\"\u201c\u201d\u2018\u2019']*[\"\u201c\u201d\u2018\u2019']"
+)
+
+CLEARING = ("clears the quarantine", "removes the quarantine", "strips the quarantine")
+
+
 def test_no_document_claims_the_installer_clears_the_quarantine_flag():
     """The README said the installer "clears the quarantine flag the download carries" while the
     script deliberately left it in place, and the same README said so correctly sixty lines later.
     Somebody following the first sentence waited for a prompt that never came; somebody following
     it on a work machine was told the installer had done something it had refused to do."""
     claims = []
-    for path in (
-        *_repo_root().glob("*.md"),
-        *_repo_root().glob("docs/*.md"),
-        *_repo_root().glob("*.txt"),
-    ):
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            lowered = line.lower()
-            if "quarantine" not in lowered:
-                continue
-            if any(
-                verb in lowered
-                for verb in (
-                    "clears the quarantine",
-                    "removes the quarantine",
-                    "strips the quarantine",
-                )
-            ):
-                if "never clears" in lowered or "will not" in lowered:
+    for pattern in INSTRUCTIONAL_DOCS:
+        for path in sorted(_repo_root().glob(pattern)):
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                # Quoted text removed first, so a sentence reporting the old claim is not read as
+                # making it.
+                spoken = QUOTED.sub(" ", line).lower()
+                if "quarantine" not in spoken or not any(v in spoken for v in CLEARING):
+                    continue
+                if "never clears" in spoken or "will not" in spoken:
                     continue
                 claims.append(f"{path.name}:{number}: {line.strip()}")
     assert not claims, "a document says the installer clears the flag:\n" + "\n".join(claims)

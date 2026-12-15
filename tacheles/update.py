@@ -18,8 +18,10 @@ so an update check is exactly the thing that finds the limit already spent. The 
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
+import socket
 import subprocess
 import sys
 import urllib.error
@@ -64,11 +66,75 @@ def detect() -> Install:
     return Install(PIP, sys.executable)
 
 
-def latest_version(url: str = LATEST_URL, timeout: int = TIMEOUT) -> str | None:
+def tls_context(cfg=None):
+    """An SSL context that trusts what the rest of tacheles trusts.
+
+    A frozen build has no usable default certificate store. PyInstaller bundles the `ssl` module
+    but not OpenSSL's compiled-in CA path, so `ssl.create_default_context()` ends up with nothing
+    to verify against and every HTTPS request fails with CERTIFICATE_VERIFY_FAILED. This is the
+    same gap python.org ships "Install Certificates.command" to close.
+
+    The API path never showed it because httpx verifies against certifi, which is bundled. Only
+    this updater used a bare urllib opener, so on a frozen macOS build `tacheles network` was
+    entirely green while `tacheles update` could not reach github.com.
+
+    A configured [network] ca_bundle wins: on a machine behind an HTTPS-inspecting proxy that is
+    the only bundle that can verify anything, and it is already how the API client is told.
+    """
+    import ssl
+
+    ca_bundle = ""
+    if cfg is not None:
+        with contextlib.suppress(Exception):
+            from . import network as network_module
+
+            resolved = network_module.settings(cfg)
+            if not resolved.verify:
+                unverified = ssl._create_unverified_context()  # noqa: SLF001
+                return unverified
+            ca_bundle = resolved.ca_bundle
+
+    if ca_bundle:
+        with contextlib.suppress(OSError, ssl.SSLError):
+            return ssl.create_default_context(cafile=ca_bundle)
+
+    context = ssl.create_default_context()
+    if context.cert_store_stats().get("x509_ca", 0) == 0:
+        # Nothing to verify against. certifi is a dependency of the openai package, so it is in
+        # every install and inside every frozen build.
+        with contextlib.suppress(ImportError, OSError, ssl.SSLError):
+            import certifi
+
+            return ssl.create_default_context(cafile=certifi.where())
+    return context
+
+
+def _proxy_handler(cfg):
+    """urllib's proxy handler for a configured proxy, or None to let urllib read the environment.
+
+    github.com is not the API host, so the api_host-based bypass logic in network.client does not
+    apply; what matters is only that a machine whose config names a proxy uses it here too.
+    """
+    if cfg is None:
+        return None
+    with contextlib.suppress(Exception):
+        from . import network as network_module
+
+        resolved = network_module.settings(cfg)
+        if resolved.proxy and resolved.proxy_origin == "[network] proxy":
+            return urllib.request.ProxyHandler({"http": resolved.proxy, "https": resolved.proxy})
+    return None
+
+
+def latest_version(
+    url: str = LATEST_URL, timeout: int = TIMEOUT, cfg=None, reason: list | None = None
+) -> str | None:
     """The newest released version, from the redirect rather than the API.
 
     Returns None when it cannot be determined — offline, behind a proxy that blocks it, or no
-    release yet. `update` then says so instead of guessing.
+    release yet. When `reason` is given, the failure is appended to it in words the user can act
+    on: "could not find out, that is usually the network" is true of a blocked port, an expired
+    certificate and a typo alike, and tells nobody which of those to go and fix.
     """
 
     class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -79,16 +145,61 @@ def latest_version(url: str = LATEST_URL, timeout: int = TIMEOUT) -> str | None:
         def __init__(self, location: str):
             self.location = location
 
-    opener = urllib.request.build_opener(_NoRedirect)
+    handlers = [_NoRedirect, urllib.request.HTTPSHandler(context=tls_context(cfg))]
+    if (proxy := _proxy_handler(cfg)) is not None:
+        handlers.append(proxy)
+    opener = urllib.request.build_opener(*handlers)
     try:
         with opener.open(url, timeout=timeout) as response:
             final = response.geturl()
     except _Redirected as hop:
         final = hop.location
-    except (urllib.error.URLError, OSError, ValueError):
+    except Exception as exc:  # noqa: BLE001 - reported, never raised at the caller
+        if reason is not None:
+            reason.append(_explain(exc))
         return None
     match = re.search(r"/releases/tag/v?([0-9][0-9A-Za-z.\-+]*)", final or "")
-    return match.group(1) if match else None
+    if match:
+        return match.group(1)
+    if reason is not None:
+        reason.append(f"{url} did not redirect to a release tag (it went to {final!r})")
+    return None
+
+
+def _explain(exc: BaseException) -> str:
+    """The failure in the words the user needs, plus the command that addresses it.
+
+    The innermost exception carries the fact; the outer ones only say a request failed. A
+    certificate error in particular is unrecognisable from the outside and has a specific remedy.
+    """
+    innermost = exc
+    while (inner := getattr(innermost, "reason", None)) is not None and isinstance(
+        inner, BaseException
+    ):
+        innermost = inner
+    text = str(innermost) or innermost.__class__.__name__
+    name = innermost.__class__.__name__
+
+    import ssl
+
+    if isinstance(innermost, ssl.SSLCertVerificationError) or "CERTIFICATE_VERIFY_FAILED" in text:
+        return (
+            f"the certificate could not be verified ({text}). On a network with an "
+            "HTTPS-inspecting proxy, point tacheles at its root certificate:\n"
+            "      tacheles network --set-ca /path/to/corporate-root.pem"
+        )
+    if isinstance(innermost, socket.gaierror):
+        return f"the name could not be resolved ({text}). That is DNS rather than a firewall."
+    if isinstance(innermost, TimeoutError) or "timed out" in text.lower():
+        return (
+            "the connection timed out. If this network needs a proxy:\n"
+            "      tacheles network --set-proxy http://proxy.example.com:8080"
+        )
+    if isinstance(innermost, urllib.error.HTTPError):
+        return f"the server answered {innermost.code} {innermost.reason}"
+    if isinstance(innermost, ConnectionRefusedError):
+        return f"the connection was refused ({text})"
+    return f"{name}: {text}"
 
 
 def _as_numbers(version: str) -> tuple:
@@ -127,15 +238,23 @@ def upgrade_command(install: Install, version: str) -> list[str]:
     return [sys.executable, "-m", "pip", "install", *user, "--upgrade", archive]
 
 
-def run(check_only: bool = False, restart_after: bool = True) -> int:
-    """Update to the newest release. Returns an exit code."""
+def run(check_only: bool = False, restart_after: bool = True, cfg=None) -> int:
+    """Update to the newest release. Returns an exit code.
+
+    `cfg` is optional so that nothing which already calls run() has to change, but it is what
+    carries the proxy and certificate settings: without it this falls back to certifi and the
+    environment, which is right for an ordinary machine and not enough for a managed one.
+    """
     install = detect()
     print(f"tacheles {__version__} — {install.describes}")
 
-    newest = latest_version()
+    why: list[str] = []
+    newest = latest_version(cfg=cfg, reason=why)
     if newest is None:
-        print("  could not find out what the newest version is.")
-        print("  That is usually the network: tacheles network checks it.")
+        print("  could not find out what the newest version is:")
+        for line in why or ["no reason was reported"]:
+            print(f"    {line}")
+        print("  `tacheles network --guide` lists the network settings and what each is for.")
         return 1
     if not is_newer(newest):
         print(f"  already up to date (newest release is {newest})")

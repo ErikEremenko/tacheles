@@ -155,7 +155,7 @@ def test_user_is_not_passed_inside_a_virtualenv(monkeypatch):
 
 
 def test_up_to_date_does_nothing_and_says_so(monkeypatch, capsys):
-    monkeypatch.setattr(update, "latest_version", lambda: update.__version__)
+    monkeypatch.setattr(update, "latest_version", lambda **_: update.__version__)
     ran = []
     monkeypatch.setattr(update, "_run", lambda argv, timeout=0: ran.append(argv) or (True, ""))
     assert update.run() == 0
@@ -164,14 +164,14 @@ def test_up_to_date_does_nothing_and_says_so(monkeypatch, capsys):
 
 
 def test_an_unknown_newest_version_is_reported_not_assumed(monkeypatch, capsys):
-    monkeypatch.setattr(update, "latest_version", lambda: None)
+    monkeypatch.setattr(update, "latest_version", lambda **_: None)
     assert update.run() == 1
     assert "could not find out" in capsys.readouterr().out
 
 
 def test_a_frozen_build_is_told_to_rerun_the_installer(monkeypatch, capsys):
     monkeypatch.setattr(sys, "frozen", True, raising=False)
-    monkeypatch.setattr(update, "latest_version", lambda: "99.0.0")
+    monkeypatch.setattr(update, "latest_version", lambda **_: "99.0.0")
     ran = []
     monkeypatch.setattr(update, "_run", lambda argv, timeout=0: ran.append(argv) or (True, ""))
     assert update.run() == 0
@@ -181,7 +181,7 @@ def test_a_frozen_build_is_told_to_rerun_the_installer(monkeypatch, capsys):
 
 def test_a_failed_upgrade_says_what_to_run_by_hand(monkeypatch, capsys):
     monkeypatch.delattr(sys, "frozen", raising=False)
-    monkeypatch.setattr(update, "latest_version", lambda: "99.0.0")
+    monkeypatch.setattr(update, "latest_version", lambda **_: "99.0.0")
     monkeypatch.setattr(update, "_run", lambda argv, timeout=0: (False, "pip exploded"))
     assert update.run(restart_after=False) == 1
     captured = capsys.readouterr()
@@ -260,3 +260,167 @@ def test_restart_reports_an_agent_that_will_not_stop(monkeypatch):
     monkeypatch.setattr(update, "stop", lambda agent, timeout=10.0: False)
     worked, why = update.restart()
     assert worked is False and "would not stop" in why
+
+
+# --------------------------------------------------------------------------- reaching github
+
+
+class _EmptyStore:
+    """An SSL context with no CA certificates, which is what a frozen build gets.
+
+    PyInstaller bundles the `ssl` module but not OpenSSL's compiled-in CA path, so
+    `create_default_context()` comes back with nothing to verify against and every HTTPS request
+    fails with CERTIFICATE_VERIFY_FAILED. The API path never showed it, because httpx verifies
+    against certifi; only the updater used a bare urllib opener. On Erik's frozen macOS build that
+    made `tacheles network` entirely green while `tacheles update` could not reach github.com.
+    """
+
+    def __init__(self) -> None:
+        self.cafile = None
+
+    def cert_store_stats(self):
+        return {"x509_ca": 0, "x509": 0, "crl": 0}
+
+    def load_verify_locations(self, cafile=None, **_kwargs):
+        self.cafile = cafile
+
+
+def test_a_frozen_build_with_no_certificates_falls_back_to_certifi(monkeypatch):
+    """The fix. Without it the context has an empty store and nothing can be verified."""
+    import ssl
+
+    made: list[dict] = []
+
+    def fake_default_context(cafile=None, **kwargs):
+        made.append({"cafile": cafile, **kwargs})
+        return _EmptyStore() if cafile is None else object()
+
+    monkeypatch.setattr(ssl, "create_default_context", fake_default_context)
+    context = update.tls_context(None)
+    assert context is not None
+    assert made[-1]["cafile"], "no certificate bundle was supplied to verify against"
+    assert "certifi" in made[-1]["cafile"], f"verifying against {made[-1]['cafile']!r}"
+
+
+def test_a_machine_with_its_own_certificates_is_left_alone(monkeypatch):
+    """Where the system store works, certifi must not quietly replace it: a corporate root that
+    IT installed into the system store is exactly what an inspecting proxy needs."""
+    import ssl
+
+    calls: list = []
+
+    class _Populated(_EmptyStore):
+        def cert_store_stats(self):
+            return {"x509_ca": 142}
+
+    def fake_default_context(cafile=None, **kwargs):
+        calls.append(cafile)
+        return _Populated()
+
+    monkeypatch.setattr(ssl, "create_default_context", fake_default_context)
+    update.tls_context(None)
+    assert calls == [None], f"the system store was overridden with {calls!r}"
+
+
+def test_a_configured_ca_bundle_wins(monkeypatch, tmp_path):
+    """On a machine behind an HTTPS-inspecting proxy it is the only bundle that can verify
+    anything, and it is already how the API client is told."""
+    import ssl
+
+    from tacheles.config import Config
+
+    bundle = tmp_path / "corp-root.pem"
+    bundle.write_text("-----BEGIN CERTIFICATE-----\n", encoding="utf-8")
+    calls: list = []
+    monkeypatch.setattr(
+        ssl, "create_default_context", lambda cafile=None, **k: calls.append(cafile)
+    )
+
+    cfg = Config({"network": {"ca_bundle": str(bundle), "verify_tls": True}}, None)
+    update.tls_context(cfg)
+    assert calls == [str(bundle)]
+
+
+def test_the_configured_proxy_is_used_for_github_too(monkeypatch):
+    """`tacheles network --set-proxy` has to apply to the updater as well. It did not, so on a
+    machine that reaches the API only through a proxy the update check failed regardless."""
+    from tacheles.config import Config
+
+    cfg = Config({"network": {"proxy": "http://proxy.example.com:8080"}}, None)
+    handler = update._proxy_handler(cfg)
+    assert handler is not None
+    assert handler.proxies["https"] == "http://proxy.example.com:8080"
+
+
+def test_no_configured_proxy_leaves_the_environment_to_urllib():
+    from tacheles.config import Config
+
+    assert update._proxy_handler(Config({"network": {}}, None)) is None
+
+
+# --------------------------------------------------------------------------- saying what failed
+
+
+def test_a_certificate_failure_names_itself_and_the_remedy():
+    """ "That is usually the network" is true of a blocked port, an expired certificate and a typo
+    alike, and tells nobody which to go and fix."""
+    import ssl
+    import urllib.error
+
+    inner = ssl.SSLCertVerificationError(
+        "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer "
+        "certificate"
+    )
+    explained = update._explain(urllib.error.URLError(inner))
+    assert "certificate could not be verified" in explained
+    assert "unable to get local issuer certificate" in explained
+    assert "--set-ca" in explained, "the remedy is not named"
+
+
+def test_a_dns_failure_is_not_blamed_on_a_firewall():
+    import socket
+    import urllib.error
+
+    explained = update._explain(
+        urllib.error.URLError(socket.gaierror(-2, "Name or service not known"))
+    )
+    assert "could not be resolved" in explained
+    assert "DNS rather than a firewall" in explained
+
+
+def test_a_timeout_suggests_a_proxy():
+    import urllib.error
+
+    explained = update._explain(urllib.error.URLError(TimeoutError("timed out")))
+    assert "--set-proxy" in explained
+
+
+def test_an_http_error_reports_its_status():
+    import urllib.error
+
+    explained = update._explain(
+        urllib.error.HTTPError("https://example.com", 403, "Forbidden", {}, None)
+    )
+    assert "403" in explained and "Forbidden" in explained
+
+
+def test_an_unrecognised_failure_still_names_its_class():
+    """Better a class name than a shrug: it is something to search for."""
+    assert "RuntimeError" in update._explain(RuntimeError("something odd"))
+
+
+def test_the_reason_reaches_the_user(monkeypatch, capsys):
+    """The whole point. The reason has to come out of latest_version and into the output."""
+    import urllib.error
+
+    def refuse(*_args, **kwargs):
+        if (reason := kwargs.get("reason")) is not None:
+            reason.append(update._explain(urllib.error.URLError(ConnectionRefusedError("nope"))))
+        return None
+
+    monkeypatch.setattr(update, "latest_version", refuse)
+    assert update.run(check_only=True) == 1
+    out = capsys.readouterr().out
+    assert "could not find out" in out
+    assert "refused" in out
+    assert "usually the network" not in out, "the old unhelpful line is still being printed"
