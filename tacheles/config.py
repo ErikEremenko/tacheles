@@ -169,9 +169,11 @@ WINDOWS_DEFAULTS: dict[str, Any] = {
         "cancel": "ctrl+alt+esc",
     },
     "output": {
-        # Pasting goes through the clipboard. Put back what was on it before, this long after the
-        # paste, unless something else has been copied in the meantime.
-        "restore_clipboard": True,
+        # Pasting goes through the clipboard, and the transcript is left there afterwards so it
+        # can be pasted again by hand. Set restore_clipboard = true to have whatever was on the
+        # clipboard before put back instead — it is only ever restored once something has taken
+        # the transcript, never while the transcript is still the only copy.
+        "restore_clipboard": False,
         "restore_delay_ms": 1000,
     },
 }
@@ -191,9 +193,8 @@ MACOS_DEFAULTS: dict[str, Any] = {
         "cancel": "ctrl+alt+esc",
     },
     "output": {
-        # Pasting goes through the clipboard. Put back what was on it before, this long after the
-        # paste, unless something else has been copied in the meantime.
-        "restore_clipboard": True,
+        # As on Windows: the transcript stays on the clipboard so it can be pasted again by hand.
+        "restore_clipboard": False,
         "restore_delay_ms": 1000,
         # Cmd+V, not Ctrl+V. Kept under its own name so a config shared between a Mac and a PC
         # (a dotfiles repo, say) does not have to choose one paste chord for both.

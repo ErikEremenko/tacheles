@@ -31,6 +31,24 @@ software far less to object to, and gives the person running it the decision.
   conversation with whoever set it, not a packaging problem.
 - The macOS CI builds Apple silicon only. The Intel leg doubled every run, and an Intel Mac has
   the pure-Python route.
+## 0.3.2 (2026-12-15)
+
+- **The transcript now stays on the clipboard after a paste.** It is the question people actually
+  ask — "can I paste it again myself?" — and the answer was no: the clipboard restore put the
+  previous contents back a second later. `restore_clipboard` therefore defaults to off on Windows
+  and macOS, and the toast says "Pasted and copied" rather than leaving it to be guessed.
+- **Fixed: with the restore on, it could take the transcript away entirely.** It only checked the
+  clipboard sequence number, and pasting does not change that number — Ctrl+V reads the clipboard,
+  it does not write to it. So the check passed after every paste, delivered or silently dropped,
+  and a paste that went nowhere left the transcript in no application and no longer on the
+  clipboard. It now also requires that the clipboard no longer holds the transcript, which is the
+  only evidence that something took it.
+- **Windows picks the paste chord from the focused window**, as the GNOME extension does on Linux.
+  A console host or PuTTY wants Ctrl+Shift+V, and Ctrl+V there does nothing at all — which is
+  indistinguishable from a paste that was blocked.
+- **Windows refuses to paste into a window it cannot reach, and says so.** A window belonging to a
+  process running at a higher integrity level gets synthesised input discarded, with SendInput
+  reporting success. `tacheles paste-target` and `doctor` now name the focused window.
 
 ## 0.3.1 (2026-12-15)
 
