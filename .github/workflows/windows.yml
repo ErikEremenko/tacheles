@@ -79,7 +79,11 @@ jobs:
           Run-Exe 'mics' @('mics', '--no-probe') | Out-Null
           $env:OPENAI_API_KEY = 'sk-ci-smoke-test-this-is-not-a-key'
           $d = Run-Exe 'doctor' @('doctor')
-          if ($d -notmatch 'PortAudio') { throw 'doctor did not reach the microphone section' }
+          # Each of these fails when PyInstaller left a dependency out, without a traceback.
+          if ($d -notmatch 'PortAudio V\d') { throw 'PortAudio did not load' }
+          if ($d -notmatch 'keyboard hook installs') { throw 'pynput did not load' }
+          if ($d -notmatch 'tray icon available') { throw 'pystray or Pillow did not load' }
+          if ($d -match 'Credential Manager unavailable') { throw 'keyring did not load' }
           Run-Exe 'models' @('models') | Out-Null
           exit 0
       - uses: actions/upload-artifact@v4

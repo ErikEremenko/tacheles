@@ -28,5 +28,6 @@ def test_doctor_checks_every_part_without_crashing(
         "no API key",
         "run: tacheles setup",
         "no spell checker on Windows",
+        "Notifications",
     ):
         assert expected in out, expected

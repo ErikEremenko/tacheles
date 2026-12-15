@@ -185,6 +185,19 @@ def run(cfg: Config) -> int:
         out.append(_line(OK, f"mode {mode} → paste with {hotkeys.describe(chord)}", what))
 
     out.append("")
+    out.append("Notifications")
+    sounds = "on" if cfg.notify.get("sound", True) else "off ([notify] sound)"
+    out.append(_line(OK, f"tones {sounds}", "tacheles sounds plays them"))
+    try:
+        import PIL  # noqa: F401
+        import pystray  # noqa: F401
+
+        out.append(_line(OK, "tray icon available", "it may sit behind the ^ in the taskbar"))
+    except Exception as exc:  # noqa: BLE001
+        warnings += 1
+        out.append(_line(WARN, "no tray icon", f"{type(exc).__name__}: {exc}"[:100]))
+
+    out.append("")
     out.append("Profiles")
     for name in sorted(list_profiles()):
         try:
