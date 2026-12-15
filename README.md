@@ -322,6 +322,25 @@ session. **It has not been run on a real Mac.** If yours is the first, an issue 
 is genuinely useful — particularly whether the hotkey survives a German or Russian layout, and
 whether the paste lands in Electron apps.
 
+## Your own transcription endpoint
+
+Optional, and most people should skip it. [`relay/`](relay/README.md) is a small Cloudflare Worker
+you deploy yourself: one hostname of yours that your machines reach instead of OpenAI's, useful
+when a machine of yours is on an awkward network. **Every client keeps using its own OpenAI key** —
+the relay holds none, and forwards yours untouched — and access needs a token per device that you
+issue and can revoke.
+
+> **No warranty, and no data kept.** A relay forwards transcription requests to OpenAI using the
+> caller's own API key. It does not store audio, transcripts or keys; only status, size and timing
+> are logged. Provided as is, without warranty — the operator is not responsible for content
+> passed through it, or for the caller's use of OpenAI. Users are responsible for complying with
+> OpenAI's terms and with the rules of the network and device they use.
+
+There is no relay to sign up for: you run your own, or you do not use it. It is not a way around a
+network policy on a machine someone else manages — see [docs/NETWORK.md](docs/NETWORK.md) for a
+network that needs a proxy, and [docs/LOCAL.md](docs/LOCAL.md) for keeping the audio on the
+machine entirely.
+
 ## How the text reaches your app
 
 This is the genuinely hard part on Wayland, which deliberately stops one app synthesising input

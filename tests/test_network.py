@@ -182,3 +182,86 @@ def test_a_refusal_and_a_drop_are_reported_differently(monkeypatch):
     ok, detail = network.connect("example.invalid", 443, timeout=1.0)
     assert ok is False
     assert "dropped" in detail
+# --------------------------------------------------------------------------- a relay
+
+
+@pytest.fixture
+def no_keyring(monkeypatch):
+    """No OS keychain, so the config file is the only place a relay token can come from."""
+    monkeypatch.setattr(network, "relay_token_from_keyring", lambda: None)
+
+
+def test_a_relay_token_is_sent_as_its_own_header(clean_env, no_keyring):
+    """Never in Authorization: that carries the user's own OpenAI key, which a relay forwards."""
+    cfg = load_config()
+    cfg.data["network"] = {"relay_token": "tacheles_abc"}
+    assert network.relay_headers(cfg) == {"X-Relay-Token": "tacheles_abc"}
+    assert transcribe._transport(cfg, 10.0)["default_headers"] == {"X-Relay-Token": "tacheles_abc"}
+
+
+def test_no_relay_token_means_no_extra_header(clean_env, no_keyring):
+    assert network.relay_headers(load_config()) == {}
+    assert "default_headers" not in transcribe._transport(load_config(), 10.0)
+
+
+def test_the_keychain_is_preferred_over_the_config_file(clean_env, monkeypatch):
+    cfg = load_config()
+    cfg.data["network"] = {"relay_token": "from-config"}
+    monkeypatch.setattr(network, "relay_token_from_keyring", lambda: "from-keychain")
+    resolved = network.settings(cfg)
+    assert resolved.relay_token == "from-keychain"
+    assert resolved.relay_origin == "the OS keychain"
+
+
+def test_the_environment_beats_even_the_keychain(clean_env, monkeypatch):
+    monkeypatch.setattr(network, "relay_token_from_keyring", lambda: "from-keychain")
+    monkeypatch.setenv("TACHELES_RELAY_TOKEN", "from-env")
+    assert network.settings(load_config()).relay_token == "from-env"
+
+
+def test_the_relay_token_is_never_printed(clean_env, no_keyring):
+    cfg = load_config()
+    cfg.data["network"] = {"relay_token": "tacheles_secret_value"}
+    summary = " ".join(network.settings(cfg).summary())
+    assert "tacheles_secret_value" not in summary
+    assert "relay token set" in summary
+
+
+def test_using_relay_is_about_where_requests_go(clean_env, no_keyring):
+    cfg = load_config()
+    assert network.using_relay(cfg) is False
+    cfg.data["openai"] = {**cfg.openai, "base_url": "https://relay.example.com/v1"}
+    assert network.using_relay(cfg) is True
+    # A base_url that is still OpenAI is not a relay, however it is spelled.
+    cfg.data["openai"] = {**cfg.openai, "base_url": "https://api.openai.com/v1"}
+    assert network.using_relay(cfg) is False
+
+
+def test_the_endpoint_line_says_whether_a_token_is_set(clean_env, no_keyring):
+    cfg = load_config()
+    assert "OpenAI directly" in network.endpoint_line(cfg)
+    cfg.data["openai"] = {**cfg.openai, "base_url": "https://relay.example.com/v1"}
+    assert "no access token set" in network.endpoint_line(cfg)
+    cfg.data["network"] = {"relay_token": "t"}
+    assert "with an access token" in network.endpoint_line(cfg)
+
+
+def test_a_401_from_a_relay_is_diagnosed_differently_from_one_from_openai(clean_env, no_keyring):
+    """The same status means two different fixes depending on which one answered."""
+    cfg = load_config()
+    cfg.data["openai"] = {**cfg.openai, "base_url": "https://relay.example.com/v1"}
+
+    # No token set: the relay is the thing refusing.
+    advice = network.diagnose(Exception("Error code: 401 - unauthorized"), cfg)
+    assert "--set-relay-token" in advice
+
+    # A token is set, so what was refused is the key behind it.
+    cfg.data["network"] = {"relay_token": "tacheles_abc"}
+    advice = network.diagnose(Exception("Error code: 401 - unauthorized"), cfg)
+    assert "auth status" in advice
+    assert "forwards yours" in advice
+
+
+def test_a_401_without_a_relay_is_left_to_the_normal_path(clean_env, no_keyring):
+    advice = network.diagnose(Exception("Error code: 401"), load_config())
+    assert "--set-relay-token" not in advice

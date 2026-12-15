@@ -1,0 +1,8 @@
+# Copy to .dev.vars for `wrangler dev`. Never commit the real file; .gitignore excludes it.
+#
+# There is no OPENAI_API_KEY here, and there is no setting for one: the relay holds no key. Each
+# client sends its own, and it is forwarded untouched.
+#
+# Set this only for a relay you mean to leave open to anyone who finds the hostname. Read the
+# "Leaving it open" section of README.md first.
+# ALLOW_OPEN=true

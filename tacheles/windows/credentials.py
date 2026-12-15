@@ -7,10 +7,17 @@ Credential Manager > Windows Credentials, with "local machine" persistence: keyr
 
 from __future__ import annotations
 
-from ..desktop.credentials import SERVICE, USERNAME, CredentialError, Store
+from ..desktop.credentials import (
+    RELAY_USERNAME,
+    SERVICE,
+    USERNAME,
+    CredentialError,
+    Store,
+)
 
 __all__ = [
     "LABEL",
+    "RELAY_USERNAME",
     "SERVICE",
     "USERNAME",
     "CredentialError",

@@ -16,6 +16,9 @@ from collections.abc import Callable
 
 SERVICE = "tacheles"
 USERNAME = "openai"
+#: A relay's access token, kept apart from the OpenAI key because it is a different credential
+#: with a different lifetime: revoking one must not disturb the other.
+RELAY_USERNAME = "relay"
 
 
 class CredentialError(RuntimeError):
@@ -47,26 +50,26 @@ class Store:
             return False
         return True
 
-    def get_key(self) -> str | None:
+    def get_key(self, account: str = USERNAME) -> str | None:
         try:
-            return self.vault().get_password(SERVICE, USERNAME) or None
+            return self.vault().get_password(SERVICE, account) or None
         except Exception:  # noqa: BLE001 - an unreadable keychain is "no key here", as on Linux
             return None
 
-    def store_key(self, key: str) -> None:
+    def store_key(self, key: str, account: str = USERNAME) -> None:
         vault = self.vault()
         # keyring parks an existing entry under a second name ("openai@tacheles") before writing
         # a new one, which would leave the old key behind. Deleting first leaves exactly one.
         with contextlib.suppress(Exception):  # nothing stored yet
-            vault.delete_password(SERVICE, USERNAME)
+            vault.delete_password(SERVICE, account)
         try:
-            vault.set_password(SERVICE, USERNAME, key)
+            vault.set_password(SERVICE, account, key)
         except Exception as exc:  # noqa: BLE001
             raise CredentialError(f"could not write to {self.label}: {exc}") from exc
 
-    def delete_key(self) -> bool:
+    def delete_key(self, account: str = USERNAME) -> bool:
         try:
-            self.vault().delete_password(SERVICE, USERNAME)
+            self.vault().delete_password(SERVICE, account)
         except Exception:  # noqa: BLE001
             return False
         return True

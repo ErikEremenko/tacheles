@@ -1,0 +1,130 @@
+#!/bin/bash
+# Manage the access tokens for your own relay.
+#
+#   ./scripts/relay-keys add <label>        mint a token and register it (printed once)
+#   ./scripts/relay-keys list               labels, when created, when last used, requests today
+#   ./scripts/relay-keys disable <label>    stop a device, keeping its record
+#   ./scripts/relay-keys enable <label>     let it back in
+#   ./scripts/relay-keys delete <label>     remove it entirely
+#
+# Tokens are stored only as SHA-256 hashes, so `list` can never show one and `add` is the only
+# time you will see it. These are access tokens for your relay, not OpenAI keys: the relay holds
+# no OpenAI key and each client keeps using its own.
+
+set -euo pipefail
+
+kv() { npx --no-install wrangler kv key "$@" --binding DEVICE_TOKENS --remote; }
+die() { printf 'relay-keys: %s\n' "$*" >&2; exit 1; }
+
+sha256() { printf '%s' "$1" | openssl dgst -sha256 | awk '{print $NF}'; }
+
+# Every token record, as "hash<TAB>json". Used by everything but `add`.
+records() {
+  npx --no-install wrangler kv key list --binding DEVICE_TOKENS --remote --prefix "token:" 2>/dev/null \
+    | python3 -c '
+import json, sys
+try:
+    for row in json.load(sys.stdin):
+        print(row["name"].split(":", 1)[1])
+except (json.JSONDecodeError, KeyError):
+    pass
+'
+}
+
+record_for_label() {
+  local want="$1" hash
+  while read -r hash; do
+    [[ -n "$hash" ]] || continue
+    local value
+    value="$(kv get "token:$hash" 2>/dev/null || true)"
+    local label
+    label="$(printf '%s' "$value" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("label",""))' 2>/dev/null || true)"
+    if [[ "$label" == "$want" ]]; then
+      printf '%s\t%s\n' "$hash" "$value"
+      return 0
+    fi
+  done < <(records)
+  return 1
+}
+
+write_record() {  # hash, json
+  printf '%s' "$2" | kv put "token:$1" --path /dev/stdin
+}
+
+set_flag() {  # label, true|false
+  local found hash value
+  found="$(record_for_label "$1")" || die "no device called '$1' (see: relay-keys list)"
+  hash="${found%%$'\t'*}"
+  value="${found#*$'\t'}"
+  value="$(printf '%s' "$value" | python3 -c "
+import json, sys
+d = json.load(sys.stdin)
+d['disabled'] = $2
+print(json.dumps(d))
+")"
+  write_record "$hash" "$value"
+}
+
+cmd="${1:-}"
+case "$cmd" in
+  add)
+    label="${2:-}"
+    [[ -n "$label" ]] || die "usage: relay-keys add <label>"
+    [[ "$label" =~ ^[a-zA-Z0-9_-]+$ ]] || die "label: letters, digits, - and _ only"
+    record_for_label "$label" >/dev/null 2>&1 && die "'$label' already exists"
+    # 32 random bytes, URL-safe. Long enough that guessing is not a threat model.
+    token="tacheles_$(openssl rand -base64 32 | tr -d '=+/' | cut -c1-43)"
+    hash="$(sha256 "$token")"
+    write_record "$hash" "$(printf '{"label":"%s","disabled":false,"created":"%s"}' \
+      "$label" "$(date -u +%Y-%m-%dT%H:%M:%SZ)")"
+    echo ""
+    echo "Device:  $label"
+    echo "Token:   $token"
+    echo ""
+    echo "This is the only time the token is shown; only its SHA-256 is stored."
+    echo "On that machine:"
+    echo "    tacheles network --set-relay https://<your-relay-host>/v1"
+    echo "  then paste the token when it asks. Its OpenAI key is unchanged."
+    ;;
+
+  list)
+    printf '%-20s %-12s %-12s %-9s %s\n' LABEL CREATED "LAST USED" TODAY STATUS
+    while read -r hash; do
+      [[ -n "$hash" ]] || continue
+      value="$(kv get "token:$hash" 2>/dev/null || true)"
+      [[ -n "$value" ]] || continue
+      seen="$(kv get "seen:$hash" 2>/dev/null || true)"
+      day_bucket=$(( $(date -u +%s) / 86400 ))
+      today="$(kv get "rate:$hash:day:$day_bucket" 2>/dev/null || echo 0)"
+      printf '%s' "$value" | python3 -c "
+import json, sys
+d = json.load(sys.stdin)
+print('%-20s %-12s %-12s %-9s %s' % (
+    d.get('label', '?')[:20],
+    (d.get('created') or '-')[:10],
+    ('${seen:--}' or '-')[:10],
+    '${today:-0}' or '0',
+    'disabled' if d.get('disabled') else 'active',
+))
+" 2>/dev/null || true
+    done < <(records)
+    ;;
+
+  disable) [[ -n "${2:-}" ]] || die "usage: relay-keys disable <label>"; set_flag "$2" true;  echo "disabled $2" ;;
+  enable)  [[ -n "${2:-}" ]] || die "usage: relay-keys enable <label>";  set_flag "$2" false; echo "enabled $2" ;;
+
+  delete)
+    label="${2:-}"
+    [[ -n "$label" ]] || die "usage: relay-keys delete <label>"
+    found="$(record_for_label "$label")" || die "no device called '$label'"
+    hash="${found%%$'\t'*}"
+    kv delete "token:$hash"
+    kv delete "seen:$hash" 2>/dev/null || true
+    echo "deleted $label"
+    ;;
+
+  *)
+    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+    exit 1
+    ;;
+esac

@@ -31,6 +31,10 @@ PROXY_VARS = ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
 #: Where Python and OpenSSL look for a certificate bundle, if told to.
 CA_VARS = ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE")
 
+#: The header a self-hosted relay uses to gate access. Deliberately not Authorization, which
+#: carries the user's own OpenAI key and is forwarded upstream untouched.
+RELAY_HEADER = "X-Relay-Token"
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -39,6 +43,8 @@ class Settings:
     ca_bundle: str = ""
     ca_origin: str = ""
     verify: bool = True
+    relay_token: str = ""
+    relay_origin: str = ""
 
     @property
     def configured(self) -> bool:
@@ -53,6 +59,8 @@ class Settings:
             lines.append(f"CA bundle {self.ca_bundle} (from {self.ca_origin})")
         if not self.verify:
             lines.append("certificate checks are OFF")
+        if self.relay_token:
+            lines.append(f"relay token set (from {self.relay_origin})")
         return lines
 
 
@@ -92,13 +100,96 @@ def settings(cfg: Config) -> Settings:
     if ca and not Path(ca).expanduser().is_file():
         ca, ca_origin = "", ""  # a path that is not there would fail every request
 
+    # Environment first (a one-off override), then the keychain, then the config file.
+    relay, relay_origin = "", ""
+    if env_relay := os.environ.get("TACHELES_RELAY_TOKEN", "").strip():
+        relay, relay_origin = env_relay, "$TACHELES_RELAY_TOKEN"
+    elif stored := relay_token_from_keyring():
+        relay, relay_origin = stored, "the OS keychain"
+    elif from_config := str(network.get("relay_token") or "").strip():
+        relay, relay_origin = from_config, "[network] relay_token"
+
     return Settings(
         proxy=proxy,
         proxy_origin=proxy_origin,
         ca_bundle=str(Path(ca).expanduser()) if ca else "",
         ca_origin=ca_origin,
         verify=bool(network.get("verify_tls", True)),
+        relay_token=relay,
+        relay_origin=relay_origin,
     )
+
+
+#: secret-tool attributes for the relay token on Linux, parallel to transcribe's for the API key.
+_RELAY_KEYRING_ATTRS = ("service", "tacheles", "key", "relay")
+
+
+def relay_token_from_keyring() -> str | None:
+    """The relay token out of the OS keychain, or None.
+
+    Preferred over the config file because it is a credential, even if a weak one: it opens one
+    person's relay and reaches nothing at OpenAI. The config file is written 0600 and remains a
+    perfectly reasonable place for it on a machine with no keyring at all.
+    """
+    from . import host
+
+    if (credentials := host.module("credentials")) is not None:
+        return credentials.STORE.get_key(account=credentials.RELAY_USERNAME)
+
+    import shutil
+    import subprocess
+
+    if not shutil.which("secret-tool"):
+        return None
+    try:
+        out = subprocess.run(
+            ["secret-tool", "lookup", *_RELAY_KEYRING_ATTRS],
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.decode("utf-8", "replace").strip() or None
+
+
+def store_relay_token(token: str) -> bool:
+    """Put the relay token in the OS keychain. False when there is none to put it in."""
+    from . import host
+
+    if (credentials := host.module("credentials")) is not None:
+        try:
+            credentials.STORE.store_key(token, account=credentials.RELAY_USERNAME)
+        except credentials.CredentialError:
+            return False
+        return True
+
+    import shutil
+    import subprocess
+
+    if not shutil.which("secret-tool"):
+        return False
+    try:
+        done = subprocess.run(
+            ["secret-tool", "store", "--label=tacheles relay token", *_RELAY_KEYRING_ATTRS],
+            input=token.encode("utf-8"),
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+def relay_headers(cfg: Config) -> dict[str, str]:
+    """The extra header a self-hosted relay needs, or nothing.
+
+    Sent alongside the OpenAI key, never instead of it: a relay built the way relay/ is holds no
+    key of its own and forwards the user's, so both have to travel.
+    """
+    token = settings(cfg).relay_token
+    return {RELAY_HEADER: token} if token else {}
 
 
 def http_client(cfg: Config, timeout: float):
@@ -155,6 +246,22 @@ def apply(cfg: Config) -> dict[str, str]:
     return values
 
 
+def using_relay(cfg: Config) -> bool:
+    """Whether requests go somewhere other than OpenAI's own API."""
+    base = str(cfg.openai.get("base_url") or "").strip()
+    return bool(base) and "api.openai.com" not in base
+
+
+def endpoint_line(cfg: Config) -> str:
+    """One line naming where requests go, for `doctor`."""
+    host, port = api_host(cfg)
+    if not using_relay(cfg):
+        return f"{host} (OpenAI directly)"
+    resolved = settings(cfg)
+    gate = "with an access token" if resolved.relay_token else "with no access token set"
+    return f"{host}:{port} (self-hosted endpoint, {gate})"
+
+
 def diagnose(exc: BaseException, cfg: Config) -> str:
     """Turn a connection failure into the next thing to try.
 
@@ -164,6 +271,19 @@ def diagnose(exc: BaseException, cfg: Config) -> str:
     """
     text = f"{exc}".lower()
     resolved = settings(cfg)
+    # A 401 means two different things depending on who answered it, and the difference is the
+    # whole of the fix: a relay rejects its own access token, OpenAI rejects your API key.
+    if using_relay(cfg) and ("401" in text or "unauthorized" in text or "relay token" in text):
+        if "relay token" in text or not resolved.relay_token:
+            return (
+                "the endpoint refused the access token. Set it with "
+                "`tacheles network --set-relay-token`, or ask whoever runs it for one."
+            )
+        return (
+            "the endpoint accepted the access token and something refused the OpenAI key behind "
+            "it. Check the key with `tacheles auth status`; a relay forwards yours rather than "
+            "holding one of its own."
+        )
     if "certificate" in text or "ssl" in text or "tlsv1" in text:
         if resolved.ca_bundle:
             return (

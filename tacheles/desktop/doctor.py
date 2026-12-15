@@ -40,6 +40,7 @@ def network_section(cfg: Config) -> Section:
     """What this machine needs to reach the internet, and where each setting came from."""
     out = ["", "Network"]
     resolved = network.settings(cfg)
+    out.append(_line(OK, f"endpoint: {network.endpoint_line(cfg)}"))
     if not resolved.configured:
         return out + [_line(OK, "direct connection", "no proxy or custom certificate needed")], 0, 0
     warnings = 0

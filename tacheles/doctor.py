@@ -103,6 +103,7 @@ def run(cfg: Config) -> int:
     out.append("")
     out.append("Network")
     net = network.settings(cfg)
+    out.append(_line(OK, f"endpoint: {network.endpoint_line(cfg)}"))
     if not net.configured:
         out.append(_line(OK, "direct connection", "no proxy or custom certificate needed"))
     else:

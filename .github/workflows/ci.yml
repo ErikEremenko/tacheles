@@ -38,3 +38,16 @@ jobs:
         run: uv run ruff format --check tacheles tests
       - name: Tests
         run: uv run pytest -q
+
+  relay:
+    # The optional self-hosted endpoint in relay/. Node's own test runner, no dependencies, so
+    # this costs seconds; without it the relay would be the one part of the repo nothing checks.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Tests
+        run: node --test
+        working-directory: relay

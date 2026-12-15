@@ -79,7 +79,17 @@ What you can do without asking anyone:
 - **Dictate on a machine you own** and let the text travel rather than the audio.
 
 If you do run your own OpenAI-compatible endpoint somewhere, tacheles needs no special support for
-it — point `[openai] base_url` at it and keep your key there instead of on the client:
+it — point `[openai] base_url` at it and keep your key there instead of on the client. There is a
+small one in [`relay/`](../relay/README.md) if you want it: a Cloudflare Worker serving only the
+transcription endpoint, with a revocable token per machine, which you deploy yourself and which
+holds no key of its own — your client still sends yours. One command points tacheles at it:
+
+```bash
+tacheles network --set-relay https://your-endpoint.example.com/v1
+```
+
+It is provided as is and without warranty, and it is not a way past anybody's block; its README
+says both.
 
 ```toml
 [openai]

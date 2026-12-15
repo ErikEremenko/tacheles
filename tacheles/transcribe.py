@@ -236,13 +236,19 @@ def local_model(cfg: Config) -> str:
 
 
 def _transport(cfg: Config, timeout: float) -> dict:
-    """`http_client=...` when this machine needs a proxy or a private CA, otherwise nothing.
+    """What to hand the OpenAI client beyond the key: a transport, a relay header, or nothing.
 
-    Passing nothing leaves the SDK's own client in place, which is what nearly every machine
+    Passing no `http_client` leaves the SDK's own in place, which is what nearly every machine
     wants; see network.py for why the two that do not cannot simply export HTTPS_PROXY.
     """
-    client = network.http_client(cfg, timeout)
-    return {"http_client": client} if client is not None else {}
+    out: dict = {}
+    if (client := network.http_client(cfg, timeout)) is not None:
+        out["http_client"] = client
+    # A self-hosted relay gates access on its own header. The API key still goes where it always
+    # went, in Authorization, because such a relay holds no key and forwards the user's own.
+    if headers := network.relay_headers(cfg):
+        out["default_headers"] = headers
+    return out
 
 
 def get_client(cfg: Config):

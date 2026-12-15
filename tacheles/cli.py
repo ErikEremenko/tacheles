@@ -899,6 +899,18 @@ def cmd_network(args, cfg: Config) -> int:
         print(f"{'set' if value else 'cleared'} [network] proxy in {path}")
         print("Restart the background app for it to take effect: tacheles run")
         return 0
+    if args.set_relay is not None:
+        return _set_relay(args.set_relay.strip(), cfg)
+    if args.set_relay_token is not None:
+        value = args.set_relay_token.strip()
+        if value and network.store_relay_token(value):
+            print("stored the relay token in the OS keychain")
+        else:
+            path = cfg_module.set_value("network", "relay_token", value)
+            print(f"{'set' if value else 'cleared'} [network] relay_token in {path}")
+        print("Your OpenAI key is unchanged: a relay holds none and forwards yours.")
+        print("Restart the background app for it to take effect: tacheles run")
+        return 0
     if args.set_ca is not None:
         value = args.set_ca.strip()
         if value and not Path(value).expanduser().is_file():
@@ -965,6 +977,46 @@ def cmd_network(args, cfg: Config) -> int:
         print(f"\n  next step: {network.diagnose(exc, cfg)}")
         return 1
     print(f"  {doctor.OK} reached, {len(models)} transcription model(s) available")
+    return 0
+
+
+def _set_relay(url: str, cfg: Config) -> int:
+    """Point tacheles at a self-hosted endpoint and store its access token.
+
+    Two settings, asked for together because they are useless apart: the address, and the token
+    that opens it. The OpenAI key is deliberately not touched — a relay built the way relay/ is
+    holds none and forwards the user's own.
+    """
+    import getpass
+
+    if not url:
+        cfg_module.set_value("openai", "base_url", "")
+        network.store_relay_token("")
+        cfg_module.set_value("network", "relay_token", "")
+        print("cleared the relay; tacheles will talk to api.openai.com directly")
+        return 0
+    if not url.startswith(("http://", "https://")):
+        return _err(f"{url!r} is not a URL; it should look like https://relay.example.com/v1")
+    if not url.rstrip("/").endswith("/v1"):
+        print(f"note: most endpoints live under /v1, and {url!r} does not end in it")
+
+    cfg_module.set_value("openai", "base_url", url)
+    print(f"base_url set to {url}")
+    try:
+        token = getpass.getpass("Relay access token (input hidden, blank to skip): ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        token = ""
+    if token:
+        if network.store_relay_token(token):
+            print("token stored in the OS keychain")
+        else:
+            path = cfg_module.set_value("network", "relay_token", token)
+            print(f"no keychain available, so the token is in {path} (0600)")
+    else:
+        print("no token stored; set one later with: tacheles network --set-relay-token")
+    print("\nYour OpenAI key is unchanged — a relay holds none and forwards yours.")
+    print("Check it with: tacheles network")
     return 0
 
 
@@ -1233,6 +1285,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--set-ca",
         metavar="FILE",
         help='root certificate of a proxy that inspects HTTPS ("" clears it)',
+    )
+    sp.add_argument(
+        "--set-relay",
+        metavar="URL",
+        help='point at a self-hosted endpoint and store its token ("" clears both)',
+    )
+    sp.add_argument(
+        "--set-relay-token",
+        metavar="TOKEN",
+        help='access token for a self-hosted endpoint, if yours asks for one ("" clears it)',
     )
 
     sp = add("mics", cmd_mics, "list microphones and show which ones actually work")
