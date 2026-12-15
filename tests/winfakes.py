@@ -183,10 +183,17 @@ def pynput_modules() -> dict[str, types.ModuleType]:
 
 
 class RecordingTray:
-    """A tray that remembers every state it was shown."""
+    """A tray that remembers every state it was shown, and every menu refresh it was asked for.
+
+    Hand-written rather than inheriting NullTray, which is the usual trade -- and it drifted: adding
+    `refresh_menu` to the real trays broke two agent tests here, because a double that lists its
+    methods by hand only has the ones somebody remembered. The refreshes are counted rather than
+    ignored, since "the menu was told a transcript arrived" is now something worth asserting.
+    """
 
     def __init__(self, menu=None):
         self.menu = menu
+        self.refreshes = 0
         self.states: list[tuple[str, str]] = []
         self.toasts: list[tuple[str, str]] = []
         self.idle_text = ""
@@ -198,6 +205,9 @@ class RecordingTray:
 
     def show(self, state, text=""):
         self.states.append((state, text))
+
+    def refresh_menu(self):
+        self.refreshes += 1
 
     def toast(self, title, message):
         self.toasts.append((title, message))

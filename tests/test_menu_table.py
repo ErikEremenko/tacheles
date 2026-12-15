@@ -139,3 +139,30 @@ def test_the_extension_still_parses():
         ["node", "--input-type=module", "-e", stripped], capture_output=True, text=True, check=False
     )
     assert "SyntaxError" not in result.stderr, result.stderr[:800]
+
+
+# --------------------------------------------------------------------------- freshness
+
+
+@pytest.mark.parametrize("platform", sorted(AGENTS))
+def test_recent_transcripts_is_rebuilt_rather_than_fixed_at_startup(platform):
+    """ "Exists" was not enough. On 0.3.10 the submenu existed on all three platforms and showed
+    nothing on macOS, because it was built once while the menu was being constructed -- at startup,
+    when a new install has no transcripts. It has to be declared as a rebuilt submenu, and the agent
+    has to tell the backend when a transcript arrives, because pystray's documentation says a
+    platform need not regenerate a menu when it is shown."""
+    source = AGENTS[platform].read_text(encoding="utf-8")
+    assert "tray.submenu(self._recent_items)" in source, (
+        "Recent transcripts is not declared as a rebuilt submenu"
+    )
+    assert "refresh_menu" in source, "nothing tells the tray that a transcript arrived"
+
+
+def test_the_gnome_menu_rebuilds_its_lists_when_it_opens():
+    """Linux never had this bug -- the extension rebuilds on open-state-changed -- and a test is
+    what keeps that true rather than lucky."""
+    source = (EXTENSION / "extension.js").read_text(encoding="utf-8")
+    assert "open-state-changed" in source
+    start = source.index("open-state-changed")
+    handler = source[start : start + 400]
+    assert "_buildHistory" in handler, "the transcript list is not rebuilt when the menu opens"

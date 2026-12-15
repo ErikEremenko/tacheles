@@ -74,6 +74,9 @@ class NullTray:
         on_ready()
         self._stopped.wait()
 
+    def refresh_menu(self) -> None:
+        """Nothing to refresh without a tray, and the agent should not have to know that."""
+
     def stop(self) -> None:
         self._stopped.set()
 
@@ -109,8 +112,19 @@ def _items(pystray, menu):
             out.append(pystray.Menu.SEPARATOR)
             continue
         if isinstance(action, (Submenu, list, tuple)):
-            entries = action.build() if isinstance(action, Submenu) else action
-            out.append(pystray.MenuItem(text, pystray.Menu(*_items(pystray, entries))))
+            if isinstance(action, Submenu):
+                # A callable, so pystray regenerates the entries when the menu is shown. Calling
+                # build() here instead -- which is what this did -- fixes the list at the moment the
+                # menu is constructed, which is startup: on a new install that is an empty Recent
+                # transcripts submenu for ever, while History and "Copy last" read the file at click
+                # time and work. The docstring said "built each time the menu opens" and the code
+                # never did it.
+                submenu_items = pystray.Menu(
+                    lambda build=action.build: tuple(_items(pystray, build()))
+                )
+            else:
+                submenu_items = pystray.Menu(*_items(pystray, action))
+            out.append(pystray.MenuItem(text, submenu_items))
             continue
         out.append(
             pystray.MenuItem(
@@ -149,6 +163,17 @@ class Tray(NullTray):
         self.icon = pystray.Icon("tacheles", self._images["idle"], "tacheles", pystray.Menu(*items))
         self._timer: threading.Timer | None = None
         self._lock = threading.Lock()
+
+    def refresh_menu(self) -> None:
+        """Tell the backend the menu is out of date.
+
+        pystray's documentation is explicit that where a dynamic value changes because of an outside
+        event, this has to be called, because not every platform regenerates a menu when it is
+        displayed. A finished transcription is exactly such an event, so a callable submenu alone is
+        not enough on macOS.
+        """
+        with contextlib.suppress(Exception):
+            self.icon.update_menu()
 
     def _status(self) -> str:
         text = f"{LABELS.get(self.state, self.state)}: {self.text}" if self.text else "Ready"
