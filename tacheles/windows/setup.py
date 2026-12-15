@@ -17,6 +17,7 @@ from ..config import Config
 from . import credentials, hotkeys
 
 OK, WARN, BAD = "✓", "!", "✗"
+_MARK = {"ok": OK, "unreachable": WARN, "rejected": BAD}
 
 
 def verify_key(cfg: Config, key: str) -> tuple[str, str]:
@@ -93,7 +94,7 @@ def run(
         print(f"  {OK} OPENAI_API_KEY is set in your environment and is used before any stored")
         print("    key, so nothing is stored. Unset it to use Credential Manager instead.")
         status, detail = verify(cfg, env)
-        print(f"  {OK if status == 'ok' else BAD} {detail}")
+        print(f"  {_MARK[status]} {detail}")
         if status == "rejected":
             return 1
     else:
@@ -110,7 +111,7 @@ def run(
         if not stored:
             if key:
                 status, detail = verify(cfg, key)
-                print(f"  {OK if status == 'ok' else BAD} {detail}")
+                print(f"  {_MARK[status]} {detail}")
                 if status == "rejected":
                     return 1
             else:
