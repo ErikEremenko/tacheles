@@ -153,8 +153,32 @@ def test_localhost_resolves():
     assert ok is True and detail
 
 
-def test_a_closed_port_is_distinguished_from_a_dropped_connection():
-    """A refusal is a proxy expecting to be used; a timeout is a filter saying no."""
+def test_a_port_that_is_not_listening_is_not_reachable():
+    """Only that, deliberately: whether a closed local port is refused or silently dropped is
+    the operating system's choice, and Windows drops where Linux and macOS refuse."""
     ok, detail = network.connect("127.0.0.1", 9, timeout=1.0)
+    assert ok is False and detail
+
+
+def test_a_refusal_and_a_drop_are_reported_differently(monkeypatch):
+    """The distinction is what makes the report useful: a refusal is usually a proxy expecting
+    to be used, a silent drop is usually a filter deciding you may not go there. Tested against
+    the two exceptions rather than a real socket, which answers differently per platform."""
+    import socket
+
+    def refuse(*args, **kwargs):
+        raise OSError(111, "Connection refused")
+
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    ok, detail = network.connect("example.invalid", 443, timeout=1.0)
     assert ok is False
-    assert "within" not in detail  # refused immediately, not timed out
+    assert "Connection refused" in detail
+    assert "dropped" not in detail
+
+    def drop(*args, **kwargs):
+        raise TimeoutError
+
+    monkeypatch.setattr(socket, "create_connection", drop)
+    ok, detail = network.connect("example.invalid", 443, timeout=1.0)
+    assert ok is False
+    assert "dropped" in detail
