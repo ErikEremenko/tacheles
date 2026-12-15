@@ -69,11 +69,15 @@ def test_an_empty_dacl_is_not_called_private():
     assert "no access-control entries" in detail
 
 
-def test_the_users_own_sid_is_required():
-    """If the user cannot reach their own token, something is wrong even though nobody else can."""
+def test_access_through_a_group_is_still_private():
+    """The user's own SID need not appear. The Windows runner signs in as the built-in
+    Administrator, whose access to its own profile arrives through S-1-5-32-544 rather than an ACE
+    naming the account -- a perfectly private file that the stricter rule rejected.
+
+    Exclusivity is the question. Whether *this* user can reach the file is already answered by
+    having read it."""
     ok, detail = acl.verdict([SYSTEM, ADMINISTRATORS], me=ME)
-    assert not ok
-    assert "does not grant" in detail
+    assert ok, detail
 
 
 # --------------------------------------------------------------------------- the Win32 part

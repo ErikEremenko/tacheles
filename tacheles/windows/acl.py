@@ -99,15 +99,20 @@ def _kernel32():
 def verdict(grantees: list[str], me: str) -> tuple[bool, str]:
     """Whether a DACL granting exactly these SIDs is acceptable for a private file.
 
-    Separated from every Win32 call so the decision -- which is the part with judgement in it -- can
-    be tested on any machine, and so a reader can check the rule without reading ctypes.
+    The question is **exclusivity**: can any account other than this one reach the file. It is not
+    whether this user can -- that is already proven by having read the file, and requiring the
+    user's own SID in the DACL was wrong. Access can arrive through a group: the Windows runner
+    signs in as the built-in Administrator, whose access to its own profile comes via
+    S-1-5-32-544 and not through an ACE naming the account, so the stricter rule failed a file that
+    was perfectly private. A legitimate case, and the rule did not survive contact with it.
+
+    Separated from every Win32 call so the decision -- the part with judgement in it -- can be
+    tested on any machine, and so a reader can check the rule without reading ctypes.
     """
     if not grantees:
         # An empty DACL denies everyone, but a DACL that could not be read arrives here the same
         # way, and "I could not tell" must never be reported as "it is safe".
         return False, "the file has no access-control entries, so nothing could be verified"
-    if me not in grantees:
-        return False, f"the file does not grant access to this user ({me})"
     strangers = sorted(set(grantees) - {me} - ALWAYS_ALLOWED)
     if strangers:
         return False, "these can also reach it: " + ", ".join(strangers)
