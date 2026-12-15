@@ -17,7 +17,11 @@ arrived without a tray icon, a notification or a line of output.
 
 from __future__ import annotations
 
+import contextlib
 import os
+import signal
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -132,42 +136,82 @@ def test_a_normal_start_still_registers_and_writes(tmp_path, fake_capture):
 # --------------------------------------------------------------------------- Linux
 
 
-def test_a_failed_pid_write_kills_the_capture_process(tmp_path, monkeypatch):
-    """The Linux capture is a separate process, so this is the case where the microphone stayed
-    open for the rest of the session with nothing able to name its pid."""
-    killed: list[tuple[int, int]] = []
-    monkeypatch.setattr(audio.os, "kill", lambda pid, sig: killed.append((pid, sig)))
+def _linux_recorder(tmp_path: Path, pid_path: Path, monkeypatch) -> audio.Recorder:
+    """A Recorder with no real recording tool behind it.
 
-    recorder = audio.Recorder(
+    `Recorder.__init__` resolves the backend, which checks that the tool is actually installed and
+    on macOS dispatches into tacheles.macos, where a Linux backend name does not exist at all. The
+    bug has nothing to do with which tools are installed, so the lookup is stubbed; leaving it real
+    is what made the first version of these tests pass here and fail on every CI runner.
+    """
+    monkeypatch.setattr(audio, "pick_backend", lambda preference="auto": "parecord")
+    return audio.Recorder(
         wav_path=tmp_path / "out.wav",
-        pid_path=_unwritable(tmp_path),
+        pid_path=pid_path,
         rate=16000,
         channels=1,
         candidates=[None],
         backend="parecord",
     )
-    monkeypatch.setattr(recorder, "_spawn", lambda candidate: 4242)  # noqa: ARG005
-    monkeypatch.setattr(recorder, "_wait_for_signal", lambda: True)
-
-    with pytest.raises(audio.AudioError, match="microphone has been closed"):
-        recorder.start()
-    assert killed == [(4242, audio.signal.SIGKILL)], "the capture process was left recording"
 
 
+def _sleeper() -> subprocess.Popen:
+    """A stand-in for the capture process: harmless, and observably alive until it is killed."""
+    return subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+@pytest.mark.usefixtures("on_linux")
+def test_a_failed_pid_write_kills_the_capture_process(tmp_path, monkeypatch):
+    """The Linux capture is a separate process, so this is the case where the microphone stayed
+    open for the rest of the session with nothing able to name its pid.
+
+    A real child process is started and the real os.kill runs, so this checks that the capture is
+    dead rather than that the code asked for it to be.
+    """
+    child = _sleeper()
+    try:
+        recorder = _linux_recorder(tmp_path, _unwritable(tmp_path), monkeypatch)
+        monkeypatch.setattr(recorder, "_spawn", lambda candidate: child.pid)  # noqa: ARG005
+        monkeypatch.setattr(recorder, "_wait_for_signal", lambda: True)
+
+        assert child.poll() is None, "the stand-in capture was not running to begin with"
+        with pytest.raises(audio.AudioError, match="microphone has been closed"):
+            recorder.start()
+
+        assert child.wait(timeout=5) is not None, "the capture process was left recording"
+        assert child.returncode in (-signal.SIGKILL, 137), (
+            f"killed, but not the way the code says: {child.returncode}"
+        )
+    finally:
+        with contextlib.suppress(OSError):
+            child.kill()
+        with contextlib.suppress(Exception):
+            child.wait(timeout=5)
+
+
+@pytest.mark.usefixtures("on_linux")
 def test_the_killed_capture_is_not_still_held(tmp_path, monkeypatch):
     """A `_proc` left behind makes a later stop() believe there is something to finish, and report
     a recording that does not exist."""
     monkeypatch.setattr(audio.os, "kill", lambda pid, sig: None)
-    recorder = audio.Recorder(
-        wav_path=tmp_path / "out.wav",
-        pid_path=_unwritable(tmp_path),
-        rate=16000,
-        channels=1,
-        candidates=[None],
-        backend="parecord",
-    )
+    recorder = _linux_recorder(tmp_path, _unwritable(tmp_path), monkeypatch)
     monkeypatch.setattr(recorder, "_spawn", lambda candidate: 4242)  # noqa: ARG005
     monkeypatch.setattr(recorder, "_wait_for_signal", lambda: True)
     with pytest.raises(audio.AudioError):
         recorder.start()
     assert recorder._proc is None
+
+
+@pytest.mark.usefixtures("on_linux")
+def test_a_normal_linux_start_still_writes_the_pid(tmp_path, monkeypatch):
+    """The guard must not be the reason recording stops working."""
+    pid_path = tmp_path / "recording.pid"
+    recorder = _linux_recorder(tmp_path, pid_path, monkeypatch)
+    monkeypatch.setattr(recorder, "_spawn", lambda candidate: 4242)  # noqa: ARG005
+    monkeypatch.setattr(recorder, "_wait_for_signal", lambda: True)
+    assert recorder.start() == 4242
+    assert pid_path.read_text().splitlines()[0] == "4242"
