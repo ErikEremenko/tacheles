@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+- **Every dictation made a wasted round trip to /v1/models before uploading anything.**
+  `resolve_model` ran first to pick a model the key can see, and the answer changes about once a
+  year. Measured from Linux on a warm connection it was **807 ms of a 1387 ms dictation — 58% of
+  it** — and over a slow link it doubled the number of round trips rather than adding a fixed cost.
+  The preferred model is now tried directly, and the model list is consulted only if the API
+  actually refuses it, which also preserves the fallback behaviour. Measured again afterwards:
+  **1387 ms → 511 ms**.
+- **The API client is reused between dictations**, so the TLS connection stays warm. It was
+  rebuilt every time, which on an inspected or distant link can cost as much as the transcription.
+- **Per-stage timings are recorded for every dictation** — encode, api, correct, deliver — and
+  written to the history log. `tacheles history --timings` shows them, and `doctor` prints the
+  last dictation's breakdown and warns when it took more than four times the audio length. "That
+  took ten seconds" is otherwise impossible to act on, especially on a machine nobody can reach.
+- `latency_s` in the history was measured from after the model was resolved, so it under-reported
+  what a dictation actually cost. The new `timings.total` covers the whole thing.
+
+### On the model
+
+`gpt-transcribe` is already the fastest of the four, measured per model on the same clips through
+the same connection (median of 3, Linux, direct):
+
+| model | 2 s clip | 10 s clip |
+|---|---|---|
+| **gpt-transcribe** | **0.72 s** | **0.69 s** |
+| gpt-4o-mini-transcribe | 0.81 s | 0.61 s |
+| gpt-4o-transcribe | 1.02 s | 0.86 s |
+| whisper-1 | 0.85 s | 0.98 s |
+
+So there is no faster model to switch to, and the default needs no change. Latency barely tracks
+clip length, which is why a two-second clip taking ten seconds was never about the audio.
+
 ## 0.3.1 (2026-12-15)
 
 - **Fixed: pasting did not work on Windows.** `windows/clipboard.py` still read `Chord.vk`, which

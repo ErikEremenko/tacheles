@@ -787,6 +787,11 @@ def cmd_history(args, cfg: Config) -> int:
         if not args.full and len(text) > 100:
             text = text[:97] + "…"
         print(f"{ts}  {r.get('audio_seconds', 0):5.1f}s  {text}")
+        if args.timings:
+            from . import timing
+
+            line = timing.describe(r.get("timings"), r.get("audio_seconds"))
+            print(f"{'':18}{line or 'no timings recorded for this one'}")
     return 0
 
 
@@ -1313,6 +1318,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("-n", type=int, default=20)
     sp.add_argument("--full", action="store_true", help="do not truncate")
     sp.add_argument("--totals", action="store_true", help="show usage and estimated spend")
+    sp.add_argument(
+        "--timings", action="store_true", help="show where the time went in each dictation"
+    )
 
     sp = add("auth", cmd_auth, "store or check your OpenAI API key")
     sp.add_argument("action", choices=["login", "status", "logout"], nargs="?", default="status")

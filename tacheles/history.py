@@ -34,6 +34,8 @@ class Entry:
     latency_s: float
     mode: str
     cost_usd: float | None = None
+    #: Seconds per stage, from tacheles.timing. Absent on entries written before 0.3.3.
+    timings: dict[str, float] | None = None
 
     def as_dict(self) -> dict:
         return {
@@ -45,6 +47,7 @@ class Entry:
             "latency_s": round(self.latency_s, 2),
             "mode": self.mode,
             "cost_usd": self.cost_usd,
+            "timings": self.timings,
         }
 
 
