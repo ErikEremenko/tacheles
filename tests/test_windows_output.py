@@ -303,3 +303,64 @@ def test_deliver_pastes_through_the_real_chord_builder(win32, monkeypatch):
     assert result.injected is True, result.detail
     assert win32.sent, "no key events reached SendInput"
     assert win32.sent[0][0] == 0x11  # Ctrl down first
+
+
+# ----------------------------------------------------- choosing a chord, and refusing to paste
+
+
+class FakeWindows:
+    """A focused window, as GetForegroundWindow and friends would report it."""
+
+    def __init__(self, window_class="Notepad", exe="C:\\Windows\\notepad.exe", openable=True):
+        self.window_class = window_class
+        self.exe = exe
+        self.openable = openable
+
+    def install(self, monkeypatch):
+        monkeypatch.setattr(
+            clipboard,
+            "foreground_target",
+            lambda: (self.window_class, self.exe if self.openable else ""),
+        )
+
+
+def test_a_terminal_gets_the_terminal_chord(cfg, desk, monkeypatch):
+    """Ctrl+V does nothing in a console host, which looks exactly like being blocked."""
+    FakeWindows("ConsoleWindowClass", "C:\\Windows\\System32\\cmd.exe").install(monkeypatch)
+    assert clipboard.chord_for_target(cfg) == cfg.output["terminal_paste_chord"]
+
+
+def test_an_ordinary_window_gets_the_ordinary_chord(cfg, desk, monkeypatch):
+    FakeWindows("Notepad").install(monkeypatch)
+    assert clipboard.chord_for_target(cfg) == cfg.output["paste_chord"]
+
+
+def test_windows_terminal_is_recognised(cfg, desk, monkeypatch):
+    FakeWindows("CASCADIA_HOSTING_WINDOW_CLASS").install(monkeypatch)
+    assert clipboard.chord_for_target(cfg) == cfg.output["terminal_paste_chord"]
+
+
+def test_no_focused_window_falls_back_to_the_configured_chord(cfg, desk, monkeypatch):
+    monkeypatch.setattr(clipboard, "foreground_target", lambda: None)
+    assert clipboard.chord_for_target(cfg) == cfg.output["paste_chord"]
+    assert clipboard.target_is_unreachable() == ""
+
+
+def test_a_window_that_cannot_be_opened_is_called_out(monkeypatch):
+    """A process at a higher integrity level: SendInput reports success and Windows discards the
+    keys, so this has to be noticed before they are sent rather than inferred afterwards."""
+    FakeWindows("Notepad", openable=False).install(monkeypatch)
+    why = clipboard.target_is_unreachable()
+    assert "administrator" in why
+
+
+def test_delivery_into_an_unreachable_window_keeps_the_transcript(cfg, desk, monkeypatch):
+    FakeWindows("Notepad", openable=False).install(monkeypatch)
+    cfg.data["general"] = {**cfg.general, "output_mode": "paste"}
+
+    result = output.deliver("the words", cfg)
+    assert result.injected is False
+    assert result.mode == "clipboard"
+    assert "Ctrl+V yourself" in result.detail
+    assert desk.clipboard.startswith("the words")
+    assert desk.chords == [], "no keys should have been sent at all"
