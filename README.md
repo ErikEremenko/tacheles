@@ -208,17 +208,21 @@ to OpenAI. Everything else in this README (profiles, `fix`, `review`, `recording
 `history`) works the same. Recording happens inside the background app, so `toggle`, `start`,
 `stop` and `cancel` are the hotkeys' job on Windows rather than commands.
 
-To uninstall, in PowerShell:
+To uninstall:
 
 ```powershell
-Get-Process tacheles -ErrorAction SilentlyContinue | Stop-Process -Force
-& "$env:LOCALAPPDATA\Programs\Tacheles\tacheles.exe" auth logout
-Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\Tacheles", "$([Environment]::GetFolderPath('Programs'))\Tacheles.lnk", "$([Environment]::GetFolderPath('Startup'))\Tacheles.lnk"
+tacheles uninstall            # --dry-run first if you want to see what it would remove
 ```
 
-The second line removes the key from Credential Manager. Settings, history and saved recordings
-stay in `%APPDATA%\tacheles` and `%LOCALAPPDATA%\tacheles` until you delete those folders too, and
-the PATH entry can go in *Edit environment variables for your account*.
+That stops the running copy and removes the install directory, the Start-menu and Startup
+shortcuts and the PATH entry — the four things the installer created. Settings, history and saved
+recordings are kept; `tacheles uninstall --all` removes those too, and `tacheles auth logout`
+removes the key from Credential Manager.
+
+**Worth doing before installing a different copy.** The Startup shortcut keeps launching whatever
+is in that directory at every login, and whichever copy starts first owns the global hotkey. An
+old build left there will take Ctrl+Alt+Space and fail on every press while a newly installed one
+sits idle looking healthy. `tacheles doctor` now names which copy is holding the hotkey.
 
 Worth knowing before you use it on a work machine:
 
@@ -308,14 +312,13 @@ press Cmd+V yourself.
 To uninstall:
 
 ```bash
-pkill -x tacheles
-tacheles auth logout
-launchctl bootout "gui/$(id -u)/io.github.erikeremenko.tacheles" 2>/dev/null
-rm -f ~/.local/bin/tacheles ~/Library/LaunchAgents/io.github.erikeremenko.tacheles.plist
+tacheles uninstall            # --dry-run to see what it would remove
 ```
 
-The second line removes the key from the Keychain. Settings, history and saved recordings stay in
-`~/.config/tacheles` and `~/.local/share/tacheles` until you delete those too.
+That stops the running copy, removes the login item, the binary and the symlink on your PATH.
+Settings, history and saved recordings are kept; `tacheles uninstall --all` removes those too, and
+`tacheles auth logout` removes the key from the Keychain. The PATH line the installer added to
+your shell profile is left for you to remove.
 
 Worth knowing before you use it on a work machine:
 

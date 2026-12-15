@@ -13,8 +13,8 @@ import sys
 import time
 
 from .. import __version__, audio, correct
-from ..config import Config, data_dir
-from ..desktop import capture
+from ..config import Config, data_dir, secure_dir
+from ..desktop import capture, instance
 from ..desktop import doctor as shared
 from ..doctor import BAD, OK, WARN, _line
 from . import agent, clipboard, credentials, hotkeys
@@ -51,7 +51,28 @@ def run(cfg: Config) -> int:
     frozen = getattr(sys, "frozen", False)
     out.append(_line(OK, f"tacheles {__version__}", sys.executable if frozen else "from source"))
     if agent.is_running():
+        running = instance.read(secure_dir(data_dir()))
         out.append(_line(OK, "background app running", "the hotkeys are live"))
+        if running is not None:
+            out.append(_line(OK, f"holding the hotkey: {running.describe()}"))
+            # The case that cost an afternoon: an exe from an older install, started by its
+            # Startup shortcut, taking the hotkey before the copy being debugged ever sees it.
+            if running.frozen != bool(getattr(sys, "frozen", False)):
+                warnings += 1
+                out.append(
+                    _line(
+                        WARN,
+                        "a different kind of install holds the hotkey",
+                        "this is "
+                        + (
+                            "an installed build"
+                            if getattr(sys, "frozen", False)
+                            else "a Python install"
+                        )
+                        + f" and the running one is {running.kind}; "
+                        "`tacheles uninstall` removes the installed one",
+                    )
+                )
     else:
         warnings += 1
         out.append(_line(WARN, "background app not running", "start it with: tacheles run"))
@@ -121,6 +142,11 @@ def run(cfg: Config) -> int:
     out.append(_line(OK, "not in admin windows", "apps run as administrator do not see them"))
 
     lines, p, w, key = shared.credentials_section(cfg, credentials.STORE, credentials.LABEL)
+    out += lines
+    problems += p
+    warnings += w
+
+    lines, p, w = shared.last_dictation_section()
     out += lines
     problems += p
     warnings += w

@@ -244,14 +244,18 @@ def cmd_calibrate(args, cfg: Config) -> int:
     print(f"Stay quiet for {seconds} seconds while I measure the background noise…")
     wav = session.runtime_dir() / "calibrate.wav"
     pid = session.runtime_dir() / "calibrate.pid"
+    # The same resolution a dictation uses. Without it, calibrating on the shipped default
+    # recorded from a device literally named "builtin", which is to say from nothing.
+    candidates = audio.recording_candidates(cfg.audio)
     rec = audio.Recorder(
         wav,
         pid,
         backend=cfg.audio.get("backend", "auto"),
         rate=int(cfg.audio.get("rate", 16000)),
         channels=int(cfg.audio.get("channels", 1)),
-        source=(cfg.audio.get("source") or None),
+        source=(candidates[0] if candidates else None),
         warmup_ms=int(cfg.audio.get("warmup_ms", 150)),
+        candidates=candidates,
     )
     try:
         rec.start()
@@ -805,6 +809,11 @@ def cmd_history(args, cfg: Config) -> int:
         if not args.full and len(text) > 100:
             text = text[:97] + "…"
         print(f"{ts}  {r.get('audio_seconds', 0):5.1f}s  {text}")
+        if args.timings:
+            from . import timing
+
+            line = timing.describe(r.get("timings"), r.get("audio_seconds"))
+            print(f"{'':18}{line or 'no timings recorded for this one'}")
     return 0
 
 
@@ -1036,6 +1045,23 @@ def _set_relay(url: str, cfg: Config) -> int:
     print("\nYour OpenAI key is unchanged — a relay holds none and forwards yours.")
     print("Check it with: tacheles network")
     return 0
+
+
+def cmd_uninstall(args, cfg: Config) -> int:
+    """Remove an installed build: the binary, its shortcuts or login item, and its PATH entry.
+
+    Only for the platforms that install one. On Linux tacheles comes from pip or a virtualenv, and
+    `install.sh --uninstall` is not a thing anyone wrote, so say so rather than guess.
+    """
+    plat = host.module("uninstall")
+    if plat is None:
+        return _err(
+            "there is no installed build to remove on Linux: uninstall it the way you installed "
+            "it (pipx uninstall tacheles, or remove ~/.local/share/tacheles and the symlink in "
+            "~/.local/bin). `tacheles uninstall-hotkeys` removes the GNOME shortcuts."
+        )
+    print("tacheles uninstall" + (" (dry run)" if args.dry_run else ""))
+    return plat.run(keep_data=not args.all, dry_run=args.dry_run)
 
 
 def cmd_config(args, cfg: Config) -> int:
@@ -1290,6 +1316,14 @@ def build_parser() -> argparse.ArgumentParser:
         "show which window would be pasted into, and the chord chosen",
     )
 
+    sp = add("uninstall", cmd_uninstall, "remove the installed build and its shortcuts")
+    sp.add_argument(
+        "--all", action="store_true", help="also remove settings, history and recordings"
+    )
+    sp.add_argument(
+        "--dry-run", action="store_true", help="list what would be removed, and remove nothing"
+    )
+
     add("doctor", cmd_doctor, "check the whole setup and explain any problems")
     add("models", cmd_models, "list transcription models available to your key")
 
@@ -1331,6 +1365,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("-n", type=int, default=20)
     sp.add_argument("--full", action="store_true", help="do not truncate")
     sp.add_argument("--totals", action="store_true", help="show usage and estimated spend")
+    sp.add_argument(
+        "--timings", action="store_true", help="show where the time went in each dictation"
+    )
 
     sp = add("auth", cmd_auth, "store or check your OpenAI API key")
     sp.add_argument("action", choices=["login", "status", "logout"], nargs="?", default="status")

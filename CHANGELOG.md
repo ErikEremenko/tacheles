@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.3 (2026-12-15)
 
 Changes aimed at one thing: an unsigned binary that does not look like something it is not. None
 of this makes tacheles trusted — only a signature does that — but a build that identifies itself,
@@ -31,6 +31,82 @@ software far less to object to, and gives the person running it the decision.
   conversation with whoever set it, not a packaging problem.
 - The macOS CI builds Apple silicon only. The Intel leg doubled every run, and an Intel Mac has
   the pure-Python route.
+
+Four correctness fixes from the review of 0.2.0 and 0.3.0. Two of them lost data or sent it
+somewhere it should not have gone, and none of them failed loudly.
+
+- **Fixed: audio meant for a local backend could be sent to a proxy.** An `HTTPS_PROXY` from the
+  environment was converted into an explicit proxy for the HTTP client, which overrides httpx's
+  own `NO_PROXY` handling — and that client also serves the local backend. A machine with a proxy
+  configured and `NO_PROXY=127.0.0.1` would have uploaded its localhost audio to the proxy anyway,
+  which defeats the one thing the local backend is for. An environment proxy is now left to httpx
+  to resolve, a configured one is never applied to a host that `NO_PROXY` excludes, and loopback
+  is excluded always, whatever is configured.
+- **Fixed: on macOS a paste could be reported as successful and then take the transcript away.**
+  With Accessibility denied, `CGEventPost` posts the event and macOS discards it: nothing raises
+  and nothing reports a failure. Delivery therefore claimed a successful paste, and the clipboard
+  restore behind it replaced the transcript a second later — so the text was in no application and
+  no longer on the clipboard, and the user had been told it worked. The permission is now checked
+  before anything is synthesised, and a paste that cannot be delivered leaves the text on the
+  clipboard and says why.
+- **Fixed: a recording whose writes failed was transcribed as a short one.** The WAV writer thread
+  recorded the error and kept draining, and nothing read it, so a file missing the end of a
+  sentence stayed readable and plausible. It is now reported after the file is finalised, which
+  keeps the partial recording for the existing failed-recording path instead of silently
+  transcribing a prefix.
+- **Fixed: `audio.source` was handed to the recorder as a device name.** With `fallback = false`,
+  the shipped default `source = "builtin"` asked for a device literally called "builtin" and found
+  none, so recording failed outright; `tacheles calibrate` did the same even with fallback on,
+  because it never resolved at all. `audio.recording_candidates` now does the resolution in one
+  place, and `fallback` decides how many of the resolved devices to keep rather than whether to
+  resolve.
+- An explicit device name is no longer stripped of surrounding whitespace. MME truncates names to
+  31 characters and the 31st is frequently a space, so stripping produced a name matching no
+  device — silently, and on exactly the platform where device names are hardest to type.
+
+- **`tacheles uninstall`** removes an installed build: the binary, the Start-menu and Startup
+  shortcuts and the PATH entry on Windows; the login item, the binary and the symlink on macOS.
+  Settings, history and recordings are kept unless `--all`, and `--dry-run` lists what it would
+  remove. On Linux it says how to uninstall whatever installed it rather than guessing.
+- **`doctor` and `run` now name which copy of tacheles holds the hotkey**, not merely that one
+  does. The agent records its pid and the executable it was started from, so "already running"
+  becomes "an installed build at ... holds the hotkey, and `tacheles uninstall` removes it". This
+  is the failure that was hardest to diagnose: an exe from an earlier install, still launched by
+  its Startup shortcut at every login, owning the global hotkey and failing on every press, while
+  a newly installed copy reported itself healthy and never saw a keystroke. `doctor` warns
+  specifically when the copy holding the hotkey is a different kind of install from the one asking.
+
+- **Every dictation made a wasted round trip to /v1/models before uploading anything.**
+  `resolve_model` ran first to pick a model the key can see, and the answer changes about once a
+  year. Measured from Linux on a warm connection it was **807 ms of a 1387 ms dictation — 58% of
+  it** — and over a slow link it doubled the number of round trips rather than adding a fixed cost.
+  The preferred model is now tried directly, and the model list is consulted only if the API
+  actually refuses it, which also preserves the fallback behaviour. Measured again afterwards:
+  **1387 ms → 511 ms**.
+- **The API client is reused between dictations**, so the TLS connection stays warm. It was
+  rebuilt every time, which on an inspected or distant link can cost as much as the transcription.
+- **Per-stage timings are recorded for every dictation** — encode, api, correct, deliver — and
+  written to the history log. `tacheles history --timings` shows them, and `doctor` prints the
+  last dictation's breakdown and warns when it took more than four times the audio length. "That
+  took ten seconds" is otherwise impossible to act on, especially on a machine nobody can reach.
+- `latency_s` in the history was measured from after the model was resolved, so it under-reported
+  what a dictation actually cost. The new `timings.total` covers the whole thing.
+
+### On the model
+
+`gpt-transcribe` is already the fastest of the four, measured per model on the same clips through
+the same connection (median of 3, Linux, direct):
+
+| model | 2 s clip | 10 s clip |
+|---|---|---|
+| **gpt-transcribe** | **0.72 s** | **0.69 s** |
+| gpt-4o-mini-transcribe | 0.81 s | 0.61 s |
+| gpt-4o-transcribe | 1.02 s | 0.86 s |
+| whisper-1 | 0.85 s | 0.98 s |
+
+So there is no faster model to switch to, and the default needs no change. Latency barely tracks
+clip length, which is why a two-second clip taking ten seconds was never about the audio.
+
 ## 0.3.2 (2026-12-15)
 
 - **The transcript now stays on the clipboard after a paste.** It is the question people actually

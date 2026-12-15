@@ -10,7 +10,7 @@ these knowing anything about the report they land in.
 
 from __future__ import annotations
 
-from .. import correct, network, transcribe
+from .. import correct, history, network, timing, transcribe
 from ..config import Config, config_path, list_profiles, resolve_profile
 from ..doctor import BAD, OK, WARN, _line, _probe_local
 
@@ -34,6 +34,42 @@ def credentials_section(cfg: Config, store, store_label: str) -> tuple[list[str]
         warnings += 1
         out.append(_line(WARN, f"{store_label} unavailable", "keys cannot be stored"))
     return out, problems, warnings, key or ""
+
+
+def last_dictation_section() -> Section:
+    """Where the time went in the most recent dictation.
+
+    Here rather than behind a flag because the complaint it answers — "that took ten seconds" —
+    arrives as a feeling, and the breakdown is what turns it into something to fix.
+    """
+    out = ["", "Last dictation"]
+    rows = history.tail(1)
+    if not rows:
+        return out + [_line(OK, "none yet")], 0, 0
+    row = rows[0]
+    line = timing.describe(row.get("timings"), row.get("audio_seconds"))
+    if not line:
+        return (
+            out + [_line(OK, "recorded before timings existed", "the next one will have them)")],
+            0,
+            0,
+        )
+    warnings = 0
+    out.append(_line(OK, line))
+    slow = timing.slowest(row.get("timings"))
+    audio = float(row.get("audio_seconds") or 0)
+    total = float((row.get("timings") or {}).get("total") or 0)
+    # Four times the audio length, and at least five seconds, is where it stops feeling instant.
+    if total > max(5.0, audio * 4) and slow:
+        warnings += 1
+        out.append(
+            _line(
+                WARN,
+                f"that was slow, and {slow[0]} took most of it ({slow[1]:.1f}s)",
+                "api: the network or the model; encode: ffmpeg; correct: the spell checker",
+            )
+        )
+    return out, 0, warnings
 
 
 def network_section(cfg: Config) -> Section:

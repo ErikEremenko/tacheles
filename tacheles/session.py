@@ -21,7 +21,7 @@ import wave
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import audio, history, host, keep
+from . import audio, history, host, keep, timing
 from . import correct as correct_mod
 from .config import Config, resolve_profile, runtime_dir
 from .notify import Notifier
@@ -211,20 +211,19 @@ class Session:
                 raise SessionError(f"Already {st.state}")
             self._rescue_leftover()
             profile = resolve_profile(self.cfg, profile_name)
+            # Resolved here, not inside the recorder: `source` is a selector, and `fallback`
+            # decides how many of the devices it resolves to are kept.
+            candidates = audio.recording_candidates(self.cfg.audio)
             rec = audio.Recorder(
                 wav_path(),
                 pid_path(),
                 backend=self.cfg.audio.get("backend", "auto"),
                 rate=int(self.cfg.audio.get("rate", 16000)),
                 channels=int(self.cfg.audio.get("channels", 1)),
-                source=(self.cfg.audio.get("source") or None),
+                source=(candidates[0] if candidates else None),
                 warmup_ms=int(self.cfg.audio.get("warmup_ms", 250)),
                 liveness_ms=int(self.cfg.audio.get("liveness_ms", 400)),
-                candidates=(
-                    audio.resolve_sources(self.cfg.audio.get("source"))
-                    if self.cfg.audio.get("fallback", True)
-                    else None
-                ),
+                candidates=candidates,
             )
             pid = rec.start()
             new = State(
@@ -393,15 +392,18 @@ class Session:
         if self.cfg.audio.get("boost_quiet", True):
             with contextlib.suppress(OSError, wave.Error, EOFError, audio.AudioError):
                 source, gain = audio.boost_quiet(path)
+        watch = timing.Stopwatch()
         upload, encoded = audio.encode_for_upload(
             source,
             self.cfg.audio.get("encode", "auto"),
             int(self.cfg.audio.get("opus_bitrate", 32)),
         )
+        watch.mark("encode")
         try:
             client = transcribe.get_client(self.cfg)
             result = transcribe.transcribe_file(client, upload, self.cfg, profile)
             text, was_pp = transcribe.postprocess_text(client, result.text, self.cfg, profile)
+            watch.mark("api")
         finally:
             if encoded:
                 with contextlib.suppress(OSError):
@@ -443,7 +445,9 @@ class Session:
             if self.cfg.data["correct"].get("suggest", True):
                 correct_mod.write_pending(corrections, result.text)
 
+        watch.mark("correct")
         delivery = output.deliver(result.text, self.cfg)
+        watch.mark("deliver")
 
         if self.cfg.general.get("history", True):
             history.append(
@@ -456,6 +460,7 @@ class Session:
                     latency_s=result.latency_s,
                     mode=delivery.mode,
                     cost_usd=result.estimated_cost_usd,
+                    timings=watch.as_dict(),
                 )
             )
         self.notifier.done(result.text, result.audio_seconds, delivery.mode)

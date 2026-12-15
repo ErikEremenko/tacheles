@@ -29,7 +29,7 @@ from pathlib import Path
 from .. import config as cfg_module
 from .. import history, keep, network, output, session, transcribe, windows
 from ..config import Config, data_dir, secure_dir
-from ..desktop import startup
+from ..desktop import instance, startup
 from . import hotkeys, notify, tray
 
 log = logging.getLogger("tacheles.agent")
@@ -86,11 +86,13 @@ def _claim() -> bool:
         k.CloseHandle(handle)
         return False
     _mutex = handle
+    instance.claim(secure_dir(data_dir()))
     return True
 
 
 def _release() -> None:
     global _mutex
+    instance.release(secure_dir(data_dir()))
     if _mutex:
         with contextlib.suppress(Exception):
             _kernel32().CloseHandle(_mutex)
@@ -134,7 +136,7 @@ def launch(cfg: Config) -> bool:
 def run(cfg: Config, foreground: bool = False) -> int:
     hint = hotkeys.describe(hotkeys.configured(cfg).get("toggle", ""))
     if is_running():
-        print("tacheles is already running (tray icon).")
+        _report_other_instance()
         return 0
     if not foreground:
         if not launch(cfg):
@@ -147,7 +149,7 @@ def run(cfg: Config, foreground: bool = False) -> int:
             print(f"Press {hint} to dictate, and again to transcribe and paste.")
         return 0
     if not _claim():
-        print("tacheles is already running (tray icon).")
+        _report_other_instance()
         return 0
     _setup_logging(echo=sys.stderr is not None and sys.stderr.isatty())
     # This process was started by the Startup shortcut or a LaunchAgent, so it inherited no
@@ -159,6 +161,18 @@ def run(cfg: Config, foreground: bool = False) -> int:
         return Agent(cfg).serve()
     finally:
         _release()
+
+
+def _report_other_instance() -> None:
+    """Say which copy holds the hotkey, not merely that one does.
+
+    "already running" sent someone chasing a broken install for an afternoon when what was
+    actually holding the hotkey was an exe from an earlier version, started by a Startup shortcut
+    nobody remembered, failing on every press.
+    """
+    running = instance.read(secure_dir(data_dir()))
+    print("tacheles is already running.")
+    print(f"  {instance.stale_shortcut_hint(running, secure_dir(data_dir()))}")
 
 
 def _setup_logging(echo: bool) -> None:
