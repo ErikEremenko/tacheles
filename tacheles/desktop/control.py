@@ -126,18 +126,13 @@ def token_is_private() -> tuple[bool, str]:
             return False, f"mode {mode:o} lets others read it"
         return True, f"mode {mode:o}"
 
-    # Inside the user's own profile, which is what carries the ACL.
-    profile = os.environ.get("LOCALAPPDATA") or os.environ.get("USERPROFILE") or ""
-    if not profile:
-        return False, "neither LOCALAPPDATA nor USERPROFILE is set, so the location proves nothing"
-    try:
-        resolved = path.resolve()
-        inside = resolved.is_relative_to(Path(profile).resolve())
-    except (OSError, ValueError) as exc:
-        return False, f"the path could not be checked: {exc}"
-    if not inside:
-        return False, f"{resolved} is outside {profile}, so no per-user ACL is inherited"
-    return True, f"inside {profile}, which is ACL'd to this user"
+    # Asked of Windows, not inferred from the location. "It is inside the profile, whose inherited
+    # ACL is correct" is almost certainly true and is still reasoning; this is the one file where
+    # the difference is worth the Win32 call, because it is what stands between another account on
+    # the machine and starting a recording.
+    from ..windows import acl
+
+    return acl.only_the_user_can_reach(path)
 
 
 def forget_token() -> None:

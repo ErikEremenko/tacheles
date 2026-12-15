@@ -1,0 +1,163 @@
+"""Who can reach a file on Windows, asked of Windows rather than inferred.
+
+The POSIX mode bits Python reports here are fiction: `stat()` says 0666 for a file no other account
+can touch. So a mode check proves nothing, and the alternative -- "it is inside the user's profile,
+whose inherited ACL is correct" -- is an inference. For the control token, which is what stands
+between another account on the machine and starting a recording, measuring beats reasoning.
+
+Through `GetNamedSecurityInfoW`, not by parsing `icacls`. That command's output is localised: on a
+German Windows the account names come back in German, and a grep for "Everyone" finds nothing while
+everyone has access. SIDs are the same everywhere.
+
+Only the DACL is read, and nothing is ever changed.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import logging
+from pathlib import Path
+
+log = logging.getLogger("tacheles.windows.acl")
+
+#: Local System, and the local Administrators group. Both can read anything on the machine whatever
+#: a file says, so excluding them would fail every file in the profile and teach the user to ignore
+#: the answer.
+SYSTEM_SID = "S-1-5-18"
+ADMINISTRATORS_SID = "S-1-5-32-544"
+ALWAYS_ALLOWED = frozenset({SYSTEM_SID, ADMINISTRATORS_SID})
+
+#: SE_FILE_OBJECT, DACL_SECURITY_INFORMATION.
+_SE_FILE_OBJECT = 1
+_DACL_SECURITY_INFORMATION = 0x00000004
+#: ACCESS_ALLOWED_ACE_TYPE and the two callback variants that also grant.
+_GRANTING_ACE_TYPES = (0x0, 0x9, 0x5)
+#: TokenUser.
+_TOKEN_USER = 1
+_TOKEN_QUERY = 0x0008
+
+
+def verdict(grantees: list[str], me: str) -> tuple[bool, str]:
+    """Whether a DACL granting exactly these SIDs is acceptable for a private file.
+
+    Separated from every Win32 call so the decision -- which is the part with judgement in it -- can
+    be tested on any machine, and so a reader can check the rule without reading ctypes.
+    """
+    if not grantees:
+        # An empty DACL denies everyone, but a DACL that could not be read arrives here the same
+        # way, and "I could not tell" must never be reported as "it is safe".
+        return False, "the file has no access-control entries, so nothing could be verified"
+    if me not in grantees:
+        return False, f"the file does not grant access to this user ({me})"
+    strangers = sorted(set(grantees) - {me} - ALWAYS_ALLOWED)
+    if strangers:
+        return False, "these can also reach it: " + ", ".join(strangers)
+    return True, f"only this user, SYSTEM and Administrators ({len(grantees)} entries)"
+
+
+def current_user_sid() -> str:
+    """This process's user, as a string SID."""
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    token = ctypes.c_void_p()
+    if not advapi32.OpenProcessToken(
+        kernel32.GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token)
+    ):
+        raise OSError(f"OpenProcessToken failed: {ctypes.get_last_error()}")
+    try:
+        size = ctypes.c_ulong(0)
+        advapi32.GetTokenInformation(token, _TOKEN_USER, None, 0, ctypes.byref(size))
+        buffer = ctypes.create_string_buffer(size.value)
+        if not advapi32.GetTokenInformation(token, _TOKEN_USER, buffer, size, ctypes.byref(size)):
+            raise OSError(f"GetTokenInformation failed: {ctypes.get_last_error()}")
+        # TOKEN_USER is a SID_AND_ATTRIBUTES: the SID pointer comes first.
+        sid_pointer = ctypes.cast(buffer, ctypes.POINTER(ctypes.c_void_p))[0]
+        return _sid_to_string(sid_pointer)
+    finally:
+        kernel32.CloseHandle(token)
+
+
+def _sid_to_string(sid_pointer) -> str:
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    out = ctypes.c_wchar_p()
+    if not advapi32.ConvertSidToStringSidW(sid_pointer, ctypes.byref(out)):
+        raise OSError(f"ConvertSidToStringSidW failed: {ctypes.get_last_error()}")
+    try:
+        return str(out.value)
+    finally:
+        kernel32.LocalFree(out)
+
+
+def file_grantees(path: Path) -> list[str]:
+    """Every SID the file's DACL grants any access to, as string SIDs.
+
+    Deny entries are not collected: a deny ACE takes access away, so it cannot make a file reachable
+    by somebody who is not granted it elsewhere, and treating one as a grant would report a file as
+    worse than it is.
+    """
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    dacl = ctypes.c_void_p()
+    descriptor = ctypes.c_void_p()
+    status = advapi32.GetNamedSecurityInfoW(
+        ctypes.c_wchar_p(str(path)),
+        _SE_FILE_OBJECT,
+        _DACL_SECURITY_INFORMATION,
+        None,
+        None,
+        ctypes.byref(dacl),
+        None,
+        ctypes.byref(descriptor),
+    )
+    if status != 0:
+        raise OSError(f"GetNamedSecurityInfoW failed with {status} for {path}")
+    try:
+        if not dacl:
+            # A NULL DACL grants everyone everything, which is the opposite of private.
+            return ["S-1-1-0"]
+
+        class _AclSizeInformation(ctypes.Structure):
+            _fields_ = [
+                ("AceCount", ctypes.c_ulong),
+                ("AclBytesInUse", ctypes.c_ulong),
+                ("AclBytesFree", ctypes.c_ulong),
+            ]
+
+        info = _AclSizeInformation()
+        if not advapi32.GetAclInformation(
+            dacl,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+            2,  # AclSizeInformation
+        ):
+            raise OSError(f"GetAclInformation failed: {ctypes.get_last_error()}")
+
+        found: list[str] = []
+        for index in range(info.AceCount):
+            ace = ctypes.c_void_p()
+            if not advapi32.GetAce(dacl, index, ctypes.byref(ace)):
+                raise OSError(f"GetAce({index}) failed: {ctypes.get_last_error()}")
+            # ACE_HEADER: AceType, AceFlags, AceSize. Then the access mask, then the SID.
+            ace_type = ctypes.cast(ace, ctypes.POINTER(ctypes.c_ubyte))[0]
+            if ace_type not in _GRANTING_ACE_TYPES:
+                continue
+            sid_pointer = ctypes.c_void_p(ace.value + 8)
+            found.append(_sid_to_string(sid_pointer))
+        return found
+    finally:
+        if descriptor:
+            kernel32.LocalFree(descriptor)
+
+
+def only_the_user_can_reach(path: Path) -> tuple[bool, str]:
+    """Measure, then judge. Any failure to measure is reported as a failure, never as a pass."""
+    if not Path(path).exists():
+        return False, f"{path} does not exist, so its permissions could not be read"
+    try:
+        return verdict(file_grantees(Path(path)), me=current_user_sid())
+    except OSError as exc:
+        log.debug("the ACL of %s could not be read: %s", path, exc)
+        return False, f"the permissions could not be read: {exc}"
