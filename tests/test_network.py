@@ -182,6 +182,8 @@ def test_a_refusal_and_a_drop_are_reported_differently(monkeypatch):
     ok, detail = network.connect("example.invalid", 443, timeout=1.0)
     assert ok is False
     assert "dropped" in detail
+
+
 # --------------------------------------------------------------------------- a relay
 
 
