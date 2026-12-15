@@ -54,6 +54,11 @@ def desk(monkeypatch, on_windows):
         "_schedule_restore",
         lambda saved, seq, delay, ours="": state.restores.append((seq, delay)),
     )
+    # An ordinary editable window. Without this the chord depends on whatever has focus where
+    # the tests run, and on a Windows runner that is a console, which wants ctrl+shift+v.
+    state.window_class = "Notepad"
+    state.exe = "C:\\Windows\\notepad.exe"
+    monkeypatch.setattr(clipboard, "foreground_target", lambda: (state.window_class, state.exe))
     return state
 
 
@@ -73,6 +78,15 @@ def test_paste_writes_the_clipboard_sends_ctrl_v_and_keeps_it_there(cfg, desk):
     assert desk.chords == ["ctrl+v"]
     # No restore by default: the transcript stays on the clipboard so it can be pasted again.
     assert desk.restores == []
+
+
+def test_delivery_into_a_console_uses_the_terminal_chord(cfg, desk):
+    """What the CI runner itself is, and what caught this: Ctrl+V does nothing in conhost."""
+    desk.window_class = "ConsoleWindowClass"
+    desk.exe = "C:\\Windows\\System32\\cmd.exe"
+    result = output.deliver("hello", cfg)
+    assert result.injected is True
+    assert desk.chords == [cfg.output["terminal_paste_chord"]]
 
 
 def test_restore_can_be_switched_on(cfg, desk):
@@ -154,8 +168,13 @@ def test_real_clipboard_round_trip_and_restore():
         saved = clipboard.snapshot()
         assert clipboard.set_text("something else")
         seq = clipboard.sequence()
-        assert clipboard._restore_if_unchanged(saved, seq)
+        # "a transcript" is not what is on the clipboard, so something took it: restore allowed.
+        assert clipboard._restore_if_unchanged(saved, seq, "a transcript")
         assert clipboard.get_text() == "tacheles ✓ grüße привет"
+        # And the guard the other way round: the transcript itself is left alone.
+        assert clipboard.set_text("a transcript")
+        assert not clipboard._restore_if_unchanged(saved, clipboard.sequence(), "a transcript")
+        assert clipboard.get_text() == "a transcript"
     finally:
         if before:
             clipboard.restore(before)
