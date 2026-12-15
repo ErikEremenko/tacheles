@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.3.10 (2026-12-15)
+
+- **macOS now works with only the Microphone permission.** Input Monitoring and Accessibility both
+  ask for an administrator password, which a company-managed Mac will not give you, and until now
+  a locked-down Mac got a menu-bar icon that could not hear its own shortcut.
+  - **Hotkeys are registered with the window server** (Carbon `RegisterEventHotKey`) instead of
+    watched for with a keyboard tap. The window server delivers only the one chord, so there is
+    nothing to observe and nothing to permit. Every shortcut tacheles ships registers this way; a
+    chord that cannot be registered still falls back to the tap, which still needs Input
+    Monitoring.
+  - **Without Accessibility the transcript is left on the clipboard** and the banner says to paste
+    it. This was already the behaviour — the permission is checked before anything is synthesised,
+    because a denied Accessibility makes `CGEventPost` succeed and macOS silently drop the event.
+  - **The menu-bar icon has Start dictation / Stop and transcribe**, so dictation works with no
+    hotkey at all. It is the first item, because on a managed Mac it may be the only way in.
+  - **`tacheles doctor` calls both permissions optional** and says what happens without them,
+    rather than reporting two errors the user has no way to fix. It also says plainly that
+    granting them needs an administrator, which on a managed Mac means asking IT.
+- Registered hotkeys cannot swallow the keystroke, so the chord also reaches the focused
+  application — a real difference from the tap, and the reason the shipped chords are
+  modifier+Space, C and Escape.
+
+- **Fixed: `tacheles update` could not reach GitHub from a frozen build.** PyInstaller bundles the
+  `ssl` module but not OpenSSL's compiled-in certificate path, so `create_default_context()` came
+  back with an empty store and every HTTPS request failed with `CERTIFICATE_VERIFY_FAILED` — the
+  same gap python.org ships *Install Certificates.command* to close. The API path never showed it
+  because httpx verifies against certifi; only the updater used a bare urllib opener. The result
+  was a machine where `tacheles network` was entirely green and `tacheles update` could not fetch
+  the version number from a site the user had downloaded the binary from an hour earlier.
+- The updater now verifies against the same certificates as the API client — a configured
+  `[network] ca_bundle` first, then the system store, then certifi — and uses a configured
+  `[network] proxy`, which it previously ignored.
+- **It also says what actually failed.** "That is usually the network" is equally true of a blocked
+  port, an expired certificate and a typo, and tells nobody which to go and fix. A certificate
+  failure now names itself and prints the `--set-ca` line; a name that does not resolve is called
+  DNS; a timeout suggests `--set-proxy`; an HTTP error reports its status.
 ## 0.3.9 (2026-12-15)
 
 - **Fixed: a failure while starting a recording could leave the microphone open.** Both recorders
