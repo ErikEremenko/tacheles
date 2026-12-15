@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-15)
 
 - New optional `relay/`: a Cloudflare Worker you deploy yourself, so a machine on an awkward
   network can reach a hostname of yours instead of OpenAI's. It serves only
