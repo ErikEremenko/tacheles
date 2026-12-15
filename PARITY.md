@@ -4,11 +4,13 @@ The same command and the same menu item should do the same thing on every platfo
 platform genuinely cannot do something, the item stays visible and says why — never silently
 missing.
 
-Read from the code on 15.12.2026, at `feat/macos-no-admin` (0.3.9 plus the pending macOS work).
+Read from the code on 15.12.2026 and corrected on 16.12.2026. Items marked with a pull request
+number arrive with it; everything else is in 0.3.10.
+
 **Linux** means a GNOME session with the bundled Shell extension; **Windows** and **macOS** mean the
 `tacheles run` background app with its tray or menu-bar icon.
 
-Legend: **yes** works · **no** missing · **differs** present but not the same thing
+Legend: **yes** works · **differs** deliberately not the same thing, with the reason given
 
 ## The architectural difference everything else follows from
 
@@ -17,18 +19,20 @@ each press is its own process and the recording lives in a state file between th
 macOS one `tacheles run` process owns the keyboard hook, the microphone and the icon, and a second
 process cannot reach into it.
 
-That is why the four commands below refuse on two platforms out of three. It is the one real gap,
-and it is the one worth closing first: everything else in this table is a menu entry that was
-simply never added twice.
+That is why the four commands below used to refuse on two platforms out of three — the one real
+gap, as against the menu entries that were simply never added twice. #23 closes it: the running app
+now accepts a local instruction, so the commands mean the same thing everywhere while the
+architecture underneath stays different, which it should, because it is different for a good reason
+on each side.
 
 ## Commands
 
 | | Linux | Windows | macOS | note |
 |---|---|---|---|---|
-| `toggle` | yes | **no** | **no** | refuses: "dictation runs in the background app" |
-| `start` | yes | **no** | **no** | same |
-| `stop` | yes | **no** | **no** | same |
-| `cancel` | yes | **no** | **no** | same |
+| `toggle` | yes | yes (#23) | yes (#23) | forwarded to the running app over a local socket or pipe |
+| `start` | yes | yes (#23) | yes (#23) | same |
+| `stop` | yes | yes (#23) | yes (#23) | same, transcript included |
+| `cancel` | yes | yes (#23) | yes (#23) | same |
 | `status` | yes | yes | yes | |
 | `last` | yes | yes | yes | including `--timings` |
 | `history` | yes | yes | yes | |
@@ -51,38 +55,49 @@ simply never added twice.
 
 Linux reads the GNOME extension; Windows and macOS read `_menu()` in each agent.
 
+Every item is declared once, in `tacheles/menu.py`. The parity test walks that table and the GNOME
+extension's `menu.json` is generated from it, so a platform cannot quietly lose an entry — which is
+exactly how *Start dictation* came to exist on macOS and not on Windows.
+
 | item | Linux | Windows | macOS |
 |---|---|---|---|
-| Start dictation / Stop and transcribe | yes | **no** | yes (#20) |
+| Start dictation / Stop and transcribe | yes | yes (#24) | yes (#20) |
 | Cancel recording | yes | yes | yes |
 | Recent transcripts (last 10, click copies) | yes | yes | yes |
 | Copy last transcript | yes | yes | yes |
-| Open history window | **no** | yes | yes |
-| Transcribe the failed recording | **no** | yes | yes |
+| Open history window | yes (#25) | yes | yes |
+| Transcribe the failed recording | yes (#25) | yes | yes |
 | Open saved recordings | yes | yes | yes |
-| Test microphones | yes | **no** | **no** |
-| Choose profile | yes | **no** | **no** |
+| Test microphones | yes | **differs** | **differs** |
+| Choose profile | yes | **differs** | **differs** |
 | Edit settings | yes | yes | yes |
-| Reload settings | **no** | yes | yes |
-| Network setup | **no** | **no** | **no** |
+| Network setup | yes (#25) | yes (#24) | yes (#24) |
+| Reload settings | **differs** | yes | yes |
 | Quit | **differs** | yes | yes |
 
-`Quit` on Linux disables the extension rather than ending a process, because there is no process.
+Four of those are deliberate differences rather than gaps, and `tacheles/menu.py` records the
+reason beside each so nobody "fixes" one later:
 
-## What this says to do, in order
+- **Reload settings** is not needed on Linux. Every hotkey press starts a new process that reads
+  the config, so an edit is already in effect — there is nothing to reload. *(This table said
+  "missing" until #25; it was wrong.)*
+- **Quit** on Linux disables the extension rather than ending a process, because there is no
+  process.
+- **Test microphones** and **Choose profile** are GNOME-only: on Windows and macOS each profile has
+  its own hotkey, and `tacheles mics` covers the other.
 
-1. **`toggle` / `start` / `stop` / `cancel` on Windows and macOS.** The only gap a user meets as a
-   broken feature rather than a missing menu line: a script or a Stream Deck button that works on
-   Linux fails on the other two. Needs the running agent to accept a local instruction — a unix
-   socket on macOS, a named pipe on Windows — with no network involved.
-2. **Start dictation on the Windows tray.** The macOS work already added it; it is the same three
-   lines, and it is the item that makes the tool usable when a hotkey is taken.
-3. **Network setup, everywhere.** Does not exist on any platform yet; the guide it opens is being
-   written now.
-4. **Open history, Transcribe the failed recording, Reload settings on Linux.** The extension talks
-   to the CLI, so each is one more menu entry calling a command that already exists.
-5. **Test microphones and Choose profile on Windows and macOS.** The CLI commands exist; only the
-   menu entries are missing.
+## What was done about it
+
+1. **`toggle` / `start` / `stop` / `cancel` on Windows and macOS** — #23. The only gap a user met
+   as a broken feature rather than a missing menu line: a script or a Stream Deck button that
+   worked on Linux failed on the other two. The running agent now accepts a local instruction over
+   a unix socket or a named pipe, with no network involved and nothing it can be asked but four
+   verbs.
+2. **Start dictation on the Windows tray, and Network setup everywhere** — #24.
+3. **Open history, Transcribe the failed recording and Network setup on Linux** — #25, along with
+   the single table that all three menus are now checked against.
+4. **Test microphones and Choose profile** turned out to be deliberate differences, not gaps. See
+   the menu table above.
 
 ## Deliberate differences
 
