@@ -171,6 +171,18 @@ def run(check_only: bool = False, restart_after: bool = True) -> int:
         return 1
     print(f"  installed {newest}")
 
+    # Rewritten, not only written: a shim that points at an interpreter which has moved fails
+    # silently, and the hand-written one somebody was given before this command existed is
+    # replaced by the canonical one.
+    from . import host
+
+    if (shims := host.module("shims")) is not None:
+        written, problems = shims.write_shims()
+        if written:
+            print(f"  refreshed {len(written)} shim(s) in {shims.shim_dir()}")
+        for line in problems:
+            print(f"  ! {line}", file=sys.stderr)
+
     if restart_after:
         print("")
         restarted, why = restart()

@@ -1112,6 +1112,56 @@ def cmd_restart(args, cfg: Config) -> int:
     return 0 if worked else 1
 
 
+def cmd_install_shims(args, cfg: Config) -> int:
+    """Write the `.cmd` shims and the Start-menu shortcut, so `tacheles` is a command anywhere."""
+    plat = host.module("shims")
+    if plat is None:
+        return _err(
+            "shims are a Windows thing: a pip install there puts its console script somewhere "
+            "that is not on PATH. On Linux, install.sh links tacheles into ~/.local/bin."
+        )
+    written, problems = plat.write_shims()
+    for path in written:
+        print(f"  wrote {path}")
+    target, _, arguments = plat.launcher()[0].partition(" ")
+    start_menu = plat.shortcut_paths()["start menu"]
+    if problem := plat.write_shortcut(start_menu, target.strip('"'), f"{arguments} run".strip()):
+        problems.append(problem)
+    else:
+        print(f"  wrote {start_menu}")
+    for line in problems:
+        print(f"  ! {line}", file=sys.stderr)
+    if written:
+        print("")
+        print(f"{plat.shim_dir()} is already on your PATH, so `tacheles` works in this terminal.")
+    return 1 if problems and not written else 0
+
+
+def cmd_autostart(args, cfg: Config) -> int:
+    """Turn starting at login on or off, and say where the shortcut is."""
+    plat = host.module("shims")
+    if plat is None:
+        return _err(
+            "starting at login is handled by GNOME on Linux: see `tacheles install-hotkeys`, "
+            "or add `tacheles run` to your session's startup applications."
+        )
+    where = plat.shortcut_paths()["startup"]
+    if args.action in (None, "status"):
+        print(f"autostart is {'on' if plat.autostart_is_on() else 'off'}")
+        print(f"  {where}")
+        return 0
+    if args.action == "off":
+        removed = plat.autostart_off()
+        print("autostart is off" + ("" if removed else " (it already was)"))
+        return 0
+    if problem := plat.autostart_on():
+        return _err(problem)
+    print("autostart is on — tacheles will start when you log in")
+    print(f"  {where}")
+    print("  turn it off with: tacheles autostart off")
+    return 0
+
+
 def cmd_config(args, cfg: Config) -> int:
     if args.action == "path":
         print(config_path())
@@ -1363,6 +1413,10 @@ def build_parser() -> argparse.ArgumentParser:
         cmd_paste_target,
         "show which window would be pasted into, and the chord chosen",
     )
+
+    add("install-shims", cmd_install_shims, "make `tacheles` a command in every terminal")
+    sp = add("autostart", cmd_autostart, "start tacheles when you log in")
+    sp.add_argument("action", choices=["on", "off", "status"], nargs="?", default="status")
 
     sp = add("update", cmd_update, "update to the newest release")
     sp.add_argument("--check", action="store_true", help="say whether one is available and stop")
