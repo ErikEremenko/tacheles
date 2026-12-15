@@ -99,8 +99,16 @@ def test_a_build_that_will_not_stop_is_reported(fake_windows_home, capsys):
     assert "still running" in capsys.readouterr().err
 
 
-def test_linux_is_told_what_to_do_instead(capsys):
-    """Registered on every platform, because argparse's "invalid choice" helps nobody."""
+def test_linux_is_told_what_to_do_instead(monkeypatch, capsys):
+    """Registered on every platform, because argparse's "invalid choice" helps nobody.
+
+    Both platform flags are cleared: on a real Windows or macOS runner there genuinely is an
+    uninstaller, and this test is about the platform where there is not.
+    """
+    from tacheles import macos, windows
+
+    monkeypatch.setattr(windows, "ACTIVE", False)
+    monkeypatch.setattr(macos, "ACTIVE", False)
     assert cli.main(["uninstall"]) == 1
     err = capsys.readouterr().err
     assert "pipx uninstall" in err
