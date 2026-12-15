@@ -81,16 +81,49 @@ if [ "$(uname -s)" = "Darwin" ]; then
   ln -sf "$app/tacheles" "$exe"
   say "  installed $app, linked $exe"
 
-  # The quarantine flag is deliberately left in place. This binary is not signed or notarised, so
-  # Gatekeeper will refuse it the first time and offer to let you allow it in System Settings.
-  # That prompt is correct and it is yours to answer; clearing the flag on your behalf is the kind
-  # of thing security software watches for, and on a managed machine the right answer is often not
-  # to allow it at all.
+  # Whether macOS will block this depends on how it arrived, so the installer checks instead of
+  # guessing. The quarantine flag is attached by the application that downloads a file, and the
+  # Unix networking tools are not among them: a `curl | bash` install carries no flag and
+  # Gatekeeper never prompts. A browser download expanded by double-clicking does carry it, on
+  # every file inside. Telling everyone to expect a prompt sent the curl users hunting through
+  # System Settings for a button that was not there.
+  #
+  # The flag is never cleared for you either way. Clearing it on a user's behalf is the kind of
+  # thing security software watches for, and on a managed machine the right answer is often not to
+  # allow the binary at all.
+  flagged=0
+  if command -v xattr >/dev/null 2>&1; then
+    flagged=$(find "$app" -type f -print0 2>/dev/null \
+      | xargs -0 -n 50 xattr -p com.apple.quarantine 2>/dev/null \
+      | grep -c . || true)
+  fi
+
   say ""
-  say "  Not signed or notarised, so macOS will block it the first time. To allow it, open"
-  say "  System Settings > Privacy & Security and choose Open Anyway. To check it first:"
-  say "    shasum -a 256 $app/tacheles"
-  say "  On a work machine, consider the no-binary route in the README instead."
+  if [ "${flagged:-0}" -gt 0 ]; then
+    say "  macOS has quarantined this download ($flagged file(s)), and the binary is not signed"
+    say "  or notarised, so it will be blocked the first time. To allow it, open System Settings >"
+    say "  Privacy & Security and choose Open Anyway. To check it before you do:"
+    say "    shasum -a 256 $app/tacheles"
+    if [ "${flagged:-0}" -gt 1 ]; then
+      say ""
+      say "  Open Anyway covers the one file you launched. The bundled libraries are quarantined"
+      say "  too, so you may be asked again as they load. To clear the whole folder in one go:"
+      say "    xattr -dr com.apple.quarantine $app"
+      say "  That is your call to make: it drops macOS's record that these files came from the"
+      say "  internet, for every file in that folder, and it is a command worth understanding"
+      say "  before running. On a managed work machine, prefer the no-binary route in the README."
+    fi
+    say ""
+    say "  Once macOS lets it run:  tacheles setup"
+    say ""
+  else
+    # Nothing to allow: an arm64 binary still has to carry at least an ad-hoc signature to run at
+    # all, but PyInstaller applies one when it builds, so this starts without a prompt.
+    say "  Not signed or notarised, but nothing has quarantined it, so macOS will not prompt."
+    say "  To check what you just installed:"
+    say "    shasum -a 256 $app/tacheles"
+    say "  On a work machine, consider the no-binary route in the README instead."
+  fi
 
   if ! printf '%s' ":$PATH:" | grep -q ":$bin:"; then
     for profile in "$HOME/.zshrc" "$HOME/.bash_profile"; do
@@ -106,7 +139,12 @@ if [ "$(uname -s)" = "Darwin" ]; then
   say ""
   "$exe" setup || {
     say ""
-    say "Setup did not finish. Run it again any time with: tacheles setup"
+    if [ "${flagged:-0}" -gt 0 ]; then
+      say "Setup did not finish, which is expected while macOS is still blocking the binary."
+      say "Allow it as above, then run:  tacheles setup"
+    else
+      say "Setup did not finish. Run it again any time with:  tacheles setup"
+    fi
   }
   exit 0
 fi

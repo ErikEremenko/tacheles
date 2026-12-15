@@ -269,8 +269,8 @@ self-contained binary:
 curl -fsSL https://raw.githubusercontent.com/ErikEremenko/tacheles/main/install.sh | bash
 ```
 
-That puts `tacheles` in `~/.local/bin`, clears the quarantine flag the download carries, adds the
-directory to your PATH if it is not there already, and runs `tacheles setup`. Setup asks once for
+That puts `tacheles` in `~/.local/bin`, adds the directory to your PATH if it is not there
+already, and runs `tacheles setup`. Setup asks once for
 your OpenAI API key (the input is hidden), checks it with one free API call, stores it in your
 login Keychain, registers a login item so tacheles comes back after a restart, and starts it. If
 `OPENAI_API_KEY` is set in your environment it is used instead, and the key is never written to a
@@ -327,11 +327,25 @@ your shell profile is left for you to remove.
 
 Worth knowing before you use it on a work machine:
 
-- **The binary is not signed or notarised, and the installer leaves the quarantine flag alone.**
-  Gatekeeper will refuse it the first time; allow it under *System Settings > Privacy & Security*,
-  where it offers *Open Anyway*. The installer used to clear that flag for you and no longer does,
-  for the same reason as on Windows: that is your decision, not an installer's. Apple silicon only
-  — on an Intel Mac use *Installing where binaries are blocked* above.
+- **The binary is not signed or notarised, and the installer never clears the quarantine flag.**
+  Whether macOS blocks it depends on how it reached your Mac, so the installer checks and tells
+  you which case you are in rather than assuming:
+  - **Installed with the `curl` line above:** no prompt. The quarantine flag is attached by the
+    application that downloads a file, and the Unix networking tools are not among them, so there
+    is nothing to allow. An Apple silicon binary still has to carry at least an ad-hoc signature
+    to run at all, and PyInstaller applies one at build time.
+  - **Downloaded from the releases page in a browser and expanded by double-clicking:**
+    quarantined, and so is every file inside the folder. Gatekeeper refuses it the first time;
+    allow it under *System Settings > Privacy & Security*, which offers *Open Anyway*. That covers
+    the file you launched, and you may be asked again as the bundled libraries load.
+    `xattr -dr com.apple.quarantine ~/.local/share/tacheles/app` clears the whole folder at once,
+    which is your call: it drops macOS's record that those files came from the internet, for every
+    file in that folder. The installer will not do it for you, for the same reason as on Windows —
+    that is your decision, not an installer's — and on a managed machine the right answer is often
+    not to allow the binary at all.
+
+  Either way, once macOS lets it run, finish with `tacheles setup`. Apple silicon only — on an
+  Intel Mac use *Installing where binaries are blocked* above.
 - **Security software may flag it.** To see the hotkey whatever application has focus, tacheles
   installs a CGEvent tap, which is also what keyloggers do. It only checks whether a configured
   chord was pressed, keeps nothing it sees, and swallows only the last key of a chord.

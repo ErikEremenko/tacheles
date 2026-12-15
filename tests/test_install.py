@@ -71,3 +71,57 @@ def test_the_readme_still_documents_both_entry_points():
     readme = (INSTALLER.parent / "README.md").read_text()
     assert "./install.sh" in readme, "the Linux instructions"
     assert "install.sh | bash" in readme, "the macOS one-liner"
+
+
+# --------------------------------------------------------------------------- what the docs claim
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def test_the_installer_never_clears_the_quarantine_flag():
+    """A stated security property, so it is worth a test rather than a comment.
+
+    Clearing it on the user's behalf is the kind of thing security software watches for, and on a
+    managed machine the right answer is often not to allow the binary at all.
+    """
+    script = (_repo_root() / "install.sh").read_text(encoding="utf-8")
+    offenders = [
+        line.strip()
+        for line in script.splitlines()
+        if "xattr" in line
+        and any(flag in line for flag in (" -d", " -c", "-dr", "-cr"))
+        and not line.lstrip().startswith("#")
+        and "say " not in line
+    ]
+    assert not offenders, f"install.sh clears the quarantine flag: {offenders}"
+
+
+def test_no_document_claims_the_installer_clears_the_quarantine_flag():
+    """The README said the installer "clears the quarantine flag the download carries" while the
+    script deliberately left it in place, and the same README said so correctly sixty lines later.
+    Somebody following the first sentence waited for a prompt that never came; somebody following
+    it on a work machine was told the installer had done something it had refused to do."""
+    claims = []
+    for path in (
+        *_repo_root().glob("*.md"),
+        *_repo_root().glob("docs/*.md"),
+        *_repo_root().glob("*.txt"),
+    ):
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            lowered = line.lower()
+            if "quarantine" not in lowered:
+                continue
+            if any(
+                verb in lowered
+                for verb in (
+                    "clears the quarantine",
+                    "removes the quarantine",
+                    "strips the quarantine",
+                )
+            ):
+                if "never clears" in lowered or "will not" in lowered:
+                    continue
+                claims.append(f"{path.name}:{number}: {line.strip()}")
+    assert not claims, "a document says the installer clears the flag:\n" + "\n".join(claims)
