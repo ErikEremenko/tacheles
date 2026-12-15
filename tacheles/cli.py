@@ -13,7 +13,19 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, audio, correct, doctor, history, keep, keys, output, session, transcribe
+from . import (
+    __version__,
+    audio,
+    correct,
+    doctor,
+    history,
+    keep,
+    keys,
+    output,
+    session,
+    transcribe,
+    windows,
+)
 from . import config as cfg_module
 from .config import (
     DEFAULTS,
@@ -103,7 +115,17 @@ def _fail(s: session.Session, cfg: Config, exc: Exception, prefix: str = "") -> 
     return _err(f"{msg}\nThe recording is saved: {kept}\nTranscribe it with: tacheles retry")
 
 
+def _in_the_background_app() -> int:
+    """On Windows a recording lives inside `tacheles run`, which another process cannot reach."""
+    return _err(
+        "on Windows, dictation runs in the background app: press the hotkey "
+        "(`tacheles hotkeys` lists them) or use its tray icon. Start it with: tacheles run"
+    )
+
+
 def cmd_toggle(args, cfg: Config) -> int:
+    if windows.ACTIVE:
+        return _in_the_background_app()
     s = session.Session(cfg)
     try:
         result = s.toggle(args.profile)
@@ -122,6 +144,8 @@ def cmd_toggle(args, cfg: Config) -> int:
 
 
 def cmd_start(args, cfg: Config) -> int:
+    if windows.ACTIVE:
+        return _in_the_background_app()
     s = session.Session(cfg)
     try:
         st = s.start(args.profile)
@@ -132,6 +156,8 @@ def cmd_start(args, cfg: Config) -> int:
 
 
 def cmd_stop(args, cfg: Config) -> int:
+    if windows.ACTIVE:
+        return _in_the_background_app()
     s = session.Session(cfg)
     try:
         res, delivery = s.stop(args.profile)
@@ -143,6 +169,8 @@ def cmd_stop(args, cfg: Config) -> int:
 
 
 def cmd_cancel(args, cfg: Config) -> int:
+    if windows.ACTIVE:
+        return _in_the_background_app()
     s = session.Session(cfg)
     print("cancelled" if s.cancel() else "nothing to cancel")
     return 0
@@ -447,6 +475,12 @@ def _extension_source() -> Path:
     raise FileNotFoundError("bundled GNOME extension not found")
 
 
+def _not_on_windows(what: str) -> int:
+    print(f"{what} is not needed on Windows: `tacheles run` listens for the hotkeys itself and")
+    print("shows its state in the notification area. `tacheles hotkeys` lists the keys.")
+    return 0
+
+
 def cmd_install_indicator(args, cfg: Config) -> int:
     """Install the top-bar indicator.
 
@@ -456,6 +490,8 @@ def cmd_install_indicator(args, cfg: Config) -> int:
     """
     import shutil as _shutil
 
+    if windows.ACTIVE:
+        return _not_on_windows("The GNOME indicator")
     if not keys.is_gnome():
         return _err("the indicator is a GNOME Shell extension; this is not a GNOME session")
     try:
@@ -558,12 +594,18 @@ def cmd_sounds(args, cfg: Config) -> int:
         notify_mod.play(event)
         time.sleep(1.2)
     print("\nChange them with `tacheles config edit` under [notify].")
+    if windows.ACTIVE:
+        print('A .wav file or a Windows sound such as SystemAsterisk also works; "" is silent.')
+        return 0
     print("Available names: ls /usr/share/sounds/freedesktop/stereo/")
     return 0
 
 
 def cmd_paste_target(args, cfg: Config) -> int:
     """Show which window the transcript would be pasted into, and the chord chosen for it."""
+    if windows.ACTIVE:
+        print(f"paste chord: {cfg.output.get('paste_chord', 'ctrl+v')}, into the focused window")
+        return 0
     target = output.focus_target()
     if target is None:
         print("no focus information recorded")
@@ -743,6 +785,8 @@ def cmd_auth(args, cfg: Config) -> int:
             return 1
         print(f"key …{key[-4:]} from {origin}")
         return 0
+    if windows.ACTIVE:
+        return _auth_windows(args, cfg)
     if args.action == "logout":
         removed = []
         if shutil.which("secret-tool"):
@@ -797,6 +841,35 @@ def cmd_auth(args, cfg: Config) -> int:
     return 0
 
 
+def _auth_windows(args, cfg: Config) -> int:
+    """auth login / logout on Windows: Windows Credential Manager, never a plain file."""
+    from .windows import credentials
+    from .windows import setup as win_setup
+
+    if args.action == "logout":
+        removed = [credentials.LABEL] if credentials.delete_key() else []
+        if transcribe.env_file().exists():
+            transcribe.env_file().unlink()
+            removed.append(str(transcribe.env_file()))
+        print("removed: " + (", ".join(removed) or "nothing"))
+        return 0
+    if args.store == "file":
+        return _err(f"on Windows the key is kept in {credentials.LABEL}, never in a file")
+    return win_setup.run(cfg, replace=True, start=False, key=args.key)
+
+
+def cmd_run(args, cfg: Config) -> int:
+    from .windows import agent
+
+    return agent.run(cfg, foreground=args.foreground)
+
+
+def cmd_setup(args, cfg: Config) -> int:
+    from .windows import setup as win_setup
+
+    return win_setup.run(cfg, replace=args.replace, start=not args.no_start)
+
+
 def cmd_config(args, cfg: Config) -> int:
     if args.action == "path":
         print(config_path())
@@ -817,7 +890,7 @@ def cmd_config(args, cfg: Config) -> int:
         if not p.exists():
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(_default_config_toml(), encoding="utf-8")
-        editor = os.environ.get("EDITOR") or "nano"
+        editor = os.environ.get("EDITOR") or ("notepad" if windows.ACTIVE else "nano")
         subprocess.run([editor, str(p)], check=False)
         return 0
     return _err("unknown config action")
@@ -853,6 +926,8 @@ DEFAULT_HOTKEYS = [
 
 
 def cmd_install_hotkeys(args, cfg: Config) -> int:
+    if windows.ACTIVE:
+        return _not_on_windows("Installing hotkeys")
     cmd = launcher_command()
     available = set(list_profiles())
     bindings = []
@@ -887,6 +962,8 @@ def cmd_install_hotkeys(args, cfg: Config) -> int:
 
 
 def cmd_uninstall_hotkeys(args, cfg: Config) -> int:
+    if windows.ACTIVE:
+        return _not_on_windows("Removing hotkeys")
     try:
         for n in keys.uninstall():
             print(f"  {n}")
@@ -896,6 +973,14 @@ def cmd_uninstall_hotkeys(args, cfg: Config) -> int:
 
 
 def cmd_hotkeys(args, cfg: Config) -> int:
+    if windows.ACTIVE:
+        from .windows import agent, hotkeys
+
+        for name, text in hotkeys.configured(cfg).items():
+            print(f"  {hotkeys.describe(text):22s} {hotkeys.meaning(name)}")
+        print("\nchange them with `tacheles config edit` under [hotkeys], then Reload settings")
+        print("in the tray menu" + ("" if agent.is_running() else " (tacheles is not running)"))
+        return 0
     try:
         rows = keys.status()
     except keys.HotkeyError as exc:
@@ -910,6 +995,9 @@ def cmd_hotkeys(args, cfg: Config) -> int:
 
 def cmd_setup_paste(args, cfg: Config) -> int:
     """Explain (and optionally perform) the one-time setup for automatic pasting."""
+    if windows.ACTIVE:
+        print("Pasting needs no setup on Windows: it is on by default (general.output_mode).")
+        return 0
     inj, reasons = output.detect_injector()
     if inj:
         print(f"Auto-paste already works via {inj.name}.")
@@ -937,7 +1025,11 @@ def cmd_setup_paste(args, cfg: Config) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="tacheles",
-        description="Push-to-talk dictation for Linux, powered by the OpenAI transcription API.",
+        description=(
+            "Push-to-talk dictation for Windows that knows your technical vocabulary."
+            if windows.ACTIVE
+            else "Push-to-talk dictation for Linux, powered by the OpenAI transcription API."
+        ),
     )
     p.add_argument("--version", action="version", version=f"tacheles {__version__}")
     p.add_argument("--config", type=Path, help="use an alternate config file")
@@ -947,6 +1039,15 @@ def build_parser() -> argparse.ArgumentParser:
         sp = sub.add_parser(name, help=help_, **kw)
         sp.set_defaults(func=fn)
         return sp
+
+    if windows.ACTIVE:
+        sp = add("setup", cmd_setup, "store your OpenAI key and start tacheles (run this first)")
+        sp.add_argument("--replace", action="store_true", help="replace a stored key that works")
+        sp.add_argument("--no-start", action="store_true", help="do not start tacheles afterwards")
+        sp = add("run", cmd_run, "start tacheles in the background: hotkeys and tray icon")
+        sp.add_argument(
+            "--foreground", action="store_true", help="stay in this terminal and log here"
+        )
 
     sp = add("toggle", cmd_toggle, "start recording, or stop and transcribe")
     sp.add_argument("-p", "--profile", help="vocabulary profile to use")
@@ -1062,7 +1163,34 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _prepare_windows_console() -> None:
+    """UTF-8 output whatever the console code page, and ANSI colours in the classic console.
+
+    Printed to a pipe, Python would otherwise encode as cp1252 and fail on the ✓ doctor prints.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(AttributeError, OSError, ValueError):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    with contextlib.suppress(AttributeError, OSError):
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.GetStdHandle.restype = ctypes.c_void_p
+        kernel32.GetConsoleMode.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32))
+        kernel32.SetConsoleMode.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
+        for std in (-11, -12):  # STD_OUTPUT_HANDLE, STD_ERROR_HANDLE
+            handle = kernel32.GetStdHandle(std)
+            mode = ctypes.c_uint32()
+            if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+                kernel32.SetConsoleMode(handle, mode.value | 0x0004)  # VT processing
+
+
 def main(argv: list[str] | None = None) -> int:
+    if windows.ACTIVE:
+        _prepare_windows_console()
+        if not (sys.argv[1:] if argv is None else argv):
+            # Double-clicking tacheles.exe, or typing just `tacheles`: start it.
+            argv = ["run"]
     args = build_parser().parse_args(argv)
     try:
         cfg = load_config(args.config)
