@@ -94,14 +94,34 @@ def run(cfg: Config) -> int:
 
     out.append("")
     out.append("Permissions")
+    managed = False
     for perm in permissions.check():
-        detail = perm.how_to_fix() or f"needed for {permissions.NEEDED_FOR[perm.name]}"
         label = perm.name.replace("_", " ")
-        out.append(_line(_MARK[perm.status], f"{label}: {perm.status}", detail))
-        if perm.status == permissions.DENIED:
+        if perm.status == permissions.GRANTED or permissions.optional(perm.name) is False:
+            detail = perm.how_to_fix() or f"needed for {permissions.NEEDED_FOR[perm.name]}"
+        else:
+            # Denied and optional: say what tacheles does instead, not how to fix something the
+            # user may have no way to fix. A dictation tool that reports two red lines and works
+            # perfectly teaches its user to ignore the report.
+            detail = f"optional — {permissions.WITHOUT[perm.name]}"
+        mark = _MARK[perm.status]
+        if perm.status != permissions.GRANTED and permissions.optional(perm.name):
+            mark = WARN
+            managed = True
+        out.append(_line(mark, f"{label}: {perm.status}", detail))
+        if perm.status == permissions.DENIED and not permissions.optional(perm.name):
             problems += 1
         elif perm.status != permissions.GRANTED:
             warnings += 1
+    if managed:
+        out.append(
+            _line(
+                WARN,
+                "some permissions are not granted",
+                "tacheles works without them, as above. Granting them needs an administrator, "
+                "which on a company-managed Mac means asking IT.",
+            )
+        )
 
     out.append("")
     out.append("Microphone")

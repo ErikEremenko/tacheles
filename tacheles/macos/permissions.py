@@ -43,6 +43,26 @@ NEEDED_FOR = {
     "accessibility": "pasting at the cursor (clipboard still works)",
 }
 
+#: Microphone is the only one tacheles cannot work without. The other two are improvements with a
+#: working path behind each: a registered hotkey needs no Input Monitoring, and clipboard delivery
+#: needs no Accessibility. Both are asked for because the tool is nicer with them, and on a managed
+#: Mac neither can be granted without an administrator, which is a fact worth stating rather than
+#: reporting as a fault of the installation.
+REQUIRED = frozenset({"microphone"})
+
+#: What still happens when a permission is refused. Written in terms of what the user will see.
+WITHOUT = {
+    "microphone": "nothing can be recorded",
+    "input_monitoring": "the hotkey is registered with the window server instead, which covers "
+    "every chord tacheles ships; a chord it cannot register needs this permission",
+    "accessibility": "the transcript is left on the clipboard for you to paste with Cmd+V",
+}
+
+
+def optional(name: str) -> bool:
+    return name not in REQUIRED
+
+
 # IOHIDCheckAccess request types and returns.
 _LISTEN_EVENT = 1
 _IOHID = {0: GRANTED, 1: DENIED, 2: NOT_ASKED}

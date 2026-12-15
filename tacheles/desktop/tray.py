@@ -102,16 +102,19 @@ def _items(pystray, menu):
     """
     out = []
     for label, action, enabled in menu:
+        # A callable label is re-read each time the menu opens, so one item can be whichever half
+        # of a toggle comes next. pystray passes the item to it; ours take no arguments.
+        text = (lambda item, fn=label: str(fn())) if callable(label) else label
         if label == "-":
             out.append(pystray.Menu.SEPARATOR)
             continue
         if isinstance(action, (Submenu, list, tuple)):
             entries = action.build() if isinstance(action, Submenu) else action
-            out.append(pystray.MenuItem(label, pystray.Menu(*_items(pystray, entries))))
+            out.append(pystray.MenuItem(text, pystray.Menu(*_items(pystray, entries))))
             continue
         out.append(
             pystray.MenuItem(
-                label,
+                text,
                 _no_args(action),
                 enabled=(lambda item, e=enabled: bool(e())) if enabled else True,
             )

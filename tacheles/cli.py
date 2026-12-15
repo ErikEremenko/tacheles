@@ -1173,7 +1173,7 @@ def cmd_update(args, cfg: Config) -> int:
     """Update to the newest release, however this copy was installed."""
     from . import update
 
-    return update.run(check_only=args.check, restart_after=not args.no_restart)
+    return update.run(check_only=args.check, restart_after=not args.no_restart, cfg=cfg)
 
 
 def cmd_restart(args, cfg: Config) -> int:

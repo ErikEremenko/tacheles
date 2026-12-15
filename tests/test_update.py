@@ -155,7 +155,7 @@ def test_user_is_not_passed_inside_a_virtualenv(monkeypatch):
 
 
 def test_up_to_date_does_nothing_and_says_so(monkeypatch, capsys):
-    monkeypatch.setattr(update, "latest_version", lambda: update.__version__)
+    monkeypatch.setattr(update, "latest_version", lambda **_: update.__version__)
     ran = []
     monkeypatch.setattr(update, "_run", lambda argv, timeout=0: ran.append(argv) or (True, ""))
     assert update.run() == 0
@@ -164,14 +164,14 @@ def test_up_to_date_does_nothing_and_says_so(monkeypatch, capsys):
 
 
 def test_an_unknown_newest_version_is_reported_not_assumed(monkeypatch, capsys):
-    monkeypatch.setattr(update, "latest_version", lambda: None)
+    monkeypatch.setattr(update, "latest_version", lambda **_: None)
     assert update.run() == 1
     assert "could not find out" in capsys.readouterr().out
 
 
 def test_a_frozen_build_is_told_to_rerun_the_installer(monkeypatch, capsys):
     monkeypatch.setattr(sys, "frozen", True, raising=False)
-    monkeypatch.setattr(update, "latest_version", lambda: "99.0.0")
+    monkeypatch.setattr(update, "latest_version", lambda **_: "99.0.0")
     ran = []
     monkeypatch.setattr(update, "_run", lambda argv, timeout=0: ran.append(argv) or (True, ""))
     assert update.run() == 0
@@ -181,7 +181,7 @@ def test_a_frozen_build_is_told_to_rerun_the_installer(monkeypatch, capsys):
 
 def test_a_failed_upgrade_says_what_to_run_by_hand(monkeypatch, capsys):
     monkeypatch.delattr(sys, "frozen", raising=False)
-    monkeypatch.setattr(update, "latest_version", lambda: "99.0.0")
+    monkeypatch.setattr(update, "latest_version", lambda **_: "99.0.0")
     monkeypatch.setattr(update, "_run", lambda argv, timeout=0: (False, "pip exploded"))
     assert update.run(restart_after=False) == 1
     captured = capsys.readouterr()
@@ -260,3 +260,199 @@ def test_restart_reports_an_agent_that_will_not_stop(monkeypatch):
     monkeypatch.setattr(update, "stop", lambda agent, timeout=10.0: False)
     worked, why = update.restart()
     assert worked is False and "would not stop" in why
+
+
+# --------------------------------------------------------------------------- reaching github
+
+
+def test_a_frozen_build_with_no_certificates_falls_back_to_certifi(monkeypatch):
+    """The fix, with every source of host variance removed.
+
+    The first version of this test asked the host a question and believed the answer. It passed on
+    Fedora, whose default context reports no authorities at all, and failed on the Windows and
+    Ubuntu runners, whose contexts are populated -- the third test today to depend on the machine
+    it happened to run on. So both things the code consults are replaced here: the probe that asks
+    whether a context can verify anything, and certifi's path.
+    """
+    import ssl
+
+    asked: list = []
+    monkeypatch.setattr(update, "_has_authorities", lambda ctx: asked.append(ctx) or False)
+    monkeypatch.setattr(update, "_certifi_bundle", lambda: "/fake/certifi/cacert.pem")
+
+    built: list = []
+
+    def fake_context(cafile=None, **kwargs):
+        built.append(cafile)
+        return f"context(cafile={cafile})"
+
+    monkeypatch.setattr(ssl, "create_default_context", fake_context)
+
+    context = update.tls_context(None)
+    assert asked, "the code never asked whether the context could verify anything"
+    assert built == [None, "/fake/certifi/cacert.pem"], f"contexts built: {built}"
+    assert context == "context(cafile=/fake/certifi/cacert.pem)"
+
+
+def test_with_no_certifi_either_it_says_so_rather_than_pretending(monkeypatch, caplog):
+    """A context that can verify nothing is still returned -- the caller reports the failure with
+    the remedy attached, which is more use than this refusing to produce a context -- but it must
+    not pass silently, because the symptom is indistinguishable from a blocked network."""
+    import ssl
+
+    monkeypatch.setattr(update, "_has_authorities", lambda ctx: False)
+    monkeypatch.setattr(update, "_certifi_bundle", lambda: "")
+    monkeypatch.setattr(ssl, "create_default_context", lambda cafile=None, **k: "bare")
+
+    with caplog.at_level("WARNING"):
+        assert update.tls_context(None) == "bare"
+    assert any("no certificate authorities" in r.message for r in caplog.records)
+
+
+def test_the_probe_reads_the_stores_own_count():
+    """_has_authorities is what the test above replaces, so it needs checking on its own."""
+
+    class Store:
+        def __init__(self, n):
+            self.n = n
+
+        def cert_store_stats(self):
+            return {"x509_ca": self.n}
+
+    assert update._has_authorities(Store(142)) is True
+    assert update._has_authorities(Store(0)) is False
+
+
+def test_a_context_that_cannot_be_asked_is_left_alone():
+    """Unknowable is not the same as empty. Overriding a store that may well be working would
+    replace a corporate root with certifi, which is the opposite of helpful."""
+
+    class Opaque:
+        def cert_store_stats(self):
+            raise RuntimeError("not available")
+
+    assert update._has_authorities(Opaque()) is True
+
+
+def test_a_machine_with_its_own_certificates_is_left_alone(monkeypatch):
+    """Where the system store works, certifi must not quietly replace it: a corporate root that
+    IT installed into the system store is exactly what an inspecting proxy needs."""
+    import ssl
+
+    calls: list = []
+
+    def fake_default_context(cafile=None, **kwargs):
+        calls.append(cafile)
+        return "populated"
+
+    monkeypatch.setattr(ssl, "create_default_context", fake_default_context)
+    monkeypatch.setattr(update, "_has_authorities", lambda ctx: True)
+    monkeypatch.setattr(
+        update, "_certifi_bundle", lambda: pytest.fail("certifi replaced a working store")
+    )
+    assert update.tls_context(None) == "populated"
+    assert calls == [None], f"the system store was overridden with {calls!r}"
+
+
+def test_a_configured_ca_bundle_wins(monkeypatch, tmp_path):
+    """On a machine behind an HTTPS-inspecting proxy it is the only bundle that can verify
+    anything, and it is already how the API client is told."""
+    import ssl
+
+    from tacheles.config import Config
+
+    bundle = tmp_path / "corp-root.pem"
+    bundle.write_text("-----BEGIN CERTIFICATE-----\n", encoding="utf-8")
+    calls: list = []
+    monkeypatch.setattr(
+        ssl, "create_default_context", lambda cafile=None, **k: calls.append(cafile)
+    )
+
+    cfg = Config({"network": {"ca_bundle": str(bundle), "verify_tls": True}}, None)
+    update.tls_context(cfg)
+    assert calls == [str(bundle)]
+
+
+def test_the_configured_proxy_is_used_for_github_too(monkeypatch):
+    """`tacheles network --set-proxy` has to apply to the updater as well. It did not, so on a
+    machine that reaches the API only through a proxy the update check failed regardless."""
+    from tacheles.config import Config
+
+    cfg = Config({"network": {"proxy": "http://proxy.example.com:8080"}}, None)
+    handler = update._proxy_handler(cfg)
+    assert handler is not None
+    assert handler.proxies["https"] == "http://proxy.example.com:8080"
+
+
+def test_no_configured_proxy_leaves_the_environment_to_urllib():
+    from tacheles.config import Config
+
+    assert update._proxy_handler(Config({"network": {}}, None)) is None
+
+
+# --------------------------------------------------------------------------- saying what failed
+
+
+def test_a_certificate_failure_names_itself_and_the_remedy():
+    """ "That is usually the network" is true of a blocked port, an expired certificate and a typo
+    alike, and tells nobody which to go and fix."""
+    import ssl
+    import urllib.error
+
+    inner = ssl.SSLCertVerificationError(
+        "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer "
+        "certificate"
+    )
+    explained = update._explain(urllib.error.URLError(inner))
+    assert "certificate could not be verified" in explained
+    assert "unable to get local issuer certificate" in explained
+    assert "--set-ca" in explained, "the remedy is not named"
+
+
+def test_a_dns_failure_is_not_blamed_on_a_firewall():
+    import socket
+    import urllib.error
+
+    explained = update._explain(
+        urllib.error.URLError(socket.gaierror(-2, "Name or service not known"))
+    )
+    assert "could not be resolved" in explained
+    assert "DNS rather than a firewall" in explained
+
+
+def test_a_timeout_suggests_a_proxy():
+    import urllib.error
+
+    explained = update._explain(urllib.error.URLError(TimeoutError("timed out")))
+    assert "--set-proxy" in explained
+
+
+def test_an_http_error_reports_its_status():
+    import urllib.error
+
+    explained = update._explain(
+        urllib.error.HTTPError("https://example.com", 403, "Forbidden", {}, None)
+    )
+    assert "403" in explained and "Forbidden" in explained
+
+
+def test_an_unrecognised_failure_still_names_its_class():
+    """Better a class name than a shrug: it is something to search for."""
+    assert "RuntimeError" in update._explain(RuntimeError("something odd"))
+
+
+def test_the_reason_reaches_the_user(monkeypatch, capsys):
+    """The whole point. The reason has to come out of latest_version and into the output."""
+    import urllib.error
+
+    def refuse(*_args, **kwargs):
+        if (reason := kwargs.get("reason")) is not None:
+            reason.append(update._explain(urllib.error.URLError(ConnectionRefusedError("nope"))))
+        return None
+
+    monkeypatch.setattr(update, "latest_version", refuse)
+    assert update.run(check_only=True) == 1
+    out = capsys.readouterr().out
+    assert "could not find out" in out
+    assert "refused" in out
+    assert "usually the network" not in out, "the old unhelpful line is still being printed"
