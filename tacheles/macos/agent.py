@@ -34,7 +34,7 @@ from pathlib import Path
 from .. import config as cfg_module
 from .. import history, keep, network, output, session, transcribe
 from ..config import Config, data_dir, secure_dir
-from ..desktop import startup
+from ..desktop import instance, startup
 from . import hotkeys, notify, permissions, tray
 
 try:
@@ -103,12 +103,14 @@ def _claim() -> bool:
         fh.write(f"{os.getpid()}\n")
         fh.flush()
     _lock_handle = fh
+    instance.claim(secure_dir(data_dir()))
     return True
 
 
 def _release() -> None:
     global _lock_handle
 
+    instance.release(secure_dir(data_dir()))
     if _lock_handle is not None:
         with contextlib.suppress(OSError):
             fcntl.flock(_lock_handle, fcntl.LOCK_UN)
@@ -149,7 +151,7 @@ def launch(cfg: Config) -> bool:
 def run(cfg: Config, foreground: bool = False) -> int:
     hint = hotkeys.describe(hotkeys.configured(cfg).get("toggle", ""))
     if is_running():
-        print("tacheles is already running (menu-bar icon).")
+        _report_other_instance()
         return 0
     if not foreground:
         if not launch(cfg):
@@ -163,7 +165,7 @@ def run(cfg: Config, foreground: bool = False) -> int:
         _warn_about_permissions()
         return 0
     if not _claim():
-        print("tacheles is already running (menu-bar icon).")
+        _report_other_instance()
         return 0
     _setup_logging(echo=sys.stderr is not None and sys.stderr.isatty())
     # This process was started by the Startup shortcut or a LaunchAgent, so it inherited no
@@ -175,6 +177,13 @@ def run(cfg: Config, foreground: bool = False) -> int:
         return Agent(cfg).serve()
     finally:
         _release()
+
+
+def _report_other_instance() -> None:
+    """Say which copy holds the hotkey, not merely that one does."""
+    running = instance.read(secure_dir(data_dir()))
+    print("tacheles is already running.")
+    print(f"  {instance.stale_shortcut_hint(running, secure_dir(data_dir()))}")
 
 
 def _warn_about_permissions() -> None:

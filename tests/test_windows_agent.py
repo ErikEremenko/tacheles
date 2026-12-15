@@ -235,3 +235,48 @@ def test_the_config_template_reads_back_on_any_code_page(tmp_path):
 
 def test_win_audio_registry_is_empty_after_the_agent_tests():
     assert capture._ACTIVE == {}
+
+
+# ------------------------------------------------------- which copy is holding the hotkey
+
+
+def test_the_running_agent_records_which_copy_it_is(on_windows, monkeypatch, tmp_path):
+    """ "already running" sent someone chasing a healthy install for an afternoon while an exe
+    from an earlier version held the hotkey and failed on every press."""
+    from tacheles.config import data_dir, secure_dir
+    from tacheles.desktop import instance
+
+    monkeypatch.setattr(win_agent, "_claim", lambda: instance.claim(secure_dir(data_dir())) or True)
+    win_agent._claim()
+    me = instance.read(secure_dir(data_dir()))
+    assert me is not None and me.is_me
+    assert me.executable == sys.executable
+    assert "pid" in me.describe() and sys.executable in me.describe()
+
+
+def test_run_names_the_other_copy_instead_of_just_refusing(on_windows, monkeypatch, capsys):
+    from tacheles.config import data_dir, secure_dir
+    from tacheles.desktop import instance
+
+    instance.claim(secure_dir(data_dir()))
+    record = instance.read(secure_dir(data_dir()))
+    # Pretend the record belongs to a frozen build in another process.
+    import json
+
+    instance.record_path(secure_dir(data_dir())).write_text(
+        json.dumps(
+            {
+                "pid": record.pid + 1,
+                "executable": "C:\\Users\\x\\AppData\\Local\\Programs\\Tacheles\\tacheles.exe",
+                "started_at": record.started_at,
+                "frozen": True,
+            }
+        )
+    )
+    monkeypatch.setattr(win_agent, "is_running", lambda: True)
+
+    assert win_agent.run(load_config(), foreground=False) == 0
+    out = capsys.readouterr().out
+    assert "already running" in out
+    assert "Programs\\Tacheles\\tacheles.exe" in out
+    assert "tacheles uninstall" in out, "say how to get rid of it"

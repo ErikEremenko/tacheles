@@ -1020,6 +1020,23 @@ def _set_relay(url: str, cfg: Config) -> int:
     return 0
 
 
+def cmd_uninstall(args, cfg: Config) -> int:
+    """Remove an installed build: the binary, its shortcuts or login item, and its PATH entry.
+
+    Only for the platforms that install one. On Linux tacheles comes from pip or a virtualenv, and
+    `install.sh --uninstall` is not a thing anyone wrote, so say so rather than guess.
+    """
+    plat = host.module("uninstall")
+    if plat is None:
+        return _err(
+            "there is no installed build to remove on Linux: uninstall it the way you installed "
+            "it (pipx uninstall tacheles, or remove ~/.local/share/tacheles and the symlink in "
+            "~/.local/bin). `tacheles uninstall-hotkeys` removes the GNOME shortcuts."
+        )
+    print("tacheles uninstall" + (" (dry run)" if args.dry_run else ""))
+    return plat.run(keep_data=not args.all, dry_run=args.dry_run)
+
+
 def cmd_config(args, cfg: Config) -> int:
     if args.action == "path":
         print(config_path())
@@ -1270,6 +1287,14 @@ def build_parser() -> argparse.ArgumentParser:
         "paste-target",
         cmd_paste_target,
         "show which window would be pasted into, and the chord chosen",
+    )
+
+    sp = add("uninstall", cmd_uninstall, "remove the installed build and its shortcuts")
+    sp.add_argument(
+        "--all", action="store_true", help="also remove settings, history and recordings"
+    )
+    sp.add_argument(
+        "--dry-run", action="store_true", help="list what would be removed, and remove nothing"
     )
 
     add("doctor", cmd_doctor, "check the whole setup and explain any problems")

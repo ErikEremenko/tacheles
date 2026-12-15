@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- **`tacheles uninstall`** removes an installed build: the binary, the Start-menu and Startup
+  shortcuts and the PATH entry on Windows; the login item, the binary and the symlink on macOS.
+  Settings, history and recordings are kept unless `--all`, and `--dry-run` lists what it would
+  remove. On Linux it says how to uninstall whatever installed it rather than guessing.
+- **`doctor` and `run` now name which copy of tacheles holds the hotkey**, not merely that one
+  does. The agent records its pid and the executable it was started from, so "already running"
+  becomes "an installed build at ... holds the hotkey, and `tacheles uninstall` removes it". This
+  is the failure that was hardest to diagnose: an exe from an earlier install, still launched by
+  its Startup shortcut at every login, owning the global hotkey and failing on every press, while
+  a newly installed copy reported itself healthy and never saw a keystroke. `doctor` warns
+  specifically when the copy holding the hotkey is a different kind of install from the one asking.
+
 ## 0.3.1 (2026-12-15)
 
 - **Fixed: pasting did not work on Windows.** `windows/clipboard.py` still read `Chord.vk`, which
