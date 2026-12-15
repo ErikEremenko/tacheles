@@ -2,79 +2,65 @@
 #
 #   irm https://raw.githubusercontent.com/ErikEremenko/tacheles/main/install.ps1 | iex
 #
-# It downloads the latest release's Windows build (self-contained: no Python needed) into
-# %LOCALAPPDATA%\Programs\Tacheles, adds that folder to your PATH, creates a Start-menu entry and a
-# shortcut in your Startup folder so tacheles runs at login, then runs `tacheles setup`, which asks
-# for your OpenAI API key once and starts it. Run it again to update; your settings are kept.
+# It installs tacheles, checks that the build actually works on this machine, and runs
+# `tacheles setup`, which asks for your OpenAI API key once, makes `tacheles` a command in every
+# terminal, sets it to start at login, and starts it. Run it again to update; settings are kept.
 #
-# tacheles.exe is NOT code-signed, so Windows will warn about it the first time it runs:
-# "Windows protected your PC". That warning is correct and this installer does not remove it —
-# choose "More info", then "Run anyway" if you are happy to. On a managed or work machine, the
-# right answer to that prompt is often not to; see the install notes in the README for a route
-# that ships no binary at all.
+# Two ways to install, and it chooses for you:
 #
-# To install a build you already have (from a pull request), point TACHELES_ZIP at its zip:
+#   the build    a self-contained tacheles.exe, no Python needed. Tried first.
+#   Python       `py -m pip install --user` from the newest release. Used when the build will not
+#                run on this machine -- a blocked executable, or a DLL it cannot load -- or when
+#                you ask for it with $env:TACHELES_MODE = 'python'.
 #
-#   $env:TACHELES_ZIP = "$HOME\Downloads\tacheles-windows.zip"; irm https://raw.githubusercontent.com/ErikEremenko/tacheles/main/install.ps1 | iex
+# The build is not code-signed, so Windows warns the first time it runs: "Windows protected your
+# PC" -> More info -> Run anyway. This installer deliberately does not clear that warning. On a
+# managed machine the right answer to it is often not to; Python mode installs no new executable
+# of ours at all.
 #
-# TACHELES_EXE still works for a single-file build from before 0.3.2.
+# Everything this script decides, it decides here; everything it *does* is a tacheles subcommand,
+# so the same logic is tested and so `tacheles uninstall` removes exactly what was created.
 
 & {
     $ErrorActionPreference = 'Stop'
-    $ProgressPreference = 'SilentlyContinue'  # the progress bar makes downloads 10x slower in PowerShell 5.1
+    $ProgressPreference = 'SilentlyContinue'  # the progress bar makes downloads 10x slower in PS 5.1
 
     $repo = 'ErikEremenko/tacheles'
     $dir = Join-Path $env:LOCALAPPDATA 'Programs\Tacheles'
     $exe = Join-Path $dir 'tacheles.exe'
+    $mode = if ($env:TACHELES_MODE) { $env:TACHELES_MODE.ToLower() } else { 'auto' }
 
-    Write-Host 'Installing tacheles' -ForegroundColor Cyan
-    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    function Find-Python {
+        foreach ($candidate in @('py', 'python')) {
+            $found = Get-Command $candidate -ErrorAction SilentlyContinue
+            if (-not $found) { continue }
+            # 3.11 is the floor; an older interpreter fails later and less clearly.
+            & $candidate -c 'import sys; raise SystemExit(0 if sys.version_info >= (3,11) else 1)' 2>$null
+            if ($LASTEXITCODE -eq 0) { return $candidate }
+        }
+        return $null
+    }
 
-    # A running copy keeps the file open; stop it so it can be replaced. Setup starts it again.
-    Get-Process -Name tacheles -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Milliseconds 500
+    function Install-Build {
+        Write-Host 'Installing the self-contained build'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        Get-Process -Name tacheles -ErrorAction SilentlyContinue |
+            Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 500
 
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    $zip = Join-Path $env:TEMP 'tacheles-windows.zip'
-    $single = $null
-
-    if ($env:TACHELES_ZIP) {
-        Copy-Item -LiteralPath $env:TACHELES_ZIP -Destination $zip -Force
-        Write-Host "  using $env:TACHELES_ZIP"
-    } elseif ($env:TACHELES_EXE) {
-        $single = $env:TACHELES_EXE
-        Write-Host "  using $env:TACHELES_EXE"
-    } else {
-        # The zip is what releases carry from 0.3.2 onwards. Older ones have a single
-        # tacheles.exe, and this script is fetched from main rather than from the tag, so it has
-        # to cope with a release that predates it — otherwise merging the build change breaks the
-        # one-liner for everybody until the next tag is pushed.
+        [Net.ServicePointManager]::SecurityProtocol =
+            [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $zip = Join-Path $env:TEMP 'tacheles-windows.zip'
         $base = "https://github.com/$repo/releases/latest/download"
         try {
             Invoke-WebRequest -Uri "$base/tacheles-windows.zip" -OutFile $zip -UseBasicParsing
         } catch {
-            $zip = $null
-            $legacy = Join-Path $env:TEMP 'tacheles.exe'
-            try {
-                Invoke-WebRequest -Uri "$base/tacheles.exe" -OutFile $legacy -UseBasicParsing
-                $single = $legacy
-                Write-Host "  this release predates the folder layout; installing its single exe"
-            } catch {
-                throw "Could not download either tacheles-windows.zip or tacheles.exe from $base ($($_.Exception.Message)). Download one from a build and set TACHELES_ZIP or TACHELES_EXE, see the top of this script."
-            }
+            # Releases before 0.3.2 carried a single exe. This script is fetched from main, so it
+            # has to cope with whatever release is current rather than the one it shipped beside.
+            Invoke-WebRequest -Uri "$base/tacheles.exe" -OutFile $exe -UseBasicParsing
+            Write-Host '  that release predates the folder layout; installed its single exe'
+            return
         }
-    }
-
-    # Expanded, not unpacked at every launch: the build is a folder with the interpreter beside
-    # the exe rather than a single file that extracts itself into %TEMP% each time it starts.
-    #
-    # The "came from the internet" mark is deliberately left in place. Clearing it is what makes
-    # Windows stop asking, and on a managed machine stripping that mark is itself the kind of
-    # thing security software is watching for. Answer the prompt yourself.
-    if ($single) {
-        Copy-Item -LiteralPath $single -Destination $exe -Force
-        if ($single -ne $env:TACHELES_EXE) { Remove-Item -Force $single -ErrorAction SilentlyContinue }
-    } else {
         $staging = Join-Path $env:TEMP 'tacheles-install'
         Remove-Item -Recurse -Force $staging -ErrorAction SilentlyContinue
         Expand-Archive -LiteralPath $zip -DestinationPath $staging -Force
@@ -83,32 +69,57 @@
             Copy-Item -Recurse -Force -LiteralPath $_.FullName -Destination $dir
         }
         Remove-Item -Recurse -Force $staging -ErrorAction SilentlyContinue
+        if (-not (Test-Path $exe)) { throw 'the download did not contain tacheles.exe' }
+        Write-Host "  unpacked into $dir"
     }
-    if (-not (Test-Path $exe)) { throw "the download did not contain tacheles.exe" }
-    Write-Host "  installed $exe"
 
-    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-    if (-not (($userPath -split ';') -contains $dir)) {
-        $parts = @($userPath, $dir) | Where-Object { $_ }
-        [Environment]::SetEnvironmentVariable('Path', ($parts -join ';'), 'User')
-        Write-Host "  added $dir to your PATH (for new terminals)"
+    function Install-Python([string]$py) {
+        Write-Host "Installing with $py (no new executable of ours)"
+        & $py -m pip install --user --upgrade --quiet `
+            "git+https://github.com/$repo" 2>&1 | Write-Host
+        if ($LASTEXITCODE -ne 0) { throw "pip install failed (exit $LASTEXITCODE)" }
     }
-    if (-not (($env:Path -split ';') -contains $dir)) { $env:Path = "$env:Path;$dir" }
 
-    $shell = New-Object -ComObject WScript.Shell
-    foreach ($folder in @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Startup'))) {
-        $link = $shell.CreateShortcut((Join-Path $folder 'Tacheles.lnk'))
-        $link.TargetPath = $exe
-        $link.Arguments = 'run'
-        $link.WorkingDirectory = $dir
-        $link.Description = 'tacheles: push-to-talk dictation'
-        $link.WindowStyle = 7  # minimised, in case a console shows for a moment
-        $link.Save()
+    # ---------------------------------------------------------------- choose and install
+    $tacheles = $null
+    if ($mode -ne 'python') {
+        try {
+            Install-Build
+            # Does it work on THIS machine? An exe that installs and then cannot load its audio
+            # library looks perfectly healthy until the first dictation, which is how an evening
+            # went missing. selftest answers that and nothing else.
+            & $exe selftest --quiet 2>$null
+            if ($LASTEXITCODE -eq 0) {
+                $tacheles = @($exe)
+            } else {
+                Write-Host ''
+                Write-Host 'That build does not work on this machine. What it found:'
+                & $exe selftest 2>&1 | Write-Host
+                Write-Host ''
+            }
+        } catch {
+            Write-Host "  the build could not be installed: $($_.Exception.Message)"
+        }
     }
-    Write-Host '  added tacheles to the Start menu, and to Startup so it runs at login'
 
+    if (-not $tacheles) {
+        $py = Find-Python
+        if (-not $py) {
+            throw @'
+Could not install tacheles.
+  The self-contained build does not run here, and no Python 3.11+ was found to fall back to.
+  Install Python from https://www.python.org/downloads/ (tick "Add python.exe to PATH"),
+  then run this again.
+'@
+        }
+        if ($mode -ne 'python') { Write-Host 'Falling back to a Python install.' }
+        Install-Python $py
+        $tacheles = @($py, '-m', 'tacheles')
+    }
+
+    # ---------------------------------------------------------------- hand over to tacheles
     Write-Host ''
-    & $exe setup
+    & $tacheles[0] @($tacheles[1..($tacheles.Length - 1)] + @('setup'))
     if ($LASTEXITCODE -ne 0) {
         Write-Host ''
         Write-Host 'Setup did not finish. Run it again any time with: tacheles setup' -ForegroundColor Yellow

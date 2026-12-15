@@ -1162,6 +1162,13 @@ def cmd_autostart(args, cfg: Config) -> int:
     return 0
 
 
+def cmd_selftest(args, cfg: Config) -> int:
+    """Check that this build works, as distinct from whether it is configured."""
+    from . import selftest
+
+    return selftest.run(quiet=args.quiet)
+
+
 def cmd_config(args, cfg: Config) -> int:
     if args.action == "path":
         print(config_path())
@@ -1412,6 +1419,11 @@ def build_parser() -> argparse.ArgumentParser:
         "paste-target",
         cmd_paste_target,
         "show which window would be pasted into, and the chord chosen",
+    )
+
+    sp = add("selftest", cmd_selftest, "check that this build works, before configuring it")
+    sp.add_argument(
+        "-q", "--quiet", action="store_true", help="say nothing; the exit code is the answer"
     )
 
     add("install-shims", cmd_install_shims, "make `tacheles` a command in every terminal")
