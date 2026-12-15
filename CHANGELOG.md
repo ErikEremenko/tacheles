@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (15.12.2026)
 
 - Windows support. `irm https://raw.githubusercontent.com/ErikEremenko/tacheles/main/install.ps1 | iex`
   installs a self-contained `tacheles.exe` per user, with no administrator rights and no Python,
