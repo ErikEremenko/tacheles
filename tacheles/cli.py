@@ -121,18 +121,38 @@ def _fail(s: session.Session, cfg: Config, exc: Exception, prefix: str = "") -> 
 _DEFAULT_EDITOR = {"windows": ["notepad"], "macos": ["open", "-t"]}
 
 
-def _in_the_background_app() -> int:
-    """A recording lives inside `tacheles run`, which another process cannot reach."""
-    icon = "menu-bar icon" if host.active() == "macos" else "tray icon"
-    return _err(
-        f"on {host.label()}, dictation runs in the background app: press the hotkey "
-        f"(`tacheles hotkeys` lists them) or use its {icon}. Start it with: tacheles run"
-    )
+def _ask_the_background_app(action: str, profile: str | None = None) -> int:
+    """Hand one instruction to the running `tacheles run` and print what it says.
+
+    On Windows and macOS the recording lives inside that one process, so these four commands used
+    to refuse outright. That made them platform-specific for a reason the user has no interest in:
+    a script or a Stream Deck button that worked on Linux failed on the other two. Now the
+    instruction is forwarded over a local socket or named pipe, and the command behaves the same
+    everywhere -- including printing the transcript, which is what the Linux one does.
+    """
+    from .desktop import control
+
+    try:
+        reply = control.request(action, profile)
+    except control.ControlError as exc:
+        icon = "menu-bar icon" if host.active() == "macos" else "tray icon"
+        return _err(
+            f"could not reach the background app ({exc}). Start it with `tacheles run`, or press "
+            f"the hotkey (`tacheles hotkeys` lists them) or use its {icon}."
+        )
+    if not reply.ok:
+        return _err(reply.detail or "the background app refused")
+    if reply.text:
+        print(reply.text)
+        print(f"\n[{reply.detail}]", file=sys.stderr)
+    else:
+        print(reply.detail)
+    return 0
 
 
 def cmd_toggle(args, cfg: Config) -> int:
     if host.active() is not None:
-        return _in_the_background_app()
+        return _ask_the_background_app("toggle", args.profile)
     s = session.Session(cfg)
     try:
         result = s.toggle(args.profile)
@@ -152,7 +172,7 @@ def cmd_toggle(args, cfg: Config) -> int:
 
 def cmd_start(args, cfg: Config) -> int:
     if host.active() is not None:
-        return _in_the_background_app()
+        return _ask_the_background_app("start", args.profile)
     s = session.Session(cfg)
     try:
         st = s.start(args.profile)
@@ -164,7 +184,7 @@ def cmd_start(args, cfg: Config) -> int:
 
 def cmd_stop(args, cfg: Config) -> int:
     if host.active() is not None:
-        return _in_the_background_app()
+        return _ask_the_background_app("stop", args.profile)
     s = session.Session(cfg)
     try:
         res, delivery = s.stop(args.profile)
@@ -177,7 +197,7 @@ def cmd_stop(args, cfg: Config) -> int:
 
 def cmd_cancel(args, cfg: Config) -> int:
     if host.active() is not None:
-        return _in_the_background_app()
+        return _ask_the_background_app("cancel")
     s = session.Session(cfg)
     print("cancelled" if s.cancel() else "nothing to cancel")
     return 0
