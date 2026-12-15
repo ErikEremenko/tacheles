@@ -8,6 +8,7 @@ broken assembler would quietly bring those conflicts back.
 from __future__ import annotations
 
 import sys
+import os
 from pathlib import Path
 
 import pytest
@@ -90,7 +91,13 @@ def test_a_fragment_without_a_number_still_ships_last(repo):
 
 
 def test_the_repo_has_a_fragment_for_this_change():
-    """The convention only works if it is used; this is the file that proves it for this PR."""
+    """The convention only works if it is used: a pull request must carry a fragment.
+
+    Only checked on pull requests. A release commit folds every fragment into CHANGELOG.md on
+    purpose, so main and release tags legitimately have none.
+    """
+    if os.environ.get("GITHUB_EVENT_NAME") != "pull_request":
+        pytest.skip("fragments are required on pull requests only")
     here = Path(__file__).resolve().parent.parent / "changes"
     fragments = [p for p in here.glob("*.md") if p.name != "README.md"]
     assert fragments, "changes/ holds no fragment, so this PR has no changelog entry"

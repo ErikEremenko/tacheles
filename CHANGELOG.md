@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.3.4 (2026-12-15)
+## 0.3.5 (2026-12-15)
+
+- Same features as 0.3.4 (transcript history window, Recent transcripts in the tray). 0.3.4 was tagged but never released: its release builds ran the new changelog-fragment check, which only applies to pull requests and failed on the release commit by design. The check now runs on pull requests only.
+
+## 0.3.4 (2026-12-15, not released)
 
 - **Past transcripts are now reachable from the UI.** `tacheles history --window` opens a
   searchable window: newest first, with the date and time of each dictation, a live filter, and a
