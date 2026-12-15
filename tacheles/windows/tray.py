@@ -7,7 +7,17 @@ drag it onto the taskbar to see the recording state at a glance.
 
 from __future__ import annotations
 
-from ..desktop.tray import COLOURS, LABELS, SETTLE_S, TIP_MAX, NullTray, Tray, icon_image, make
+from ..desktop.tray import (
+    COLOURS,
+    LABELS,
+    SETTLE_S,
+    TIP_MAX,
+    NullTray,
+    Tray,
+    icon_image,
+    make,
+    submenu,
+)
 
 __all__ = [
     "COLOURS",
@@ -18,4 +28,5 @@ __all__ = [
     "Tray",
     "icon_image",
     "make",
+    "submenu",
 ]

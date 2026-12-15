@@ -10,7 +10,16 @@ and pystray's darwin backend starts an NSApplication run loop, which is main-thr
 
 from __future__ import annotations
 
-from ..desktop.tray import COLOURS, LABELS, SETTLE_S, TIP_MAX, NullTray, Tray, icon_image
+from ..desktop.tray import (
+    COLOURS,
+    LABELS,
+    SETTLE_S,
+    TIP_MAX,
+    NullTray,
+    Tray,
+    icon_image,
+    submenu,
+)
 from ..desktop.tray import make as _make
 
 __all__ = [
@@ -22,6 +31,7 @@ __all__ = [
     "Tray",
     "icon_image",
     "make",
+    "submenu",
 ]
 
 
