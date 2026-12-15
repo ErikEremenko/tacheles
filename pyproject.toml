@@ -4,24 +4,34 @@ build-backend = "hatchling.build"
 
 [project]
 name = "tacheles"
-version = "0.1.0"
-description = "Push-to-talk dictation for Linux that knows your technical vocabulary and learns the words it gets wrong. OpenAI or fully local."
+version = "0.2.0"
+description = "Push-to-talk dictation for Linux and Windows that knows your technical vocabulary and learns the words it gets wrong. OpenAI or fully local."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.11"
 authors = [{ name = "Erik Eremenko" }]
-keywords = ["dictation", "speech-to-text", "wayland", "gnome", "openai", "linux", "accessibility"]
+keywords = ["dictation", "speech-to-text", "wayland", "gnome", "openai", "linux", "windows", "accessibility"]
 classifiers = [
   "Development Status :: 4 - Beta",
   "Environment :: X11 Applications :: GTK",
   "Intended Audience :: End Users/Desktop",
   "License :: OSI Approved :: MIT License",
   "Operating System :: POSIX :: Linux",
+  "Operating System :: Microsoft :: Windows",
   "Programming Language :: Python :: 3 :: Only",
   "Topic :: Multimedia :: Sound/Audio :: Speech",
   "Topic :: Utilities",
 ]
-dependencies = ["openai>=3.6,<4"]
+dependencies = [
+  "openai>=3.6,<4",
+  # Windows has no recorder, clipboard tool or shortcut runner to shell out to, so these do
+  # those jobs there. Linux installs none of them.
+  "sounddevice>=0.5; sys_platform == 'win32'",
+  "pynput>=1.7.7; sys_platform == 'win32'",
+  "keyring>=25; sys_platform == 'win32'",
+  "pystray>=0.19.5; sys_platform == 'win32'",
+  "Pillow>=10; sys_platform == 'win32'",
+]
 
 [project.optional-dependencies]
 indicator = ["PyGObject>=3.46"]

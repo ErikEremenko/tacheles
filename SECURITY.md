@@ -26,6 +26,12 @@ Worth knowing before you audit it, and before you trust it:
   rather than take it on trust.
 - **Your GNOME settings**, when you run `install-hotkeys`. It appends to your shortcuts and
   records what it changed so uninstall can restore it.
+- **On Windows, every key press**, through a low-level keyboard hook in `tacheles run`. Each event
+  is compared with the configured chords and dropped; nothing is stored or logged, and only the
+  last key of a matching chord is kept from the application in front. The API key is in Windows
+  Credential Manager with "local machine" persistence, so a roaming profile does not copy it to
+  other machines. The previous clipboard is held in memory for about a second to put it back
+  after a paste.
 
 ## Known trade-offs, chosen deliberately
 

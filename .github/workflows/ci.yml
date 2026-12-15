@@ -16,6 +16,10 @@ jobs:
       # language cannot be spell-checked, so English alone leaves the multilingual path untested.
       - name: Install spell-check dictionaries
         run: sudo apt-get update -qq && sudo apt-get install -y -qq hunspell hunspell-en-us hunspell-de-de hunspell-ru wamerican
+      # Session.stop builds a Recorder, which wants a recording tool on PATH even when the test
+      # never records. The runner has none, so test_keep failed here; arecord is the smallest.
+      - name: Install a recording tool
+        run: sudo apt-get install -y -qq alsa-utils
       - uses: astral-sh/setup-uv@v5
       - name: Set up Python
         run: uv python install ${{ matrix.python-version }}

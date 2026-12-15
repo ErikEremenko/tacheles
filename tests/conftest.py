@@ -1,4 +1,16 @@
+import sys
+
 import pytest
+
+# These exercise the Linux recorder, clipboard tools and POSIX file modes. On Windows the same
+# seams are covered by test_windows_*.py, which run on both systems with the devices faked.
+if sys.platform == "win32":
+    collect_ignore = [
+        "test_audio.py",
+        "test_keep.py",
+        "test_output.py",
+        "test_session_history.py",
+    ]
 
 
 @pytest.fixture(autouse=True)
@@ -49,3 +61,49 @@ def needs_dictionaries():
     missing = [lang for lang in ("en", "de", "ru") if lang not in have]
     if missing:
         pytest.skip(f"no dictionary for: {', '.join(missing)}")
+
+
+@pytest.fixture
+def on_windows(monkeypatch):
+    """Take the Windows code paths, whatever this machine is."""
+    from tacheles import windows
+    from tacheles.windows import audio as win_audio
+
+    monkeypatch.setattr(windows, "ACTIVE", True)
+    monkeypatch.setattr(win_audio, "_last_refresh", 0.0)
+    win_audio._ACTIVE.clear()
+    yield
+    for cap in list(win_audio._ACTIVE.values()):
+        cap.close()
+    win_audio._ACTIVE.clear()
+
+
+@pytest.fixture
+def fake_portaudio(monkeypatch, on_windows):
+    """A laptop: a built-in microphone array, Bluetooth earbuds that are the system default and
+    deliver only zeros, and a Stereo Mix loopback. MME names cut at 31 characters, as Windows
+    does, with the full names on WASAPI."""
+    from winfakes import FakePortAudio
+
+    builtin_full = "Microphone Array (Intel® Smart Sound Technology for Digital Microphones)"
+    earbuds = "Headset (FreeBuds Hands-Free)"
+    pa = FakePortAudio(
+        mme_inputs=[earbuds, builtin_full[:31], "Stereo Mix (Realtek(R) Audio)"],
+        wasapi_inputs=[earbuds, builtin_full],
+        wasapi_default=earbuds,
+        levels={earbuds: 0, builtin_full[:31]: 1200, "Stereo Mix (Realtek(R) Audio)": 900},
+    )
+    pa.builtin = builtin_full[:31]
+    pa.earbuds = earbuds
+    monkeypatch.setitem(sys.modules, "sounddevice", pa)
+    return pa
+
+
+@pytest.fixture
+def fake_keyring(monkeypatch, on_windows):
+    from winfakes import FakeVault, keyring_modules
+
+    for name, module in keyring_modules().items():
+        monkeypatch.setitem(sys.modules, name, module)
+    FakeVault.store = {}
+    return FakeVault

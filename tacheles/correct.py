@@ -315,7 +315,7 @@ def default_aliases() -> dict[str, str]:
     try:
         import tomllib
 
-        raw = tomllib.loads(default_alias_path().read_text())
+        raw = tomllib.loads(default_alias_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     return {str(k).lower(): str(v) for k, v in (raw.get("aliases") or {}).items() if k and v}
@@ -325,7 +325,7 @@ def load_aliases(include_defaults: bool = True) -> dict[str, str]:
     """Learned aliases, layered over the shipped ones so the user's always win."""
     merged: dict[str, str] = dict(default_aliases()) if include_defaults else {}
     try:
-        raw = json.loads(alias_path().read_text())
+        raw = json.loads(alias_path().read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return merged
     merged.update({str(k).lower(): str(v) for k, v in raw.items() if k and v})
@@ -724,7 +724,7 @@ def write_pending(result: CorrectionResult, final_text: str) -> None:
 
 def read_pending() -> dict:
     try:
-        return json.loads(pending_path().read_text())
+        return json.loads(pending_path().read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {}
 

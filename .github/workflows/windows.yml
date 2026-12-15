@@ -1,0 +1,115 @@
+name: Windows
+# Tests the Windows seams on a real Windows runner, builds the self-contained tacheles.exe that
+# install.ps1 downloads, and attaches it to the GitHub release when a v* tag is pushed.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      # The Linux-only modules (pw-record, wl-copy, POSIX file modes) are skipped here by
+      # tests/conftest.py; the test_windows_* files use the real Win32 clipboard, Credential
+      # Manager and kernel where a runner has them, and fakes for the microphone and keyboard.
+      - name: Tests
+        run: python -m pytest -q
+
+  build:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: python -m pip install -e . pyinstaller==6.22.3 pyinstaller-hooks-contrib==2026.10
+      # --onefile: one exe, nothing else to install. --hide-console hide-early: started from a
+      # shortcut (Start menu, Startup) no console window flashes up; started from a terminal it
+      # prints there as usual. The hidden imports are backends pynput and pystray pick by name.
+      - name: Build tacheles.exe
+        run: >-
+          python -m PyInstaller --noconfirm --clean --onefile --console
+          --name tacheles
+          --hide-console hide-early
+          --paths .
+          --add-data "tacheles/profiles;tacheles/profiles"
+          --add-data "tacheles/data;tacheles/data"
+          --hidden-import pynput.keyboard._win32
+          --hidden-import pynput.mouse._win32
+          --hidden-import pystray._win32
+          --hidden-import keyring.backends.Windows
+          packaging/entry.py
+      # The runner has no microphone and no key, so this proves the exe starts, finds its bundled
+      # vocabulary, loads PortAudio and the OpenAI client, and reaches api.openai.com (which
+      # rejects the dummy key). A missing module shows up here as a traceback.
+      - name: Smoke-test the exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $exe = '.\dist\tacheles.exe'
+          function Run-Exe([string]$label, [string[]]$exeArgs) {
+            $text = (& $exe @exeArgs 2>&1 | Out-String)
+            Write-Host "--- tacheles $($exeArgs -join ' ')  (exit $LASTEXITCODE)"
+            Write-Host $text
+            if ($text -match 'Traceback|ModuleNotFoundError|ImportError|Failed to execute script') {
+              throw "$label crashed"
+            }
+            return $text
+          }
+          $v = Run-Exe 'version' @('--version')
+          if ($v -notmatch 'tacheles \d') { throw 'no version printed' }
+          $p = Run-Exe 'profiles' @('profiles')
+          if ($p -notmatch 'coding') { throw 'the bundled profiles are missing' }
+          $c = Run-Exe 'check' @('check', '-p', 'coding', 'install it with P and PM')
+          if ($c -notmatch 'pnpm') { throw 'the bundled corrections are missing' }
+          Run-Exe 'hotkeys' @('hotkeys') | Out-Null
+          Run-Exe 'mics' @('mics', '--no-probe') | Out-Null
+          $env:OPENAI_API_KEY = 'sk-ci-smoke-test-this-is-not-a-key'
+          $d = Run-Exe 'doctor' @('doctor')
+          # Each of these fails when PyInstaller left a dependency out, without a traceback.
+          if ($d -notmatch 'PortAudio V\d') { throw 'PortAudio did not load' }
+          if ($d -notmatch 'keyboard hook installs') { throw 'pynput did not load' }
+          if ($d -notmatch 'tray icon available') { throw 'pystray or Pillow did not load' }
+          if ($d -match 'Credential Manager unavailable') { throw 'keyring did not load' }
+          Run-Exe 'models' @('models') | Out-Null
+          exit 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tacheles-windows-exe
+          path: dist/tacheles.exe
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tacheles-windows-exe
+      - name: Attach tacheles.exe to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" tacheles.exe --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" tacheles.exe --repo "$GITHUB_REPOSITORY" \
+              --title "$TAG" --generate-notes
+          fi

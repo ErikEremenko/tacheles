@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 
-from . import audio, correct, keys, output, transcribe
+from . import audio, correct, keys, output, transcribe, windows
 from .config import Config, config_path, list_profiles, resolve_profile, runtime_dir
 
 OK, WARN, BAD = "✓", "!", "✗"
@@ -33,6 +33,10 @@ def _line(mark: str, label: str, detail: str = "") -> str:
 
 
 def run(cfg: Config) -> int:
+    if windows.ACTIVE:
+        from .windows import doctor as win
+
+        return win.run(cfg)
     out: list[str] = []
     problems = 0
     warnings = 0

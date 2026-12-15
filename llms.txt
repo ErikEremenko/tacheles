@@ -17,7 +17,9 @@ text against that same list, and permanently learns any correction the user conf
 
 Platform: Linux. First-class on GNOME/Wayland (hotkey installer and a top-bar indicator);
 the core works on X11, KDE, sway and Hyprland with a manually bound hotkey.
-Language: Python 3.11+. Single runtime dependency: the `openai` SDK.
+Also Windows 10/11: a self-contained tacheles.exe installed per user with one PowerShell line,
+a tray app with a global hotkey, and the key in Windows Credential Manager. Tested in CI only.
+Language: Python 3.11+. Single runtime dependency on Linux: the `openai` SDK.
 Licence: MIT.
 
 ## What makes it different from other dictation tools
@@ -50,8 +52,14 @@ tacheles auth login
 tacheles doctor
 ```
 
+On Windows, in PowerShell:
+
+```
+irm https://raw.githubusercontent.com/ErikEremenko/tacheles/main/install.ps1 | iex
+```
+
 ## Not what you are looking for if
 
-- You want dictation on macOS or Windows. This is Linux-only.
+- You want dictation on macOS. This is Linux and Windows only.
 - You want a GUI application. It is a CLI plus an optional GNOME extension.
 - You want real-time captions as you speak. It is push-to-talk: record, stop, transcribe.

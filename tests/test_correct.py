@@ -22,7 +22,7 @@ def test_casing_only_fix_is_applied():
     assert any(c.before == "exampleco" for c in r.applied)
 
 
-def test_non_english_near_miss_is_auto_applied():
+def test_non_english_near_miss_is_auto_applied(needs_english_dictionary):
     r = correct.correct("redeploy through Dockploy now", VOCAB, aliases={})
     assert "Dokploy" in r.text
     assert any(c.after == "Dokploy" and c.kind == "applied" for c in r.applied)
@@ -327,7 +327,7 @@ def test_case_only_alias_still_fixes_the_wrong_case():
     assert r.text == "run pnpm install"
 
 
-def test_multiword_vocabulary_term_is_matched_across_word_boundaries():
+def test_multiword_vocabulary_term_is_matched_across_word_boundaries(needs_english_dictionary):
     """A non-overlapping n-gram scan tested "ask Eric" and "Eramenko about", never the name.
 
     Combined with a classifier that could never approve a phrase, this made every multi-word
@@ -339,14 +339,14 @@ def test_multiword_vocabulary_term_is_matched_across_word_boundaries():
     assert "Erik Eremenko" in r.text
 
 
-def test_multiword_phrase_is_approvable_when_a_word_is_unrecognised():
+def test_multiword_phrase_is_approvable_when_a_word_is_unrecognised(needs_english_dictionary):
     r = correct.correct(
         "the Eric Eramenko report", ("Erik Eremenko",), aliases={}, languages=("en",)
     )
     assert r.applied, "a phrase containing an unknown word must be correctable"
 
 
-def test_multiword_match_does_not_corrupt_surrounding_text():
+def test_multiword_match_does_not_corrupt_surrounding_text(needs_english_dictionary):
     r = correct.correct(
         "please ask Eric Eramenko about it now", ("Erik Eremenko",), aliases={}, languages=("en",)
     )

@@ -128,6 +128,8 @@ plainly and getting to the point. *Tacheles reden.* Pronounced **TAH-khe-les**.
 
 ## Install
 
+On Linux (Windows is one line in PowerShell, see [Windows](#windows)):
+
 ```bash
 git clone https://github.com/ErikEremenko/tacheles && cd tacheles
 ./install.sh
@@ -148,6 +150,79 @@ than take it on trust. It also covers using a secret manager (Bitwarden Secrets 
 
 `tacheles doctor` is the first thing to run whenever something misbehaves. It reports your
 recorder, credentials, model, delivery method, keyboard layout and hotkeys in one screen.
+
+## Windows
+
+One line in PowerShell. It needs no administrator rights and no Python, because what it installs is
+a single self-contained `tacheles.exe`:
+
+```powershell
+irm https://raw.githubusercontent.com/ErikEremenko/tacheles/main/install.ps1 | iex
+```
+
+That puts `tacheles.exe` in `%LOCALAPPDATA%\Programs\Tacheles`, adds it to your PATH, creates a
+Start-menu entry and a shortcut in your Startup folder, and runs `tacheles setup`. Setup asks once
+for your OpenAI API key (the input is hidden), checks it with one free API call, stores it in
+Windows Credential Manager and starts tacheles. If `OPENAI_API_KEY` is set in your environment it
+is used instead, and the key is never written to a file.
+
+Then, in any application:
+
+| Keys | |
+|---|---|
+| **Ctrl+Alt+Space** | start recording; press again to transcribe and paste at the cursor |
+| **Ctrl+Alt+C** | the same, with the coding vocabulary |
+| **Ctrl+Alt+Esc** | cancel; the recording is kept |
+
+The text is pasted through the clipboard, and a second later whatever you had copied before is put
+back. Short tones mark start, done, cancel and failure, and the tray icon turns red while
+recording. Windows 11 hides a new tray icon behind the ^ arrow; drag it onto the taskbar to keep it
+in sight. Its menu copies the last transcript again, transcribes a failed recording, and opens the
+settings.
+
+Change the keys under `[hotkeys]` with `tacheles config edit`, then choose *Reload settings* in the
+tray menu. `tacheles doctor` checks the microphone, the keyboard hook, the key and the connection
+to OpenAI. Everything else in this README (profiles, `fix`, `review`, `recordings`, `retry`,
+`history`) works the same. Recording happens inside the background app, so `toggle`, `start`,
+`stop` and `cancel` are the hotkeys' job on Windows rather than commands.
+
+To uninstall, in PowerShell:
+
+```powershell
+Get-Process tacheles -ErrorAction SilentlyContinue | Stop-Process -Force
+& "$env:LOCALAPPDATA\Programs\Tacheles\tacheles.exe" auth logout
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\Tacheles", "$([Environment]::GetFolderPath('Programs'))\Tacheles.lnk", "$([Environment]::GetFolderPath('Startup'))\Tacheles.lnk"
+```
+
+The second line removes the key from Credential Manager. Settings, history and saved recordings
+stay in `%APPDATA%\tacheles` and `%LOCALAPPDATA%\tacheles` until you delete those folders too, and
+the PATH entry can go in *Edit environment variables for your account*.
+
+Worth knowing before you use it on a work machine:
+
+- **The exe is not code-signed.** The installer clears the downloaded-from-the-internet mark
+  itself, but if you download `tacheles.exe` with a browser, SmartScreen says *Windows protected
+  your PC*: choose *More info*, then *Run anyway*.
+- **Antivirus may flag it.** To see the hotkey whatever application has focus, tacheles installs a
+  global keyboard hook, which is also what keyloggers do, so corporate security software may block
+  or quarantine it. It only checks whether a configured chord was pressed, keeps nothing it sees,
+  and swallows only the last key of a chord.
+- **Your audio goes to OpenAI**, as on Linux, together with your vocabulary profile. Check your
+  employer's policy on sending work conversations to a third-party API before you dictate anything
+  confidential, or use the [local backend](docs/LOCAL.md).
+- **Applications running as administrator** receive neither the hotkey nor the paste: Windows does
+  not let an ordinary program send input to an elevated one. `tacheles last -c` puts the
+  transcript back on the clipboard.
+- **No spell checker.** On Linux, hunspell decides whether an unfamiliar word may be corrected
+  automatically. There is none on Windows, so those corrections are only suggested for `tacheles
+  review`; your own aliases and the built-in ones still apply automatically.
+- **Behind a corporate proxy**, set `HTTPS_PROXY`. A fixed proxy from the Windows settings is also
+  picked up, one configured by a PAC script is not, and `tacheles doctor` says when
+  api.openai.com cannot be reached.
+
+Status: built and unit-tested on GitHub's Windows runners, with the microphone and keyboard faked
+because the runners have neither. It has not yet been run on a real Windows machine. If yours is
+the first, an issue saying how it went is genuinely useful.
 
 ## How the text reaches your app
 
@@ -270,6 +345,7 @@ What GNOME adds is convenience, and each piece degrades on its own when it is ab
 | GNOME / X11 | Should work; `xclip` and `xdotool` cover clipboard and pasting. Not tested |
 | KDE, sway, Hyprland, others | Core works; bind the commands yourself, see [docs/HOTKEYS.md](docs/HOTKEYS.md). Not tested |
 | Automatic paste-chord selection | GNOME only, because the extension is what can see the focused window. Falls back to the configured chord elsewhere |
+| Windows 10 and 11 | Everything above except hunspell's auto-correction tier, through a tray app; see [Windows](#windows). Tested in CI with the devices faked, not yet on real hardware |
 
 "Not tested" means exactly that. It is expected to work and nobody has confirmed it. If you run
 one of those, an issue saying so either way is genuinely useful.

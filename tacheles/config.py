@@ -14,10 +14,13 @@ from __future__ import annotations
 import copy
 import os
 import stat
+import tempfile
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from . import windows
 
 APP = "tacheles"
 
@@ -133,6 +136,25 @@ DEFAULTS: dict[str, Any] = {
     },
 }
 
+# Merged over DEFAULTS on Windows only. Linux binds its hotkeys through GNOME (`tacheles
+# install-hotkeys`) and never reads [hotkeys].
+WINDOWS_DEFAULTS: dict[str, Any] = {
+    "hotkeys": {
+        # Listened for by `tacheles run`: ctrl, alt, shift or win, then one key. Press once to
+        # record and again to transcribe, as on Linux. Any name other than toggle and cancel
+        # dictates with the profile of that name; an empty string switches one off.
+        "toggle": "ctrl+alt+space",
+        "coding": "ctrl+alt+c",
+        "cancel": "ctrl+alt+esc",
+    },
+    "output": {
+        # Pasting goes through the clipboard. Put back what was on it before, this long after the
+        # paste, unless something else has been copied in the meantime.
+        "restore_clipboard": True,
+        "restore_delay_ms": 1000,
+    },
+}
+
 
 # --------------------------------------------------------------------------- XDG paths
 
@@ -172,30 +194,48 @@ def write_private(path: Path, text: str) -> Path:
     return path
 
 
-def _xdg(env: str, default: Path) -> Path:
+def _xdg(env: str, default: Path, windows_env: str | None = None) -> Path:
     raw = os.environ.get(env)
-    return Path(raw) if raw else default
+    if raw:
+        return Path(raw)
+    if windows_env and windows.ACTIVE:
+        return _windows_folder(windows_env)
+    return default
+
+
+def _windows_folder(env: str) -> Path:
+    """%APPDATA% (roams with the profile: settings) or %LOCALAPPDATA% (this machine: data)."""
+    raw = os.environ.get(env)
+    if raw:
+        return Path(raw)
+    return Path.home() / "AppData" / ("Roaming" if env == "APPDATA" else "Local")
 
 
 def config_dir() -> Path:
-    return _xdg("XDG_CONFIG_HOME", Path.home() / ".config") / APP
+    return _xdg("XDG_CONFIG_HOME", Path.home() / ".config", "APPDATA") / APP
 
 
 def data_dir() -> Path:
-    return _xdg("XDG_DATA_HOME", Path.home() / ".local/share") / APP
+    return _xdg("XDG_DATA_HOME", Path.home() / ".local/share", "LOCALAPPDATA") / APP
 
 
 def state_dir() -> Path:
-    return _xdg("XDG_STATE_HOME", Path.home() / ".local/state") / APP
+    return _xdg("XDG_STATE_HOME", Path.home() / ".local/state", "LOCALAPPDATA") / APP
 
 
 def runtime_dir() -> Path:
     """Short-lived per-session files: state, pid, socket, the in-flight WAV.
 
-    Falls back to a private directory under /tmp when XDG_RUNTIME_DIR is unset (ssh, cron).
+    Falls back to a private directory under /tmp when XDG_RUNTIME_DIR is unset (ssh, cron). On
+    Windows it is the user's own %TEMP%, which no other account can read.
     """
     raw = os.environ.get("XDG_RUNTIME_DIR")
-    base = Path(raw) if raw else Path(f"/tmp/{APP}-{os.getuid()}")
+    if raw:
+        base = Path(raw)
+    elif windows.ACTIVE:
+        base = Path(tempfile.gettempdir())
+    else:
+        base = Path(f"/tmp/{APP}-{os.getuid()}")
     return secure_dir(base / APP)
 
 
@@ -223,6 +263,10 @@ def _deep_merge(base: dict, over: dict) -> dict:
         else:
             out[k] = v
     return out
+
+
+if windows.ACTIVE:
+    DEFAULTS = _deep_merge(DEFAULTS, WINDOWS_DEFAULTS)
 
 
 class ConfigError(RuntimeError):
@@ -271,7 +315,7 @@ def load_config(path: Path | None = None) -> Config:
     if not p.exists():
         return Config(copy.deepcopy(DEFAULTS), None)
     try:
-        user = tomllib.loads(p.read_text())
+        user = tomllib.loads(p.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise ConfigError(f"Could not read config {p}: {exc}") from exc
     return Config(_deep_merge(DEFAULTS, user), p)
@@ -312,7 +356,7 @@ def list_profiles() -> dict[str, Path]:
 
 def _read_profile_file(path: Path) -> dict[str, Any]:
     try:
-        return tomllib.loads(path.read_text())
+        return tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise ConfigError(f"Could not read profile {path}: {exc}") from exc
 
@@ -381,7 +425,7 @@ def set_value(section: str, key: str, value, path: Path | None = None) -> Path:
 
     p = path or config_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    text = p.read_text() if p.exists() else ""
+    text = p.read_text(encoding="utf-8") if p.exists() else ""
     rendered = (
         f'"{value}"'
         if isinstance(value, str)
@@ -404,5 +448,5 @@ def set_value(section: str, key: str, value, path: Path | None = None) -> Path:
     else:
         text = text.rstrip("\n") + f"\n\n[{section}]\n{key} = {rendered}\n"
 
-    p.write_text(text)
+    p.write_text(text, encoding="utf-8")
     return p

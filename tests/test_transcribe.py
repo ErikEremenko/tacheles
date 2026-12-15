@@ -187,6 +187,9 @@ def test_find_api_key_prefers_the_command_over_stored_files(monkeypatch):
 
 
 def test_find_api_key_falls_back_when_the_command_fails(monkeypatch):
+    from tacheles import windows
+
+    monkeypatch.setattr(windows, "ACTIVE", False)  # the GNOME label; Windows has its own test
     cfg = config.load_config()
     cfg.openai["api_key_command"] = "exit 1"
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
