@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.3 (2026-12-15)
 
 Changes aimed at one thing: an unsigned binary that does not look like something it is not. None
 of this makes tacheles trusted — only a signature does that — but a build that identifies itself,
