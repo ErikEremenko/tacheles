@@ -7,6 +7,11 @@ name: macOS
 # smoke test insists on everything that is purely a packaging question — the binary starts, its
 # vocabulary came along, PortAudio and the OpenAI client load, api.openai.com is reachable — and
 # only reports what needs a real Mac in front of a real person.
+#
+# The Intel runner is macos-15-intel. macos-13 was retired on 4 December 2025, and a workflow
+# that still asks for it does not fail — the job sits queued at 0 s for ever, which is how this
+# was found. GitHub drops Intel macOS entirely when the 15 image retires in autumn 2027; at that
+# point this matrix entry goes, and anyone on an Intel Mac installs from PyPI instead.
 on:
   push:
     branches: [main]
@@ -22,9 +27,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-latest   # Apple silicon
+          - runner: macos-latest      # Apple silicon
             arch: arm64
-          - runner: macos-13       # Intel
+          - runner: macos-15-intel    # Intel; see the note above the matrix
             arch: x86_64
     runs-on: ${{ matrix.runner }}
     steps:
@@ -65,7 +70,7 @@ jobs:
         include:
           - runner: macos-latest
             arch: arm64
-          - runner: macos-13
+          - runner: macos-15-intel
             arch: x86_64
     runs-on: ${{ matrix.runner }}
     steps:
