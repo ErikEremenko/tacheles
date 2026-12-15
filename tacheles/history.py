@@ -87,6 +87,30 @@ def tail(n: int = 20) -> list[dict]:
     return out
 
 
+def recent(n: int = 10) -> list[dict]:
+    """The newest entries first, which is the order a person reads them in."""
+    return list(reversed(tail(n)))
+
+
+#: How far back the window and the search look. The log is one line per dictation, so this is
+#: generous, and reading a bounded tail keeps the window instant to open however long the log is.
+WINDOW_LIMIT = 2000
+
+
+def search(term: str = "", limit: int = WINDOW_LIMIT) -> list[dict]:
+    """Entries whose text contains `term`, newest first, case-insensitively.
+
+    Matching on the transcript only, not the model or profile: someone looking for "Carrowmere"
+    wants the dictation that mentions it, and a profile name that happens to contain the term
+    would bury it.
+    """
+    rows = recent(limit)
+    needle = term.strip().lower()
+    if not needle:
+        return rows
+    return [r for r in rows if needle in (r.get("text") or "").lower()]
+
+
 def totals() -> dict:
     """Aggregate spend and airtime across the whole log."""
     p = history_path()

@@ -153,11 +153,20 @@ def run(cfg: Config) -> int:
     elif mode == "type":
         out.append(_line(OK, "mode type", "typed as Unicode, any keyboard layout"))
     else:
-        chord = cfg.output.get("paste_chord", "ctrl+v")
-        restore = cfg.output.get("restore_clipboard", True)
+        chord = clipboard.chord_for_target(cfg)
+        restore = cfg.output.get("restore_clipboard", False)
         delay = int(cfg.output.get("restore_delay_ms", 1000)) / 1000
-        what = f"previous clipboard back after {delay:.1f}s" if restore else "clipboard keeps it"
+        what = (
+            f"previous clipboard back after {delay:.1f}s, once something takes the transcript"
+            if restore
+            else "the transcript stays on the clipboard"
+        )
         out.append(_line(OK, f"mode {mode} → paste with {hotkeys.describe(chord)}", what))
+        if target := clipboard.foreground_target():
+            out.append(_line(OK, f"focused window: {target[0] or 'unknown'}", target[1] or ""))
+        if unreachable := clipboard.target_is_unreachable():
+            warnings += 1
+            out.append(_line(WARN, "this window cannot be pasted into", unreachable))
 
     out.append("")
     out.append("Notifications")
