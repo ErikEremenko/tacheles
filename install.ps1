@@ -16,6 +16,8 @@
 # To install a build you already have (from a pull request), point TACHELES_ZIP at its zip:
 #
 #   $env:TACHELES_ZIP = "$HOME\Downloads\tacheles-windows.zip"; irm https://raw.githubusercontent.com/ErikEremenko/tacheles/main/install.ps1 | iex
+#
+# TACHELES_EXE still works for a single-file build from before 0.3.2.
 
 & {
     $ErrorActionPreference = 'Stop'
@@ -32,17 +34,34 @@
     Get-Process -Name tacheles -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 500
 
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     $zip = Join-Path $env:TEMP 'tacheles-windows.zip'
+    $single = $null
+
     if ($env:TACHELES_ZIP) {
         Copy-Item -LiteralPath $env:TACHELES_ZIP -Destination $zip -Force
         Write-Host "  using $env:TACHELES_ZIP"
+    } elseif ($env:TACHELES_EXE) {
+        $single = $env:TACHELES_EXE
+        Write-Host "  using $env:TACHELES_EXE"
     } else {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        $url = "https://github.com/$repo/releases/latest/download/tacheles-windows.zip"
+        # The zip is what releases carry from 0.3.2 onwards. Older ones have a single
+        # tacheles.exe, and this script is fetched from main rather than from the tag, so it has
+        # to cope with a release that predates it — otherwise merging the build change breaks the
+        # one-liner for everybody until the next tag is pushed.
+        $base = "https://github.com/$repo/releases/latest/download"
         try {
-            Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+            Invoke-WebRequest -Uri "$base/tacheles-windows.zip" -OutFile $zip -UseBasicParsing
         } catch {
-            throw "Could not download $url ($($_.Exception.Message)). If no release carries tacheles-windows.zip yet, download one from a build and set TACHELES_ZIP, see the top of this script."
+            $zip = $null
+            $legacy = Join-Path $env:TEMP 'tacheles.exe'
+            try {
+                Invoke-WebRequest -Uri "$base/tacheles.exe" -OutFile $legacy -UseBasicParsing
+                $single = $legacy
+                Write-Host "  this release predates the folder layout; installing its single exe"
+            } catch {
+                throw "Could not download either tacheles-windows.zip or tacheles.exe from $base ($($_.Exception.Message)). Download one from a build and set TACHELES_ZIP or TACHELES_EXE, see the top of this script."
+            }
         }
     }
 
@@ -52,14 +71,19 @@
     # The "came from the internet" mark is deliberately left in place. Clearing it is what makes
     # Windows stop asking, and on a managed machine stripping that mark is itself the kind of
     # thing security software is watching for. Answer the prompt yourself.
-    $staging = Join-Path $env:TEMP 'tacheles-install'
-    Remove-Item -Recurse -Force $staging -ErrorAction SilentlyContinue
-    Expand-Archive -LiteralPath $zip -DestinationPath $staging -Force
-    Remove-Item -Force $zip -ErrorAction SilentlyContinue
-    Get-ChildItem -Path $staging | ForEach-Object {
-        Copy-Item -Recurse -Force -LiteralPath $_.FullName -Destination $dir
+    if ($single) {
+        Copy-Item -LiteralPath $single -Destination $exe -Force
+        if ($single -ne $env:TACHELES_EXE) { Remove-Item -Force $single -ErrorAction SilentlyContinue }
+    } else {
+        $staging = Join-Path $env:TEMP 'tacheles-install'
+        Remove-Item -Recurse -Force $staging -ErrorAction SilentlyContinue
+        Expand-Archive -LiteralPath $zip -DestinationPath $staging -Force
+        Remove-Item -Force $zip -ErrorAction SilentlyContinue
+        Get-ChildItem -Path $staging | ForEach-Object {
+            Copy-Item -Recurse -Force -LiteralPath $_.FullName -Destination $dir
+        }
+        Remove-Item -Recurse -Force $staging -ErrorAction SilentlyContinue
     }
-    Remove-Item -Recurse -Force $staging -ErrorAction SilentlyContinue
     if (-not (Test-Path $exe)) { throw "the download did not contain tacheles.exe" }
     Write-Host "  installed $exe"
 

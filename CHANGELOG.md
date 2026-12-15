@@ -12,7 +12,9 @@ software far less to object to, and gives the person running it the decision.
   standing malware heuristic because it is what droppers do. A onedir build keeps its interpreter
   and libraries on disk and unpacks nothing; it also starts faster. The release assets are
   therefore `tacheles-windows.zip` and `tacheles-macos-arm64.tar.gz`, and the installers expand
-  them.
+  them. Both installers fall back to the old single-file asset when a release does not carry the
+  new one: these scripts are fetched from `main` rather than from a tag, so they have to work
+  against the release that is current at the time, not the one they shipped with.
 - **The exe carries version metadata and an icon.** Company, product, version, description and
   copyright, generated from `tacheles.__version__`, plus a multi-size icon generated from the
   same drawing that makes the tray icon, so neither can drift. An unsigned binary that identifies

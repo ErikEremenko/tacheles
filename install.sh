@@ -38,24 +38,45 @@ if [ "$(uname -s)" = "Darwin" ]; then
   pkill -x tacheles 2>/dev/null || true
   sleep 0.5
 
-  tarball="$(mktemp -t tacheles.XXXXXX)"
+  base="https://github.com/$repo/releases/latest/download"
+  tarball="" single=""
   if [[ -n "${TACHELES_TGZ:-}" ]]; then
+    tarball="$(mktemp -t tacheles.XXXXXX)"
     cp -f "$TACHELES_TGZ" "$tarball"
     say "  using $TACHELES_TGZ"
+  elif [[ -n "${TACHELES_BIN:-}" ]]; then
+    single="$TACHELES_BIN"
+    say "  using $TACHELES_BIN"
   else
-    url="https://github.com/$repo/releases/latest/download/$asset"
-    curl -fsSL "$url" -o "$tarball" || die "could not download $url
-    If no release carries $asset yet, download one from a build and set TACHELES_TGZ, see the top of this script."
+    # The tarball is what releases carry from 0.3.2 onwards. Older ones have a single binary, and
+    # this script is fetched from main rather than from the tag, so it has to cope with a release
+    # that predates it — otherwise the one-liner breaks for everybody between the build change
+    # landing and the next tag.
+    tarball="$(mktemp -t tacheles.XXXXXX)"
+    if ! curl -fsSL "$base/$asset" -o "$tarball" 2>/dev/null; then
+      rm -f "$tarball"
+      tarball=""
+      single="$(mktemp -t tacheles.XXXXXX)"
+      curl -fsSL "$base/tacheles-macos-arm64" -o "$single" 2>/dev/null || die "could not download either $asset or tacheles-macos-arm64 from $base
+    Download one from a build and set TACHELES_TGZ or TACHELES_BIN, see the top of this script."
+      say "  this release predates the folder layout; installing its single binary"
+    fi
   fi
 
   # Unpacked into place rather than unpacking itself into a temporary directory at every launch.
-  staging="$(mktemp -d -t tacheles-install.XXXXXX)"
-  tar -xzf "$tarball" -C "$staging"
-  rm -f "$tarball"
   rm -rf "${app:?}"
   mkdir -p "$app" "$bin"
-  cp -Rf "$staging"/. "$app/"
-  rm -rf "$staging"
+  if [[ -n "$tarball" ]]; then
+    staging="$(mktemp -d -t tacheles-install.XXXXXX)"
+    tar -xzf "$tarball" -C "$staging"
+    rm -f "$tarball"
+    cp -Rf "$staging"/. "$app/"
+    rm -rf "$staging"
+  else
+    cp -f "$single" "$app/tacheles"
+    [[ "$single" == "${TACHELES_BIN:-}" ]] || rm -f "$single"
+  fi
+  chmod +x "$app/tacheles" 2>/dev/null || true
   [[ -x "$app/tacheles" ]] || die "the download did not contain a tacheles binary"
   ln -sf "$app/tacheles" "$exe"
   say "  installed $app, linked $exe"
