@@ -1,5 +1,84 @@
 # Changelog
 
+## 0.3.11 (2026-12-16)
+
+- **Fixed: setting a Windows certificate path destroyed the config file.**
+  `tacheles config --set-ca-bundle C:\Users\erik\certs\corp-root.pem` is the documented remedy for
+  a corporate proxy that inspects HTTPS — the single reason `[network] ca_bundle` exists — on the
+  one platform where paths contain backslashes. Three separate defects:
+  - The value went into a TOML basic string unescaped, where `\U` begins a unicode escape, so the
+    **whole file stopped parsing**. Not only the new setting: the API key's location, the hotkeys
+    and every profile stopped loading too, after a command that printed success.
+  - `C:\temp\ca.pem` was worse than a parse error where it parsed at all, because `\t` is a valid
+    escape — a path with a tab in it, whose only symptom is a certificate that cannot be found.
+  - When the key was already present the rendered value was handed to `re.sub` as a replacement
+    *template*, so the command died with `PatternError: bad escape \U` before writing anything.
+- A Windows path is now written as a TOML literal string (`ca_bundle = 'C:\Users\…'`), which is the
+  idiomatic form and stays readable to whoever opens the file next. Values a literal string cannot
+  hold — an apostrophe, a control character — fall back to a properly escaped basic string.
+- **A config that does not parse now explains itself.** It takes down every command, `doctor`
+  included, so there is no later place to explain it: the message shows the offending line and, for
+  the usual cause, the exact corrected line to paste.
+
+- **`tacheles toggle`, `start`, `stop` and `cancel` now work on Windows and macOS.** They used to
+  refuse: the recording lives inside the one `tacheles run` process that owns the keyboard hook,
+  the microphone and the icon, and a second process had no way to reach it. That made four
+  commands platform-specific for a reason no user has any interest in — a script, a Stream Deck
+  button or an `ssh` one-liner that worked on Linux failed on the other two. They now forward the
+  instruction to the running app and print what it says, transcript included, exactly as on Linux.
+- **Local transports only**: a unix socket on macOS, a named pipe on Windows. Deliberately not a
+  loopback TCP port — a dictation tool listening on a socket is the shape endpoint monitoring looks
+  for, and on a work machine being unremarkable is worth more than being simple.
+- **Authenticated with a token** read from a file only the user can read, compared with
+  `compare_digest`. A named pipe is reachable by other accounts on a machine unless its ACL says
+  otherwise, and the answer to "could another user on this laptop start a recording" should be no
+  rather than probably not.
+- **Four verbs and nothing else.** No instruction can name a file, a command or a path; the agent
+  runs exactly what a hotkey press runs, auto-stop included, so a recording started this way is not
+  a second-class recording.
+
+- **Added `PARITY.md`**: what each of Linux, Windows and macOS can actually do, feature by feature,
+  read from the code rather than remembered. It separates real gaps from deliberate differences —
+  one process per hotkey press on Linux, GNOME's keybindings and extension, Wayland refusing
+  synthetic keystrokes — so nobody spends a week "fixing" a design decision.
+
+- **`tacheles network --guide` explains the three network settings and shows what is set.**
+  `--set-proxy`, `--set-ca` and `--set-relay` sound alike and do entirely different things, and
+  nothing in the tool said which was which — so somebody who configured a relay once had no way to
+  remember how the second time. Each is now listed with the symptom it answers (a company proxy, a
+  proxy that signs HTTPS with its own certificate, an API blocked outright), the command to paste,
+  and its current value. The relay token is never printed: whether one is stored is useful, the
+  value is not.
+- The short form of the guide is printed above `tacheles network`'s live checks, so one command
+  answers both "how do I set this?" and "does it work?".
+- **"Start dictation / Stop and transcribe" on the Windows tray**, which macOS gained in 0.3.10.
+  It is the first item on both, because where a hotkey is taken by another application it may be
+  the only way in.
+- **"Network setup…" in the tray and the menu bar**, which writes the guide out and opens it with
+  whatever handles plain text — no terminal, because on a managed machine a dictation tool opening
+  a terminal window is one more thing somebody has to explain.
+- A parity test now walks one table of required menu items across both desktop agents, so a
+  platform cannot quietly lose one again — which is exactly how "Start dictation" came to exist on
+  macOS and not on Windows. It also catches a menu label pointing at a method nobody wrote, since
+  pystray swallows the traceback from one.
+
+- **One table now decides what every platform's menu offers.** "Start dictation" existed on macOS
+  and not on Windows; "Network setup" existed on neither. The fix is not a checklist in a test —
+  that would be a second list to forget — but a single table in `tacheles/menu.py` that the parity
+  test walks and the GNOME extension is *generated* from. `scripts/generate_menu_json.py` writes
+  `menu.json`, and a test fails when the committed file and the table disagree, so the extension
+  cannot drift.
+- **Linux gains Open history…, Transcribe the failed recording and Network setup…**, each one a
+  call to a command that already existed. The GNOME indicator now builds those entries from the
+  generated table rather than listing them in JavaScript.
+- `tacheles network --guide --show` writes the guide out and opens it, which is what the menu item
+  on all three platforms now calls — one implementation rather than three that drift.
+- Where an item is deliberately absent, the table records **why**: Linux needs no *Reload settings*
+  because every hotkey press is a new process that reads the config, so an edit is already in
+  effect, and it has no *Quit* because there is no process to quit. Windows and macOS need no
+  *Choose profile* or *Test microphones* because each profile has its own hotkey and `tacheles
+  mics` covers the other. A test asserts that an item missing from a platform has a reason
+  recorded, so nobody "fixes" a decision later.
 ## 0.3.10 (2026-12-15)
 
 - **macOS now works with only the Microphone permission.** Input Monitoring and Accessibility both
