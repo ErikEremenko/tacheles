@@ -364,9 +364,49 @@ def load_config(path: Path | None = None) -> Config:
         return Config(copy.deepcopy(DEFAULTS), None)
     try:
         user = tomllib.loads(p.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as exc:
+    except OSError as exc:
         raise ConfigError(f"Could not read config {p}: {exc}") from exc
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(_unparseable(p, exc)) from exc
     return Config(_deep_merge(DEFAULTS, user), p)
+
+
+def _unparseable(path: Path, exc: tomllib.TOMLDecodeError) -> str:
+    """Say what is wrong, show the line, and give the fix.
+
+    A config that does not parse takes down every command, `doctor` included, so there is no later
+    place to explain it and this message is the only thing the user gets. It already named the file
+    and the line number; what it did not do was show the line or say what to do with it, which for
+    the usual cause is one specific edit.
+    """
+    import re as _re
+
+    report = f"Could not read config {path}: {exc}"
+    number = getattr(exc, "lineno", None)
+    if not isinstance(number, int):
+        match = _re.search(r"at line (\d+)", str(exc))
+        number = int(match.group(1)) if match else None
+    if number is None:
+        return report
+    try:
+        line = path.read_text(encoding="utf-8").splitlines()[number - 1]
+    except (OSError, IndexError):
+        return report
+    report += f"\n\n  line {number}: {line.strip()}"
+
+    # The overwhelmingly likely cause, and the one tacheles itself used to write: a Windows path in
+    # a double-quoted string, where every backslash is read as the start of an escape.
+    key, _, value = line.partition("=")
+    raw = value.strip()
+    if "\\" in raw and raw.startswith('"') and raw.endswith('"'):
+        literal = raw[1:-1]
+        if "'" not in literal:
+            report += (
+                "\n\n  A backslash starts an escape inside double quotes. Use single quotes, which"
+                " take the text exactly as written:"
+                f"\n    {key.strip()} = '{literal}'"
+            )
+    return report
 
 
 # --------------------------------------------------------------------------- profiles
@@ -463,6 +503,39 @@ def resolve_profile(cfg: Config, override: str | None = None) -> Profile:
         return Profile(name="(none)")
 
 
+def render_toml_value(value) -> str:
+    """Render one value as TOML text.
+
+    Written out because the obvious `f'"{value}"'` destroys the config file on Windows. In a TOML
+    basic string a backslash begins an escape, so a certificate path from an IT department --
+    `C:\\Users\\erik\\certs\\corp-root.pem`, the exact thing `[network] ca_bundle` exists for -- produced
+    a file that no longer parsed at all. Not merely the new setting: the whole file, so the API
+    key's location, the hotkeys and every profile stopped loading too, after a command that printed
+    success.
+
+    A literal string is used where the value allows it, which is the idiomatic TOML form for a
+    Windows path and leaves the file readable to whoever opens it next. Otherwise a basic string
+    with everything escaped.
+    """
+    if isinstance(value, bool):
+        return str(value).lower()
+    if not isinstance(value, str):
+        return str(value)
+    # A literal string takes no escapes at all, so it can hold a path verbatim -- but it cannot
+    # contain a single quote, and TOML forbids control characters in either kind of string.
+    if "\\" in value and "'" not in value and not any(ch < " " or ch == "\x7f" for ch in value):
+        return f"'{value}'"
+    escaped = (
+        value.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+    )
+    escaped = "".join(ch if ch >= " " and ch != "\x7f" else f"\\u{ord(ch):04X}" for ch in escaped)
+    return f'"{escaped}"'
+
+
 def set_value(section: str, key: str, value, path: Path | None = None) -> Path:
     """Persist one setting into the user's config.toml, preserving the rest of the file.
 
@@ -474,11 +547,7 @@ def set_value(section: str, key: str, value, path: Path | None = None) -> Path:
     p = path or config_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     text = p.read_text(encoding="utf-8") if p.exists() else ""
-    rendered = (
-        f'"{value}"'
-        if isinstance(value, str)
-        else (str(value).lower() if isinstance(value, bool) else str(value))
-    )
+    rendered = render_toml_value(value)
 
     sec_re = re.compile(rf"^\[{re.escape(section)}\]\s*$", re.M)
     key_re = re.compile(rf"^(\s*{re.escape(key)}\s*=\s*).*$", re.M)
@@ -489,7 +558,11 @@ def set_value(section: str, key: str, value, path: Path | None = None) -> Path:
         end = nxt.start() if nxt else len(text)
         block = text[sec.end() : end]
         if key_re.search(block):
-            block = key_re.sub(rf"\g<1>{rendered}", block, count=1)
+            # A function, not a template string. re.sub reads backslashes in a replacement as
+            # escapes, so a Windows path went in as `\U...` and raised "bad escape \U" before it
+            # ever reached the file -- `tacheles config --set-ca-bundle C:\Users\...` died with a
+            # traceback from inside the regex engine.
+            block = key_re.sub(lambda m: m.group(1) + rendered, block, count=1)
         else:
             block = block.rstrip("\n") + f"\n{key} = {rendered}\n\n"
         text = text[: sec.end()] + block + text[end:]

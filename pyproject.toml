@@ -67,3 +67,8 @@ ignore = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+  # Declares that a test naming a platform has no platform-dependent behaviour, so the guard in
+  # tests/test_platform_assumptions.py does not require it to force one.
+  "platform_agnostic: names a platform but tests logic identical on every platform",
+]
