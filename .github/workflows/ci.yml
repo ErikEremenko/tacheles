@@ -15,7 +15,14 @@ jobs:
       # German and Russian too: the corrector refuses to auto-apply anything when a declared
       # language cannot be spell-checked, so English alone leaves the multilingual path untested.
       - name: Install spell-check dictionaries
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq hunspell hunspell-en-us hunspell-de-de hunspell-ru wamerican
+        # `|| true` on the update, deliberately. The runner image adds third-party apt sources,
+        # and on 15.12.2026 packages.microsoft.com answered 403, which failed the whole update
+        # and with it a release that had nothing to do with it. A failing source still leaves the
+        # others refreshed, and the packages below come from Ubuntu's own archive, so the install
+        # is the step that should fail if anything is really wrong — and it still does.
+        run: |
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq hunspell hunspell-en-us hunspell-de-de hunspell-ru wamerican
       # Session.stop builds a Recorder, which wants a recording tool on PATH even when the test
       # never records. The runner has none, so test_keep failed here; arecord is the smallest.
       - name: Install a recording tool
@@ -31,3 +38,16 @@ jobs:
         run: uv run ruff format --check tacheles tests
       - name: Tests
         run: uv run pytest -q
+
+  relay:
+    # The optional self-hosted endpoint in relay/. Node's own test runner, no dependencies, so
+    # this costs seconds; without it the relay would be the one part of the repo nothing checks.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Tests
+        run: node --test
+        working-directory: relay

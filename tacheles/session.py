@@ -21,7 +21,7 @@ import wave
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import audio, history, keep, windows
+from . import audio, history, host, keep
 from . import correct as correct_mod
 from .config import Config, resolve_profile, runtime_dir
 from .notify import Notifier
@@ -241,9 +241,9 @@ class Session:
 
     def _spawn_reaper(self, pid: int) -> None:
         """Detached watchdog so a forgotten recording cannot run forever."""
-        if windows.ACTIVE:
+        if host.active() is not None:
             # The recording lives inside `tacheles run`, which a second process cannot stop, so
-            # the agent runs this watchdog itself (windows/agent.py, _arm_autostop).
+            # the agent runs this watchdog itself (its _arm_autostop).
             return
         limit = int(self.cfg.audio.get("max_seconds", 600) or 0)
         if limit <= 0:

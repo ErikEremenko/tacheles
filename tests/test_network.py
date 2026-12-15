@@ -1,0 +1,269 @@
+"""Proxy and certificate settings: where they come from, and what they say when they fail."""
+
+import pytest
+
+from tacheles import network, transcribe
+from tacheles.config import load_config
+
+
+@pytest.fixture
+def clean_env(monkeypatch):
+    for var in network.PROXY_VARS + network.CA_VARS:
+        monkeypatch.delenv(var, raising=False)
+
+
+def test_a_machine_that_needs_nothing_gets_nothing(clean_env):
+    """The SDK's own client is left in place, which is what nearly every machine wants."""
+    cfg = load_config()
+    resolved = network.settings(cfg)
+    assert not resolved.configured
+    assert network.http_client(cfg, 10.0) is None
+    assert transcribe._transport(cfg, 10.0) == {}
+
+
+def test_the_config_is_read(clean_env):
+    cfg = load_config()
+    cfg.data["network"] = {"proxy": "http://proxy.corp:8080", "ca_bundle": "", "verify_tls": True}
+    resolved = network.settings(cfg)
+    assert resolved.proxy == "http://proxy.corp:8080"
+    assert resolved.proxy_origin == "[network] proxy"
+    assert network.http_client(cfg, 10.0) is not None
+
+
+def test_the_environment_is_read_when_the_config_is_empty(clean_env, monkeypatch):
+    """A machine already set up for a proxy should need no new configuration."""
+    monkeypatch.setenv("HTTPS_PROXY", "http://from-env:3128")
+    resolved = network.settings(load_config())
+    assert resolved.proxy == "http://from-env:3128"
+    assert resolved.proxy_origin == "$HTTPS_PROXY"
+
+
+def test_the_config_wins_over_the_environment(clean_env, monkeypatch):
+    """Because it is the only one the background app can rely on seeing."""
+    monkeypatch.setenv("HTTPS_PROXY", "http://from-env:3128")
+    cfg = load_config()
+    cfg.data["network"] = {"proxy": "http://from-config:8080"}
+    assert network.settings(cfg).proxy == "http://from-config:8080"
+
+
+def test_a_ca_bundle_that_is_not_there_is_ignored(clean_env, tmp_path):
+    """Handing httpx a path that does not exist fails every request, which is worse than none."""
+    cfg = load_config()
+    cfg.data["network"] = {"ca_bundle": str(tmp_path / "nope.pem")}
+    assert network.settings(cfg).ca_bundle == ""
+
+    real = tmp_path / "corp-root.pem"
+    real.write_text("-----BEGIN CERTIFICATE-----\n")
+    cfg.data["network"] = {"ca_bundle": str(real)}
+    assert network.settings(cfg).ca_bundle == str(real)
+
+
+def test_a_proxy_password_is_never_printed(clean_env):
+    cfg = load_config()
+    cfg.data["network"] = {"proxy": "http://erik:hunter2@proxy.corp:8080"}
+    summary = " ".join(network.settings(cfg).summary())
+    assert "hunter2" not in summary
+    assert "erik:***@proxy.corp:8080" in summary
+
+
+def test_export_only_passes_on_what_the_config_knows(clean_env, monkeypatch):
+    """A variable already in the environment is inherited anyway; re-exporting it is noise."""
+    cfg = load_config()
+    cfg.data["network"] = {"proxy": "http://proxy.corp:8080"}
+    assert network.export(cfg) == {
+        "HTTPS_PROXY": "http://proxy.corp:8080",
+        "https_proxy": "http://proxy.corp:8080",
+    }
+    monkeypatch.setenv("HTTPS_PROXY", "http://from-env:3128")
+    assert network.export(load_config()) == {}
+
+
+def test_apply_puts_the_config_into_this_process(clean_env, monkeypatch):
+    """What the agent does at startup, because launchd and Explorer hand it no proxy."""
+    cfg = load_config()
+    cfg.data["network"] = {"proxy": "http://proxy.corp:8080"}
+    network.apply(cfg)
+    import os
+
+    assert os.environ["HTTPS_PROXY"] == "http://proxy.corp:8080"
+
+
+def test_turning_verification_off_is_reported_as_such(clean_env):
+    cfg = load_config()
+    cfg.data["network"] = {"verify_tls": False}
+    resolved = network.settings(cfg)
+    assert resolved.configured and not resolved.verify
+    assert "certificate checks are OFF" in " ".join(resolved.summary())
+
+
+# --------------------------------------------------------------------------- diagnosis
+
+
+def test_a_certificate_error_points_at_the_ca_bundle(clean_env):
+    cfg = load_config()
+    advice = network.diagnose(
+        Exception("certificate verify failed: unable to get local issuer"), cfg
+    )
+    assert "ca_bundle" in advice and "inspects HTTPS" in advice
+
+
+def test_a_certificate_error_with_a_bundle_already_set_says_so(clean_env, tmp_path):
+    real = tmp_path / "corp.pem"
+    real.write_text("x")
+    cfg = load_config()
+    cfg.data["network"] = {"ca_bundle": str(real)}
+    advice = network.diagnose(Exception("SSL: CERTIFICATE_VERIFY_FAILED"), cfg)
+    assert "right root certificate" in advice
+
+
+def test_a_connection_error_behind_a_proxy_blames_the_proxy(clean_env):
+    cfg = load_config()
+    cfg.data["network"] = {"proxy": "http://erik:hunter2@proxy.corp:8080"}
+    advice = network.diagnose(Exception("Connection error"), cfg)
+    assert "proxy at" in advice
+    assert "hunter2" not in advice
+
+
+def test_a_connection_error_with_no_proxy_suggests_setting_one(clean_env):
+    advice = network.diagnose(Exception("Connection error"), load_config())
+    assert "[network] proxy" in advice
+    # And says why the obvious thing people try does not work for the hotkey.
+    assert "does not reach the background" in advice
+
+
+# --------------------------------------------------------------------------- layers
+
+
+def test_the_host_comes_from_base_url_when_one_is_set():
+    cfg = load_config()
+    assert network.api_host(cfg) == ("api.openai.com", 443)
+    cfg.data["openai"] = {**cfg.openai, "base_url": "https://relay.example.com:8443/v1"}
+    assert network.api_host(cfg) == ("relay.example.com", 8443)
+    cfg.data["openai"] = {**cfg.openai, "base_url": "http://192.168.1.5/v1"}
+    assert network.api_host(cfg) == ("192.168.1.5", 80)
+
+
+def test_a_name_that_does_not_resolve_is_reported_not_raised():
+    ok, detail = network.resolve_host("tacheles-does-not-exist.invalid")
+    assert ok is False and detail
+
+
+def test_localhost_resolves():
+    ok, detail = network.resolve_host("localhost")
+    assert ok is True and detail
+
+
+def test_a_port_that_is_not_listening_is_not_reachable():
+    """Only that, deliberately: whether a closed local port is refused or silently dropped is
+    the operating system's choice, and Windows drops where Linux and macOS refuse."""
+    ok, detail = network.connect("127.0.0.1", 9, timeout=1.0)
+    assert ok is False and detail
+
+
+def test_a_refusal_and_a_drop_are_reported_differently(monkeypatch):
+    """The distinction is what makes the report useful: a refusal is usually a proxy expecting
+    to be used, a silent drop is usually a filter deciding you may not go there. Tested against
+    the two exceptions rather than a real socket, which answers differently per platform."""
+    import socket
+
+    def refuse(*args, **kwargs):
+        raise OSError(111, "Connection refused")
+
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    ok, detail = network.connect("example.invalid", 443, timeout=1.0)
+    assert ok is False
+    assert "Connection refused" in detail
+    assert "dropped" not in detail
+
+    def drop(*args, **kwargs):
+        raise TimeoutError
+
+    monkeypatch.setattr(socket, "create_connection", drop)
+    ok, detail = network.connect("example.invalid", 443, timeout=1.0)
+    assert ok is False
+    assert "dropped" in detail
+
+
+# --------------------------------------------------------------------------- a relay
+
+
+@pytest.fixture
+def no_keyring(monkeypatch):
+    """No OS keychain, so the config file is the only place a relay token can come from."""
+    monkeypatch.setattr(network, "relay_token_from_keyring", lambda: None)
+
+
+def test_a_relay_token_is_sent_as_its_own_header(clean_env, no_keyring):
+    """Never in Authorization: that carries the user's own OpenAI key, which a relay forwards."""
+    cfg = load_config()
+    cfg.data["network"] = {"relay_token": "tacheles_abc"}
+    assert network.relay_headers(cfg) == {"X-Relay-Token": "tacheles_abc"}
+    assert transcribe._transport(cfg, 10.0)["default_headers"] == {"X-Relay-Token": "tacheles_abc"}
+
+
+def test_no_relay_token_means_no_extra_header(clean_env, no_keyring):
+    assert network.relay_headers(load_config()) == {}
+    assert "default_headers" not in transcribe._transport(load_config(), 10.0)
+
+
+def test_the_keychain_is_preferred_over_the_config_file(clean_env, monkeypatch):
+    cfg = load_config()
+    cfg.data["network"] = {"relay_token": "from-config"}
+    monkeypatch.setattr(network, "relay_token_from_keyring", lambda: "from-keychain")
+    resolved = network.settings(cfg)
+    assert resolved.relay_token == "from-keychain"
+    assert resolved.relay_origin == "the OS keychain"
+
+
+def test_the_environment_beats_even_the_keychain(clean_env, monkeypatch):
+    monkeypatch.setattr(network, "relay_token_from_keyring", lambda: "from-keychain")
+    monkeypatch.setenv("TACHELES_RELAY_TOKEN", "from-env")
+    assert network.settings(load_config()).relay_token == "from-env"
+
+
+def test_the_relay_token_is_never_printed(clean_env, no_keyring):
+    cfg = load_config()
+    cfg.data["network"] = {"relay_token": "tacheles_secret_value"}
+    summary = " ".join(network.settings(cfg).summary())
+    assert "tacheles_secret_value" not in summary
+    assert "relay token set" in summary
+
+
+def test_using_relay_is_about_where_requests_go(clean_env, no_keyring):
+    cfg = load_config()
+    assert network.using_relay(cfg) is False
+    cfg.data["openai"] = {**cfg.openai, "base_url": "https://relay.example.com/v1"}
+    assert network.using_relay(cfg) is True
+    # A base_url that is still OpenAI is not a relay, however it is spelled.
+    cfg.data["openai"] = {**cfg.openai, "base_url": "https://api.openai.com/v1"}
+    assert network.using_relay(cfg) is False
+
+
+def test_the_endpoint_line_says_whether_a_token_is_set(clean_env, no_keyring):
+    cfg = load_config()
+    assert "OpenAI directly" in network.endpoint_line(cfg)
+    cfg.data["openai"] = {**cfg.openai, "base_url": "https://relay.example.com/v1"}
+    assert "no access token set" in network.endpoint_line(cfg)
+    cfg.data["network"] = {"relay_token": "t"}
+    assert "with an access token" in network.endpoint_line(cfg)
+
+
+def test_a_401_from_a_relay_is_diagnosed_differently_from_one_from_openai(clean_env, no_keyring):
+    """The same status means two different fixes depending on which one answered."""
+    cfg = load_config()
+    cfg.data["openai"] = {**cfg.openai, "base_url": "https://relay.example.com/v1"}
+
+    # No token set: the relay is the thing refusing.
+    advice = network.diagnose(Exception("Error code: 401 - unauthorized"), cfg)
+    assert "--set-relay-token" in advice
+
+    # A token is set, so what was refused is the key behind it.
+    cfg.data["network"] = {"relay_token": "tacheles_abc"}
+    advice = network.diagnose(Exception("Error code: 401 - unauthorized"), cfg)
+    assert "auth status" in advice
+    assert "forwards yours" in advice
+
+
+def test_a_401_without_a_relay_is_left_to_the_normal_path(clean_env, no_keyring):
+    advice = network.diagnose(Exception("Error code: 401"), load_config())
+    assert "--set-relay-token" not in advice

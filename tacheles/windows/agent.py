@@ -27,8 +27,9 @@ import threading
 from pathlib import Path
 
 from .. import config as cfg_module
-from .. import history, keep, output, session, transcribe, windows
+from .. import history, keep, network, output, session, transcribe, windows
 from ..config import Config, data_dir, secure_dir
+from ..desktop import startup
 from . import hotkeys, notify, tray
 
 log = logging.getLogger("tacheles.agent")
@@ -139,6 +140,8 @@ def run(cfg: Config, foreground: bool = False) -> int:
         if not launch(cfg):
             print("tacheles: could not start the background app", file=sys.stderr)
             return 1
+        if not startup.confirm_started(is_running):
+            return startup.report_failure(secure_dir(data_dir()) / "agent.log")
         print("tacheles is running in the background, with an icon in the notification area.")
         if hint:
             print(f"Press {hint} to dictate, and again to transcribe and paste.")
@@ -147,6 +150,11 @@ def run(cfg: Config, foreground: bool = False) -> int:
         print("tacheles is already running (tray icon).")
         return 0
     _setup_logging(echo=sys.stderr is not None and sys.stderr.isatty())
+    # This process was started by the Startup shortcut or a LaunchAgent, so it inherited no
+    # proxy a shell may have exported. Put what the config says into its own environment before
+    # anything makes a request.
+    if applied := network.apply(cfg):
+        log.info("network: %s", ", ".join(sorted(applied)))
     try:
         return Agent(cfg).serve()
     finally:

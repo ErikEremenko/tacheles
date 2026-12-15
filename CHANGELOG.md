@@ -1,5 +1,44 @@
 # Changelog
 
+## Unreleased
+
+- New optional `relay/`: a Cloudflare Worker you deploy yourself, so a machine on an awkward
+  network can reach a hostname of yours instead of OpenAI's. It serves only
+  `POST /v1/audio/transcriptions` and `GET /v1/models` — everything else is a 404 — and **holds no
+  OpenAI key at all**: every client sends its own, which is forwarded untouched and never read,
+  stored or logged. Access needs an `X-Relay-Token` per device, stored only as a SHA-256 hash and
+  revocable on its own, with a per-device rate limit so a deployed relay is not an open path to
+  OpenAI. `GET /` states plainly what it does and that it comes without warranty. No hostname is
+  shipped: there is no relay to sign up for, and you run your own.
+- `relay/scripts/relay-keys` manages the tokens: `add`, `list` (label, created, last used,
+  requests today, status — never a token), `disable`, `enable`, `delete`.
+- `tacheles network --set-relay <url>` points a client at one in a single command: it stores the
+  address, then asks for the access token with the input hidden and puts it in the OS keychain.
+  Your OpenAI key is untouched, because a relay forwards it rather than replacing it. `doctor` and
+  `tacheles network` name the endpoint in use, and a 401 from a relay is diagnosed differently from
+  a 401 from OpenAI — the first means the access token, the second means your key.
+- `tacheles config set` now writes the config file 0600 from the instant it exists, as the key
+  file already did, since `[network] relay_token` can hold a credential.
+
+- macOS support. `curl -fsSL https://raw.githubusercontent.com/ErikEremenko/tacheles/main/install.sh | bash`
+  installs a self-contained binary into `~/.local/bin`, with no administrator rights and no Python,
+  clears the download's quarantine flag, registers a LaunchAgent so it returns at login, and runs
+  `tacheles setup`, which keeps the OpenAI key in the login Keychain. `tacheles run` then listens
+  for Ctrl+Shift+Space (configurable under `[hotkeys]`), records through Core Audio with the Linux
+  device rules, pastes with Cmd+V and puts the previous clipboard text back, and shows its state as
+  tones and a menu-bar icon. `tacheles doctor` reports the three privacy permissions macOS requires
+  — Microphone, Input Monitoring and Accessibility — because each of them fails silently: a denied
+  microphone records digital silence with no error at all. Built and tested on GitHub's macOS
+  runners, Apple silicon and Intel, with the devices faked; not yet run on real hardware.
+- The default macOS hotkey is deliberately not the Windows one. Ctrl+Option+Space is already
+  *select next input source* on macOS, as are Ctrl+Space, Cmd+Space and Ctrl+Cmd+Space, and a
+  global hook swallows the key it matches.
+- The Windows app's platform-neutral half moved to `tacheles/desktop/`: the PortAudio capture
+  layer, chord parsing and matching, the recording tones, the status icon, the tray notifier, the
+  keychain wrapper, the setup flow and the shared `doctor` sections. `tacheles/windows/` and
+  `tacheles/macos/` are now adapters over it, which is what stops the same bug being fixed in one
+  and missed in the other. No behaviour changed.
+
 ## 0.2.0 (15.12.2026)
 
 - Windows support. `irm https://raw.githubusercontent.com/ErikEremenko/tacheles/main/install.ps1 | iex`

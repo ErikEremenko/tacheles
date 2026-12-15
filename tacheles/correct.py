@@ -35,6 +35,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -99,7 +100,27 @@ def english_words() -> frozenset[str]:
     return frozenset()
 
 
-HUNSPELL_DIRS = ("/usr/share/hunspell", "/usr/share/myspell")
+def _hunspell_dirs() -> tuple[str, ...]:
+    """Where this system keeps hunspell dictionaries.
+
+    Linux has two conventional directories. macOS has four: Homebrew installs under its own
+    prefix, which differs between Apple silicon and Intel, and macOS itself keeps dictionaries in
+    /Library/Spelling. Without those, `brew install hunspell` installed a spell checker that
+    tacheles could not find, so every fuzzy correction stayed in the suggested tier for ever —
+    which looked exactly like the Windows behaviour and was not supposed to be.
+    """
+    dirs = ["/usr/share/hunspell", "/usr/share/myspell"]
+    if sys.platform == "darwin":
+        dirs += [
+            "/opt/homebrew/share/hunspell",  # Homebrew on Apple silicon
+            "/usr/local/share/hunspell",  # Homebrew on Intel
+            "/Library/Spelling",  # macOS's own
+            str(Path.home() / "Library/Spelling"),
+        ]
+    return tuple(dirs)
+
+
+HUNSPELL_DIRS = _hunspell_dirs()
 
 
 @lru_cache(maxsize=1)

@@ -39,12 +39,16 @@ jobs:
       # --onefile: one exe, nothing else to install. --hide-console hide-early: started from a
       # shortcut (Start menu, Startup) no console window flashes up; started from a terminal it
       # prints there as usual. The hidden imports are backends pynput and pystray pick by name.
+      # --collect-submodules tacheles: host.py chooses a platform's modules with
+      # importlib.import_module, which PyInstaller's static analysis cannot see through, so
+      # without it the exe builds cleanly and then cannot find tacheles.windows.agent.
       - name: Build tacheles.exe
         run: >-
           python -m PyInstaller --noconfirm --clean --onefile --console
           --name tacheles
           --hide-console hide-early
           --paths .
+          --collect-submodules tacheles
           --add-data "tacheles/profiles;tacheles/profiles"
           --add-data "tacheles/data;tacheles/data"
           --hidden-import pynput.keyboard._win32

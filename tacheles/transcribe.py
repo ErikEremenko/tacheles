@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import windows
+from . import host, network
 from .config import Config, Profile, config_dir, write_private
 
 # Rough per-minute USD prices, used only for the optional cost readout in `tacheles history`.
@@ -131,11 +131,9 @@ def _key_from_env_file() -> str | None:
 def _key_from_keyring() -> str | None:
     """Read the key from the GNOME keyring via secret-tool, if it is stored and unlocked.
 
-    On Windows the same seam reads Windows Credential Manager.
+    The same seam reads Windows Credential Manager, or the macOS login Keychain.
     """
-    if windows.ACTIVE:
-        from .windows import credentials
-
+    if (credentials := host.module("credentials")) is not None:
         return credentials.get_key()
     import shutil
 
@@ -155,9 +153,7 @@ def _key_from_keyring() -> str | None:
 
 
 def store_key_in_keyring(key: str) -> bool:
-    if windows.ACTIVE:
-        from .windows import credentials
-
+    if (credentials := host.module("credentials")) is not None:
         try:
             credentials.store_key(key)
         except credentials.CredentialError:
@@ -226,7 +222,8 @@ def find_api_key(cfg: Config | None = None) -> tuple[str | None, str]:
     if key := _key_from_env_file():
         return key, str(env_file())
     if key := _key_from_keyring():
-        return key, ("Windows Credential Manager" if windows.ACTIVE else "gnome-keyring")
+        credentials = host.module("credentials")
+        return key, (credentials.LABEL if credentials is not None else "gnome-keyring")
     return None, "not found"
 
 
@@ -236,6 +233,22 @@ def using_local(cfg: Config) -> bool:
 
 def local_model(cfg: Config) -> str:
     return str(cfg.data.get("local", {}).get("model") or "whisper-1")
+
+
+def _transport(cfg: Config, timeout: float) -> dict:
+    """What to hand the OpenAI client beyond the key: a transport, a relay header, or nothing.
+
+    Passing no `http_client` leaves the SDK's own in place, which is what nearly every machine
+    wants; see network.py for why the two that do not cannot simply export HTTPS_PROXY.
+    """
+    out: dict = {}
+    if (client := network.http_client(cfg, timeout)) is not None:
+        out["http_client"] = client
+    # A self-hosted relay gates access on its own header. The API key still goes where it always
+    # went, in Authorization, because such a relay holds no key and forwards the user's own.
+    if headers := network.relay_headers(cfg):
+        out["default_headers"] = headers
+    return out
 
 
 def get_client(cfg: Config):
@@ -252,25 +265,29 @@ def get_client(cfg: Config):
 
     if using_local(cfg):
         local = cfg.data.get("local", {})
+        timeout = float(local.get("timeout", 300))
         client = OpenAI(
             api_key=str(local.get("api_key") or "local"),
             base_url=str(local.get("base_url") or "http://127.0.0.1:8080/v1"),
-            timeout=float(local.get("timeout", 300)),
+            timeout=timeout,
             max_retries=int(cfg.openai.get("max_retries", 3)),
+            **_transport(cfg, timeout),
         )
         client._voxkey_key_origin = "local backend (no key needed)"  # noqa: SLF001
         return client
 
     key, origin = find_api_key(cfg)
     if not key:
-        store = "tacheles setup" if windows.ACTIVE else "tacheles auth login"
+        store = "tacheles setup" if host.active() else "tacheles auth login"
         raise MissingCredentials(
             f"No OpenAI API key found. Run `{store}` to store one, or set OPENAI_API_KEY."
         )
+    timeout = float(cfg.openai.get("timeout", 120))
     kwargs = {
         "api_key": key,
-        "timeout": float(cfg.openai.get("timeout", 120)),
+        "timeout": timeout,
         "max_retries": int(cfg.openai.get("max_retries", 3)),
+        **_transport(cfg, timeout),
     }
     if base := cfg.openai.get("base_url"):
         kwargs["base_url"] = base

@@ -7,8 +7,8 @@ import pytest
 
 from tacheles import cli, config, keep, output, session, transcribe
 from tacheles.config import WINDOWS_DEFAULTS, load_config
+from tacheles.desktop import capture
 from tacheles.windows import agent as win_agent
-from tacheles.windows import audio as win_audio
 
 WM_KEYDOWN, WM_KEYUP = 0x0100, 0x0101
 CTRL_L, ALT_L, SPACE = 0xA2, 0xA4, 0x20
@@ -166,10 +166,16 @@ def test_recording_commands_point_at_the_background_app(on_windows, capsys):
     assert "tacheles run" in capsys.readouterr().err
 
 
-def test_setup_and_run_exist_only_on_windows(monkeypatch):
-    from tacheles import windows
+def test_setup_and_run_exist_only_where_there_is_a_background_app(monkeypatch):
+    """Linux has neither: GNOME runs the hotkeys and `auth login` stores the key.
+
+    Both platform flags have to be cleared to test the Linux case, because on a real Mac
+    macos.ACTIVE is true and would keep the commands in the parser on its own.
+    """
+    from tacheles import macos, windows
 
     monkeypatch.setattr(windows, "ACTIVE", False)
+    monkeypatch.setattr(macos, "ACTIVE", False)
     commands = cli.build_parser()._subparsers._group_actions[0].choices
     assert "setup" not in commands and "run" not in commands
     monkeypatch.setattr(windows, "ACTIVE", True)
@@ -228,4 +234,4 @@ def test_the_config_template_reads_back_on_any_code_page(tmp_path):
 
 
 def test_win_audio_registry_is_empty_after_the_agent_tests():
-    assert win_audio._ACTIVE == {}
+    assert capture._ACTIVE == {}

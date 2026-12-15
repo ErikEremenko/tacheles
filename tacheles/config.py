@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import windows
+from . import macos, windows
 
 APP = "tacheles"
 
@@ -53,6 +53,27 @@ DEFAULTS: dict[str, Any] = {
         # Speaches and LocalAI all do. Nothing else in tacheles changes: the vocabulary and
         # correction layers work identically either way.
         "backend": "openai",
+    },
+    "network": {
+        # Almost every machine needs nothing here.
+        #
+        # proxy: the HTTP proxy this network requires, e.g. "http://proxy.company.com:8080".
+        # Set it here rather than exporting HTTPS_PROXY: the background app is started by the
+        # Startup shortcut or a LaunchAgent, which do not inherit a shell's environment, so a
+        # variable that makes `tacheles setup` work would leave every hotkey press failing.
+        # HTTPS_PROXY is still honoured when this is empty.
+        "proxy": "",
+        # ca_bundle: the root certificate of a proxy that inspects HTTPS. Without it every
+        # request fails with a certificate error. Your IT department can tell you the path; it is
+        # usually already installed on the machine.
+        "ca_bundle": "",
+        # Last resort, and a bad one: it makes the connection unauthenticated. Prefer ca_bundle.
+        "verify_tls": True,
+        # Only for a self-hosted endpoint that asks for one (see relay/). Sent as the
+        # X-Relay-Token header, alongside — not instead of — your OpenAI key. TACHELES_RELAY_TOKEN
+        # overrides it. It opens your own relay and nothing else, so it is a far weaker credential
+        # than the API key, but the config file is still written 0600.
+        "relay_token": "",
     },
     "local": {
         # Where your local transcription server listens. whisper.cpp's `whisper-server`
@@ -155,6 +176,30 @@ WINDOWS_DEFAULTS: dict[str, Any] = {
     },
 }
 
+
+# Merged over DEFAULTS on macOS only.
+MACOS_DEFAULTS: dict[str, Any] = {
+    "hotkeys": {
+        # Listened for by `tacheles run`: ctrl, option, shift or cmd, then one key.
+        #
+        # Not ctrl+alt+space, which is Windows' default: on macOS Ctrl+Option+Space already
+        # switches to the next input source, Ctrl+Space to the previous one, Cmd+Space is
+        # Spotlight and Ctrl+Cmd+Space opens Emoji & Symbols. A global hook swallows the key it
+        # matches, so binding one of those would break it system-wide.
+        "toggle": "ctrl+shift+space",
+        "coding": "ctrl+alt+c",
+        "cancel": "ctrl+alt+esc",
+    },
+    "output": {
+        # Pasting goes through the clipboard. Put back what was on it before, this long after the
+        # paste, unless something else has been copied in the meantime.
+        "restore_clipboard": True,
+        "restore_delay_ms": 1000,
+        # Cmd+V, not Ctrl+V. Kept under its own name so a config shared between a Mac and a PC
+        # (a dotfiles repo, say) does not have to choose one paste chord for both.
+        "paste_chord_macos": "cmd+v",
+    },
+}
 
 # --------------------------------------------------------------------------- XDG paths
 
@@ -267,6 +312,8 @@ def _deep_merge(base: dict, over: dict) -> dict:
 
 if windows.ACTIVE:
     DEFAULTS = _deep_merge(DEFAULTS, WINDOWS_DEFAULTS)
+elif macos.ACTIVE:
+    DEFAULTS = _deep_merge(DEFAULTS, MACOS_DEFAULTS)
 
 
 class ConfigError(RuntimeError):
@@ -448,5 +495,7 @@ def set_value(section: str, key: str, value, path: Path | None = None) -> Path:
     else:
         text = text.rstrip("\n") + f"\n\n[{section}]\n{key} = {rendered}\n"
 
-    p.write_text(text, encoding="utf-8")
+    # write_private, not write_text: [network] relay_token is a credential, and a file that is
+    # briefly world-readable is a real leak rather than a theoretical one.
+    write_private(p, text)
     return p

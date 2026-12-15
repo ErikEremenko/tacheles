@@ -14,7 +14,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import windows
+from . import host
 from .config import runtime_dir
 
 APP_NAME = "tacheles"
@@ -53,10 +53,8 @@ def clear_id() -> None:
 
 def play(event: str) -> None:
     """Fire-and-forget a themed sound; silently do nothing if no player is installed."""
-    if windows.ACTIVE:
-        from .windows import notify as win
-
-        win.play(event)
+    if (plat := host.module("notify")) is not None:
+        plat.play(event)
         return
     if shutil.which("canberra-gtk-play"):
         cmd = ["canberra-gtk-play", "-i", event]

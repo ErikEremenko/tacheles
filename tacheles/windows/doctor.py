@@ -12,11 +12,12 @@ import platform
 import sys
 import time
 
-from .. import __version__, audio, correct, transcribe
-from ..config import Config, config_path, data_dir, list_profiles, resolve_profile
-from ..doctor import BAD, OK, WARN, _line, _probe_local
+from .. import __version__, audio, correct
+from ..config import Config, data_dir
+from ..desktop import capture
+from ..desktop import doctor as shared
+from ..doctor import BAD, OK, WARN, _line
 from . import agent, clipboard, credentials, hotkeys
-from . import audio as win_audio
 
 PRIVACY_HINT = (
     "check Settings > Privacy & security > Microphone > Let desktop apps access your "
@@ -59,7 +60,7 @@ def run(cfg: Config) -> int:
     out.append("")
     out.append("Microphone")
     try:
-        sd = win_audio._sd()  # noqa: SLF001
+        sd = capture.sounddevice()
         out.append(_line(OK, "PortAudio", sd.get_portaudio_version()[1]))
         portaudio = True
     except audio.AudioError as exc:
@@ -119,51 +120,20 @@ def run(cfg: Config) -> int:
             out.append(_line(BAD, f"{name} = {text!r}", str(exc)))
     out.append(_line(OK, "not in admin windows", "apps run as administrator do not see them"))
 
-    out.append("")
-    out.append("Credentials")
-    if transcribe.using_local(cfg):
-        out.append(_line(OK, "not needed", "the local backend does not use an API key"))
-        key = "local"
-    else:
-        key, origin = transcribe.find_api_key(cfg)
-        if key:
-            out.append(_line(OK, f"API key from {origin}", f"…{key[-4:]}"))
-        else:
-            problems += 1
-            out.append(_line(BAD, "no API key", "run: tacheles setup"))
-        if not credentials.available():
-            warnings += 1
-            out.append(_line(WARN, f"{credentials.LABEL} unavailable", "keys cannot be stored"))
+    lines, p, w, key = shared.credentials_section(cfg, credentials.STORE, credentials.LABEL)
+    out += lines
+    problems += p
+    warnings += w
 
-    out.append("")
-    out.append("Transcription")
-    if transcribe.using_local(cfg):
-        url = cfg.data.get("local", {}).get("base_url", "")
-        out.append(_line(OK, "local", f"{url} — audio never leaves this machine"))
-        reachable, why = _probe_local(url)
-        if reachable:
-            out.append(_line(OK, "server reachable"))
-        else:
-            problems += 1
-            out.append(_line(BAD, "server unreachable", why))
-    elif key:
-        out.append(_line(OK, "OpenAI", "audio is uploaded to api.openai.com"))
-        try:
-            client = transcribe.get_client(cfg)
-            models = transcribe.transcription_models(client)
-            chosen = transcribe.resolve_model(
-                client, cfg.openai.get("model"), list(cfg.openai.get("fallback_models", []))
-            )
-            out.append(_line(OK, "api.openai.com reachable", f"will use {chosen}"))
-            out.append(_line(OK, f"{len(models)} transcription models visible"))
-        except Exception as exc:  # noqa: BLE001
-            problems += 1
-            detail = str(exc)[:120]
-            if "reach" in detail or "Connection" in detail:
-                detail += " (behind a proxy? set HTTPS_PROXY)"
-            out.append(_line(BAD, "could not reach the API", detail))
-    else:
-        out.append(_line(WARN, "skipped", "no API key to check with"))
+    lines, p, w = shared.network_section(cfg)
+    out += lines
+    problems += p
+    warnings += w
+
+    lines, p, w = shared.transcription_section(cfg, key)
+    out += lines
+    problems += p
+    warnings += w
 
     out.append("")
     out.append("Text delivery")
@@ -197,42 +167,19 @@ def run(cfg: Config) -> int:
         warnings += 1
         out.append(_line(WARN, "no tray icon", f"{type(exc).__name__}: {exc}"[:100]))
 
-    out.append("")
-    out.append("Profiles")
-    for name in sorted(list_profiles()):
-        try:
-            p = resolve_profile(cfg, name)
-            marker = " (default)" if name == cfg.general.get("profile") else ""
-            out.append(_line(OK, f"{name}{marker}", f"{len(p.keywords)} keywords"))
-        except Exception as exc:  # noqa: BLE001
-            problems += 1
-            out.append(_line(BAD, name, str(exc)[:80]))
+    lines, p, w = shared.profiles_section(cfg)
+    out += lines
+    problems += p
+    warnings += w
 
-    out.append("")
-    out.append("Vocabulary correction")
-    learned = correct.load_aliases(include_defaults=False)
-    shipped = correct.default_aliases() if cfg.data["correct"].get("default_aliases", True) else {}
-    out.append(_line(OK, f"{len(learned)} learned, {len(shipped)} built-in correction(s)"))
-    warnings += 1
-    out.append(
-        _line(
-            WARN,
-            "no spell checker on Windows",
-            "fuzzy corrections are suggested for `tacheles review`, never applied unasked",
-        )
+    lines, p, w = shared.correction_section(
+        cfg,
+        bool(correct.available_dictionaries()),
+        "fuzzy corrections are suggested for `tacheles review`, never applied unasked",
     )
+    out += lines
+    problems += p
+    warnings += w
 
-    out.append("")
-    out.append(
-        f"Config: {config_path()}" + ("" if config_path().exists() else "  (using defaults)")
-    )
-    print("\n".join(out))
-    print()
-    if problems:
-        print(f"{problems} problem(s) will stop dictation from working.")
-        return 1
-    if warnings:
-        print(f"Ready. {warnings} warning(s) — dictation works, see above for what is degraded.")
-        return 0
-    print("Ready.")
-    return 0
+    out += shared.footer()
+    return shared.report(out, problems, warnings)
