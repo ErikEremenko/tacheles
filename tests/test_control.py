@@ -31,12 +31,37 @@ def runtime(tmp_path, monkeypatch):
 
 
 def test_the_token_is_written_where_only_this_user_can_read_it(runtime):
-    """A named pipe is reachable by other accounts on the machine unless its ACL says otherwise.
-    "Could another user on this laptop start a recording" has to answer no."""
+    """A named pipe is reachable by other accounts on the machine unless its ACL says otherwise, so
+    "could another user on this laptop start a recording" has to answer no.
+
+    Asked through `token_is_private`, which knows how each OS answers. The first version of this
+    test read the POSIX mode and failed on Windows with "mode 666 lets others read the token" --
+    where `stat()` reports 0666 for a file no other account can touch, because those bits are
+    fiction there. Skipping it on Windows would have proved nothing either; the question is real on
+    both and simply has two different answers.
+    """
     token = control.issue_token()
     assert len(token) > 32
-    mode = stat.S_IMODE(control.token_path().stat().st_mode)
-    assert mode & (stat.S_IRWXG | stat.S_IRWXO) == 0, f"mode {mode:o} lets others read the token"
+    private, how = control.token_is_private()
+    assert private, how
+
+
+def test_a_world_readable_token_is_reported_as_such(runtime):
+    """The check has to be able to fail, or it is decoration."""
+    control.issue_token()
+    if os.name == "nt":
+        pytest.skip("POSIX modes are not what protects the file on Windows")
+    control.token_path().chmod(0o644)
+    private, how = control.token_is_private()
+    assert not private
+    assert "lets others read it" in how
+
+
+def test_a_missing_token_is_not_called_private(runtime):
+    control.forget_token()
+    private, how = control.token_is_private()
+    assert not private
+    assert "no token" in how
 
 
 def test_a_fresh_token_each_time(runtime):
@@ -280,3 +305,89 @@ def test_perform_status_does_not_touch_the_session():
     reply = control.perform("status", None, lambda: pytest.fail("status built a session"))
     assert reply.ok
     assert fake.calls == []
+
+
+# --------------------------------------------------------------------------- a bindable path
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a named pipe has no path-length limit of this kind")
+def test_a_long_runtime_directory_still_gets_a_bindable_socket(tmp_path, monkeypatch):
+    """A unix socket path is bytes in a fixed struct -- 108 on Linux, 104 on macOS -- not a
+    filesystem path with a generous limit.
+
+    macOS has no XDG_RUNTIME_DIR and falls back to a private directory under the system temporary
+    one, which on a Mac is `/var/folders/xx/<24 opaque characters>/T/...`. On the CI runner that
+    overflowed and the channel never opened; a user with a long home directory or a redirected
+    TMPDIR would have hit the same wall, with `tacheles toggle` refusing for no visible reason.
+    """
+    long_dir = tmp_path / ("d" * 60) / ("e" * 60)
+    long_dir.mkdir(parents=True)
+    monkeypatch.setattr(control, "runtime_dir", lambda: long_dir)
+    assert len(str(long_dir)) > control.MAX_SOCKET_PATH, "this fixture is not actually long"
+
+    path = control.socket_path()
+    assert len(str(path).encode("utf-8")) <= 104, f"{path} ({len(str(path))} bytes) cannot be bound"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the unix socket transport")
+def test_the_channel_actually_works_from_the_short_path(tmp_path, monkeypatch):
+    """Short enough to bind is not the same as working, and the first is only useful for the
+    second."""
+    long_dir = tmp_path / ("f" * 60) / ("g" * 60)
+    long_dir.mkdir(parents=True)
+    monkeypatch.setattr(control, "runtime_dir", lambda: long_dir)
+
+    srv = control.Server(lambda action, profile: control.Reply(True, detail=action))
+    assert srv.start(), srv.error
+    try:
+        assert control.request("toggle").detail == "toggle"
+    finally:
+        srv.stop()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX ownership")
+def test_the_short_directory_is_private_and_ours(tmp_path, monkeypatch):
+    """`/tmp` is shared. Binding inside a directory another account left there would hand them
+    every instruction that goes through it."""
+    monkeypatch.setattr(control.tempfile, "gettempdir", lambda: str(tmp_path))
+    short = control._short_dir()
+    info = short.stat()
+    assert stat.S_IMODE(info.st_mode) == 0o700, f"mode {stat.S_IMODE(info.st_mode):o}"
+    assert info.st_uid == os.getuid()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_a_symlink_where_the_short_directory_should_be_is_refused(tmp_path, monkeypatch):
+    """The attack this guards against: another user gets there first."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    fake_tmp = tmp_path / "tmp"
+    fake_tmp.mkdir()
+    (fake_tmp / f"tacheles-{os.getuid()}").symlink_to(elsewhere)
+    monkeypatch.setattr(control.tempfile, "gettempdir", lambda: str(fake_tmp))
+    with pytest.raises(control.ControlError, match="symbolic link"):
+        control._short_dir()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_a_loose_short_directory_is_tightened(tmp_path, monkeypatch):
+    """Ours but left group-readable by an older version: fixable, so fixed rather than refused."""
+    fake_tmp = tmp_path / "tmp"
+    fake_tmp.mkdir()
+    loose = fake_tmp / f"tacheles-{os.getuid()}"
+    loose.mkdir(mode=0o755)
+    monkeypatch.setattr(control.tempfile, "gettempdir", lambda: str(fake_tmp))
+    assert stat.S_IMODE(control._short_dir().stat().st_mode) == 0o700
+
+
+def test_a_channel_that_will_not_open_says_why(monkeypatch, runtime):
+    """`start()` returning a bare False is the silent kind of failure: `tacheles toggle` then
+    refuses with nothing to go on."""
+
+    def refuse(self):
+        raise OSError("AF_UNIX path too long")
+
+    monkeypatch.setattr(control.Server, "_open_unix", refuse)
+    srv = control.Server(lambda a, p: control.Reply(True))
+    assert not srv.start()
+    assert "path too long" in srv.error

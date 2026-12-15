@@ -28,6 +28,8 @@ import logging
 import os
 import secrets
 import socket
+import stat
+import tempfile
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -103,6 +105,41 @@ def read_token() -> str:
         return ""
 
 
+def token_is_private() -> tuple[bool, str]:
+    r"""Whether the token file is really readable only by this user, asked the way each OS answers.
+
+    Worth a function rather than an assumption. On Windows the POSIX mode bits Python reports are
+    fiction -- `stat()` says 0666 for a file no other account can touch -- so a test asserting the
+    mode there proves nothing, and skipping it proves nothing either. What protects the file on
+    Windows is its location: %TEMP% is `%LOCALAPPDATA%\Temp`, inside the user's own profile, whose
+    inherited ACL grants that user and the administrators and nobody else.
+
+    Returns (private, how_it_was_established) so a caller can report which of the two it got.
+    """
+    path = token_path()
+    if not path.exists():
+        return False, "there is no token file"
+
+    if os.name != "nt":
+        mode = stat.S_IMODE(path.stat().st_mode)
+        if mode & (stat.S_IRWXG | stat.S_IRWXO):
+            return False, f"mode {mode:o} lets others read it"
+        return True, f"mode {mode:o}"
+
+    # Inside the user's own profile, which is what carries the ACL.
+    profile = os.environ.get("LOCALAPPDATA") or os.environ.get("USERPROFILE") or ""
+    if not profile:
+        return False, "neither LOCALAPPDATA nor USERPROFILE is set, so the location proves nothing"
+    try:
+        resolved = path.resolve()
+        inside = resolved.is_relative_to(Path(profile).resolve())
+    except (OSError, ValueError) as exc:
+        return False, f"the path could not be checked: {exc}"
+    if not inside:
+        return False, f"{resolved} is outside {profile}, so no per-user ACL is inherited"
+    return True, f"inside {profile}, which is ACL'd to this user"
+
+
 def forget_token() -> None:
     with contextlib.suppress(OSError):
         token_path().unlink()
@@ -111,8 +148,50 @@ def forget_token() -> None:
 # --------------------------------------------------------------------------- where it listens
 
 
+#: What a unix socket path may measure. The kernel keeps it in a fixed `sun_path` -- 108 bytes on
+#: Linux, 104 on macOS -- so the shorter limit applies everywhere, less a little room for the NUL
+#: and for "control.sock" itself.
+MAX_SOCKET_PATH = 96
+
+
 def socket_path() -> Path:
-    return secure_dir(runtime_dir()) / "control.sock"
+    """Where the agent listens, which has to be somewhere short enough to bind.
+
+    A unix socket path is not a filesystem path with a generous limit; it is bytes in a fixed-size
+    struct. `XDG_RUNTIME_DIR` is short, but macOS has no such thing and falls back to a private
+    directory under the system temporary one -- which on a Mac is `/var/folders/xx/<24 opaque
+    characters>/T/...` and on a CI runner overflowed outright. A user with a long home directory or
+    a redirected TMPDIR would have hit exactly the same wall, with the channel simply never opening.
+
+    So the usual place is used when it fits, and a short private directory when it does not.
+    """
+    preferred = secure_dir(runtime_dir()) / "control.sock"
+    if len(str(preferred).encode("utf-8")) <= MAX_SOCKET_PATH:
+        return preferred
+    return _short_dir() / "c.sock"
+
+
+def _short_dir() -> Path:
+    """A short directory of this user's own, for when the usual one is too long to bind in.
+
+    Checked rather than trusted. `/tmp` is shared, so another account could have left a directory
+    or a symlink at this name first, and binding a socket inside somebody else's directory would
+    hand them every instruction that goes through it. If it is not ours, not a real directory, or
+    readable by anyone else, this raises instead of using it.
+    """
+    base = Path(tempfile.gettempdir()) / f"tacheles-{os.getuid()}"
+    base.mkdir(mode=0o700, exist_ok=True)
+    info = base.lstat()
+    if stat.S_ISLNK(info.st_mode):
+        raise ControlError(f"{base} is a symbolic link; refusing to use it")
+    if not stat.S_ISDIR(info.st_mode):
+        raise ControlError(f"{base} is not a directory")
+    if info.st_uid != os.getuid():
+        raise ControlError(f"{base} belongs to another user; refusing to use it")
+    if stat.S_IMODE(info.st_mode) & (stat.S_IRWXG | stat.S_IRWXO):
+        # Tightened rather than refused: a stale directory from an older version is ours to fix.
+        base.chmod(0o700)
+    return base
 
 
 def pipe_name() -> str:
@@ -193,6 +272,8 @@ class Server:
     def __init__(self, handler: Callable[[str, str | None], Reply]) -> None:
         self.handler = handler
         self.token = ""
+        #: Why start() returned False, for whoever has to tell the user.
+        self.error = ""
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._listener: socket.socket | None = None
@@ -213,8 +294,12 @@ class Server:
                 )
             self._thread.start()
             return True
-        except Exception:  # noqa: BLE001 - reported, never raised into the agent's startup
-            log.exception("the control channel could not be opened")
+        except Exception as exc:  # noqa: BLE001 - reported, never raised into the agent's startup
+            # Said out loud, not merely logged at exception level: a channel that silently fails to
+            # open is a `tacheles toggle` that mysteriously refuses, with nothing to go on. The
+            # agent still starts -- hotkeys and the menu do not depend on this.
+            self.error = f"{type(exc).__name__}: {exc}"
+            log.exception("the control channel could not be opened (%s)", self.error)
             forget_token()
             return False
 
