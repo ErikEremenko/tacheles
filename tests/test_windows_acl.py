@@ -170,3 +170,36 @@ def test_deny_entries_are_not_mistaken_for_grants():
     it is -- and a check that cries wolf is one the user learns to skip."""
     assert 0x1 not in acl._GRANTING_ACE_TYPES  # ACCESS_DENIED_ACE_TYPE
     assert 0x0 in acl._GRANTING_ACE_TYPES  # ACCESS_ALLOWED_ACE_TYPE
+
+
+# --------------------------------------------------------------------------- declared signatures
+
+
+#: Every Win32 function this module calls. ctypes assumes a 32-bit `int` return for anything it is
+#: not told about, which on 64-bit Windows truncates a handle: GetCurrentProcess returns
+#: (HANDLE)-1, ctypes passed on 0x00000000FFFFFFFF, and OpenProcessToken answered
+#: ERROR_INVALID_HANDLE. The code read correctly and was wrong.
+WIN32_CALLS = (
+    "OpenProcessToken",
+    "GetTokenInformation",
+    "ConvertSidToStringSidW",
+    "GetNamedSecurityInfoW",
+    "GetAclInformation",
+    "GetAce",
+    "GetCurrentProcess",
+    "CloseHandle",
+    "LocalFree",
+)
+
+
+@pytest.mark.parametrize("function", WIN32_CALLS)
+def test_every_win32_call_has_its_signature_declared(function):
+    """A source check, deliberately: the mistake is an omission, and an omission is visible in the
+    text on any machine. It does not claim the declaration is *right* -- only Windows can say that,
+    and the job there does."""
+    source = __import__("pathlib").Path(acl.__file__).read_text(encoding="utf-8")
+    assert f"{function}.argtypes" in source, (
+        f"{function} is called without declared argtypes; ctypes will guess, and on 64-bit Windows "
+        "it guesses a 32-bit int and truncates every handle"
+    )
+    assert f"{function}.restype" in source, f"{function} has no declared restype"

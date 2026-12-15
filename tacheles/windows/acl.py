@@ -37,6 +37,65 @@ _TOKEN_USER = 1
 _TOKEN_QUERY = 0x0008
 
 
+def _advapi32():
+    """advapi32 with every signature declared.
+
+    Declared rather than left to ctypes' defaults, which assume a 32-bit `int` return. On 64-bit
+    Windows that truncates a handle: GetCurrentProcess returns (HANDLE)-1, ctypes handed on
+    0x00000000FFFFFFFF, and OpenProcessToken answered ERROR_INVALID_HANDLE. The code read correctly
+    and was wrong, which is the whole argument for declaring these.
+    """
+    lib = ctypes.WinDLL("advapi32", use_last_error=True)
+    lib.OpenProcessToken.argtypes = (
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+        ctypes.POINTER(ctypes.c_void_p),
+    )
+    lib.OpenProcessToken.restype = ctypes.c_int
+    lib.GetTokenInformation.argtypes = (
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+        ctypes.POINTER(ctypes.c_ulong),
+    )
+    lib.GetTokenInformation.restype = ctypes.c_int
+    lib.ConvertSidToStringSidW.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar_p))
+    lib.ConvertSidToStringSidW.restype = ctypes.c_int
+    lib.GetNamedSecurityInfoW.argtypes = (
+        ctypes.c_wchar_p,
+        ctypes.c_int,
+        ctypes.c_ulong,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+    )
+    lib.GetNamedSecurityInfoW.restype = ctypes.c_ulong
+    lib.GetAclInformation.argtypes = (
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+        ctypes.c_int,
+    )
+    lib.GetAclInformation.restype = ctypes.c_int
+    lib.GetAce.argtypes = (ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_void_p))
+    lib.GetAce.restype = ctypes.c_int
+    return lib
+
+
+def _kernel32():
+    lib = ctypes.WinDLL("kernel32", use_last_error=True)
+    lib.GetCurrentProcess.argtypes = ()
+    lib.GetCurrentProcess.restype = ctypes.c_void_p
+    lib.CloseHandle.argtypes = (ctypes.c_void_p,)
+    lib.CloseHandle.restype = ctypes.c_int
+    lib.LocalFree.argtypes = (ctypes.c_void_p,)
+    lib.LocalFree.restype = ctypes.c_void_p
+    return lib
+
+
 def verdict(grantees: list[str], me: str) -> tuple[bool, str]:
     """Whether a DACL granting exactly these SIDs is acceptable for a private file.
 
@@ -57,12 +116,12 @@ def verdict(grantees: list[str], me: str) -> tuple[bool, str]:
 
 def current_user_sid() -> str:
     """This process's user, as a string SID."""
-    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32 = _advapi32()
+    kernel32 = _kernel32()
 
     token = ctypes.c_void_p()
     if not advapi32.OpenProcessToken(
-        kernel32.GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token)
+        ctypes.c_void_p(kernel32.GetCurrentProcess()), _TOKEN_QUERY, ctypes.byref(token)
     ):
         raise OSError(f"OpenProcessToken failed: {ctypes.get_last_error()}")
     try:
@@ -79,8 +138,8 @@ def current_user_sid() -> str:
 
 
 def _sid_to_string(sid_pointer) -> str:
-    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32 = _advapi32()
+    kernel32 = _kernel32()
     out = ctypes.c_wchar_p()
     if not advapi32.ConvertSidToStringSidW(sid_pointer, ctypes.byref(out)):
         raise OSError(f"ConvertSidToStringSidW failed: {ctypes.get_last_error()}")
@@ -97,8 +156,8 @@ def file_grantees(path: Path) -> list[str]:
     by somebody who is not granted it elsewhere, and treating one as a grant would report a file as
     worse than it is.
     """
-    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32 = _advapi32()
+    kernel32 = _kernel32()
 
     dacl = ctypes.c_void_p()
     descriptor = ctypes.c_void_p()
