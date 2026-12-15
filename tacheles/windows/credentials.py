@@ -43,7 +43,23 @@ def _backend():
 
 STORE = Store(LABEL, _backend)
 
-available = STORE.available
-get_key = STORE.get_key
-store_key = STORE.store_key
-delete_key = STORE.delete_key
+# Thin functions rather than `available = STORE.available`. An alias binds the Store's bound
+# method at import, so patching the module name and patching the Store give different results —
+# which cost a red CI job when a test stubbed one and selftest called the other, and passed
+# locally for an unrelated reason. One name, one thing.
+
+
+def available() -> bool:
+    return STORE.available()
+
+
+def get_key(account: str = USERNAME) -> str | None:
+    return STORE.get_key(account)
+
+
+def store_key(key: str, account: str = USERNAME) -> None:
+    STORE.store_key(key, account)
+
+
+def delete_key(account: str = USERNAME) -> bool:
+    return STORE.delete_key(account)

@@ -77,7 +77,12 @@ def test_an_unreachable_keychain_is_a_warning_not_a_failure(monkeypatch, on_wind
     still come from the environment, and `doctor` is where that belongs."""
     from tacheles.windows import credentials
 
-    monkeypatch.setattr(credentials.STORE, "available", lambda: False)
+    # Patched on the module, not on STORE. `windows/credentials.py` binds `available =
+    # STORE.available` at import, so patching the Store leaves the name selftest actually calls
+    # pointing at the original. On Linux the test passed anyway — not because the stub worked,
+    # but because the keyring backend genuinely is not importable there, which is the sort of
+    # accident that only shows up on the runner where it matters.
+    monkeypatch.setattr(credentials, "available", lambda: False)
     check = selftest._keychain()
     assert check.ok is False
     assert check.required is False
