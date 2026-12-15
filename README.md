@@ -151,6 +151,28 @@ than take it on trust. It also covers using a secret manager (Bitwarden Secrets 
 `tacheles doctor` is the first thing to run whenever something misbehaves. It reports your
 recorder, credentials, model, delivery method, keyboard layout and hotkeys in one screen.
 
+## Installing where binaries are blocked
+
+### The pure-Python route
+
+If your machine blocks unknown executables — a work laptop usually does — install tacheles as
+ordinary Python instead. This ships no new binary of its own and runs under a `python.exe` the
+machine already permits, which is often the only route that works:
+
+```powershell
+uv tool install git+https://github.com/ErikEremenko/tacheles@v0.3.1
+# or, with pipx:
+pipx install git+https://github.com/ErikEremenko/tacheles@v0.3.1
+```
+
+It needs Python 3.11 or newer. Then `tacheles setup` as usual.
+
+Two honest caveats. The command shim that `uv` and `pipx` create is itself a small executable, so
+a policy that blocks by path may still object — but it costs nothing to find out. And if your
+machine blocks software by administrator policy rather than by reputation, nothing on this page
+helps: the prompt to look for is *"This app has been blocked by your system administrator"* or one
+asking for an administrator login, and the answer to both is to ask whoever set that policy.
+
 ## Windows
 
 One line in PowerShell. It needs no administrator rights and no Python, because what it installs is
@@ -200,9 +222,12 @@ the PATH entry can go in *Edit environment variables for your account*.
 
 Worth knowing before you use it on a work machine:
 
-- **The exe is not code-signed.** The installer clears the downloaded-from-the-internet mark
-  itself, but if you download `tacheles.exe` with a browser, SmartScreen says *Windows protected
-  your PC*: choose *More info*, then *Run anyway*.
+- **The exe is not code-signed, and the installer does not hide that.** The first time it runs,
+  Windows says *"Windows protected your PC"*; choose *More info*, then *Run anyway* if you are
+  happy to. Earlier versions of the installer cleared the downloaded-from-the-internet mark for
+  you — that has been removed, because stripping that mark is itself something security software
+  watches for, and the decision is yours rather than an installer's. On a managed machine, the
+  right answer to that prompt is often not to; see *Installing where binaries are blocked* above.
 - **Antivirus may flag it.** To see the hotkey whatever application has focus, tacheles installs a
   global keyboard hook, which is also what keyloggers do, so corporate security software may block
   or quarantine it. It only checks whether a configured chord was pressed, keeps nothing it sees,
@@ -294,9 +319,11 @@ The second line removes the key from the Keychain. Settings, history and saved r
 
 Worth knowing before you use it on a work machine:
 
-- **The binary is not signed or notarised.** The installer clears the quarantine flag itself,
-  because you ran it; if you download the binary with a browser instead, Gatekeeper refuses to open
-  it at all and you will need `xattr -d com.apple.quarantine ./tacheles`.
+- **The binary is not signed or notarised, and the installer leaves the quarantine flag alone.**
+  Gatekeeper will refuse it the first time; allow it under *System Settings > Privacy & Security*,
+  where it offers *Open Anyway*. The installer used to clear that flag for you and no longer does,
+  for the same reason as on Windows: that is your decision, not an installer's. Apple silicon only
+  — on an Intel Mac use *Installing where binaries are blocked* above.
 - **Security software may flag it.** To see the hotkey whatever application has focus, tacheles
   installs a CGEvent tap, which is also what keyloggers do. It only checks whether a configured
   chord was pressed, keeps nothing it sees, and swallows only the last key of a chord.

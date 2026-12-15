@@ -36,17 +36,28 @@ jobs:
           python-version: "3.12"
       - name: Install
         run: python -m pip install -e . pyinstaller==6.22.3 pyinstaller-hooks-contrib==2026.10
-      # --onefile: one exe, nothing else to install. --hide-console hide-early: started from a
-      # shortcut (Start menu, Startup) no console window flashes up; started from a terminal it
-      # prints there as usual. The hidden imports are backends pynput and pystray pick by name.
+      # Identify the binary: an unsigned exe with no company, product, version or icon scores
+      # worse with reputation systems and security software than one that says what it is.
+      # Generated from tacheles.__version__ and from the same icon_image that draws the tray
+      # icon, so neither can drift from what it describes.
+      - name: Version resource and icon
+        run: python packaging/version_info.py build/version.txt build/tacheles.ico
+      # --onedir, NOT --onefile. A onefile exe unpacks itself into %TEMP%\_MEIxxxxx and executes
+      # from there at every launch, which is a long-standing malware heuristic because it is what
+      # droppers do; a onedir build has its interpreter and DLLs on disk and unpacks nothing. It
+      # also starts faster. The cost is that the installer moves a folder rather than a file.
+      # --hide-console hide-early: started from a shortcut (Start menu, Startup) no console
+      # window flashes up; from a terminal it prints there as usual.
       # --collect-submodules tacheles: host.py chooses a platform's modules with
       # importlib.import_module, which PyInstaller's static analysis cannot see through, so
-      # without it the exe builds cleanly and then cannot find tacheles.windows.agent.
+      # without it the build succeeds and then cannot find tacheles.windows.agent.
       - name: Build tacheles.exe
         run: >-
-          python -m PyInstaller --noconfirm --clean --onefile --console
+          python -m PyInstaller --noconfirm --clean --onedir --console
           --name tacheles
           --hide-console hide-early
+          --version-file build/version.txt
+          --icon build/tacheles.ico
           --paths .
           --collect-submodules tacheles
           --add-data "tacheles/profiles;tacheles/profiles"
@@ -63,7 +74,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          $exe = '.\dist\tacheles.exe'
+          $exe = '.\dist\tacheles\tacheles.exe'
           function Run-Exe([string]$label, [string[]]$exeArgs) {
             $text = (& $exe @exeArgs 2>&1 | Out-String)
             Write-Host "--- tacheles $($exeArgs -join ' ')  (exit $LASTEXITCODE)"
@@ -89,11 +100,19 @@ jobs:
           if ($d -notmatch 'tray icon available') { throw 'pystray or Pillow did not load' }
           if ($d -match 'Credential Manager unavailable') { throw 'keyring did not load' }
           Run-Exe 'models' @('models') | Out-Null
+          # The metadata is the point of this build; a missing resource is silent otherwise.
+          $info = (Get-Item $exe).VersionInfo
+          Write-Host "version resource: $($info.CompanyName) / $($info.ProductName) / $($info.FileVersion)"
+          if (-not $info.CompanyName) { throw 'the version resource is missing' }
+          if ($info.ProductName -ne 'tacheles') { throw 'the product name is wrong' }
           exit 0
+      # One zip, because the release asset is now a folder. install.ps1 downloads and expands it.
+      - name: Package
+        run: Compress-Archive -Path dist/tacheles/* -DestinationPath tacheles-windows.zip
       - uses: actions/upload-artifact@v4
         with:
           name: tacheles-windows-exe
-          path: dist/tacheles.exe
+          path: tacheles-windows.zip
           if-no-files-found: error
 
   release:
@@ -106,14 +125,14 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: tacheles-windows-exe
-      - name: Attach tacheles.exe to the release
+      - name: Attach the Windows build to the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" tacheles.exe --clobber --repo "$GITHUB_REPOSITORY"
+            gh release upload "$TAG" tacheles-windows.zip --clobber --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" tacheles.exe --repo "$GITHUB_REPOSITORY" \
+            gh release create "$TAG" tacheles-windows.zip --repo "$GITHUB_REPOSITORY" \
               --title "$TAG" --generate-notes
           fi

@@ -8,10 +8,9 @@ name: macOS
 # vocabulary came along, PortAudio and the OpenAI client load, api.openai.com is reachable — and
 # only reports what needs a real Mac in front of a real person.
 #
-# The Intel runner is macos-15-intel. macos-13 was retired on 4 December 2025, and a workflow
-# that still asks for it does not fail — the job sits queued at 0 s for ever, which is how this
-# was found. GitHub drops Intel macOS entirely when the 15 image retires in autumn 2027; at that
-# point this matrix entry goes, and anyone on an Intel Mac installs from PyPI instead.
+# Apple silicon only. The Intel leg was dropped on 15.12.2026: it doubled every macOS run, the
+# only Mac anyone involved owns is arm64, and GitHub drops Intel macOS entirely when the 15 image
+# retires in autumn 2027. An Intel Mac installs with `uv tool install`, which needs no binary.
 on:
   push:
     branches: [main]
@@ -23,15 +22,7 @@ permissions:
 
 jobs:
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-latest      # Apple silicon
-            arch: arm64
-          - runner: macos-15-intel    # Intel; see the note above the matrix
-            arch: x86_64
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -64,15 +55,7 @@ jobs:
 
   build:
     needs: test
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-latest
-            arch: arm64
-          - runner: macos-15-intel
-            arch: x86_64
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -80,13 +63,15 @@ jobs:
           python-version: "3.12"
       - name: Install
         run: python -m pip install -e . pyinstaller==6.22.3 pyinstaller-hooks-contrib==2026.10
-      # --onefile: one binary, nothing else to install. The hidden imports are the backends that
-      # pynput, pystray and keyring choose by name at runtime, which PyInstaller cannot see.
-      # --collect-submodules tacheles for the same reason one level up: host.py picks a
-      # platform's modules with importlib.import_module, which static analysis misses.
+      # --onedir, NOT --onefile: a onefile binary unpacks itself into a temporary directory and
+      # executes from there at every launch, which security software treats as suspicious for
+      # good reason. A onedir build unpacks nothing and starts faster.
+      # The hidden imports are the backends that pynput, pystray and keyring choose by name at
+      # runtime, which PyInstaller cannot see; --collect-submodules tacheles for the same reason
+      # one level up, since host.py picks a platform's modules with importlib.import_module.
       - name: Build the tacheles binary
         run: >-
-          python -m PyInstaller --noconfirm --clean --onefile --console
+          python -m PyInstaller --noconfirm --clean --onedir --console
           --name tacheles
           --paths .
           --collect-submodules tacheles
@@ -99,8 +84,12 @@ jobs:
           packaging/entry.py
       - name: Smoke-test the binary
         run: |
-          set -uo pipefail
-          exe=./dist/tacheles
+          # +e explicitly. GitHub runs a `run:` step under `bash -e`, and `set -uo pipefail` does
+          # not clear that, so the first command returning non-zero ended the whole script with no
+          # output at all. `tacheles doctor` exits 1 on a runner with no API key, which is every
+          # runner, so this smoke test aborted at the one step that checks the most.
+          set +e -uo pipefail
+          exe=./dist/tacheles/tacheles
           fail=0
           run() {
             local label="$1"; shift
@@ -116,14 +105,14 @@ jobs:
           }
           need() {
             if printf '%s' "$LAST_OUTPUT" | grep -Eq "$1"; then
-              echo "ok: $2"
+              echo "ok: matched /$1/"
             else
               echo "::error::$2"; fail=1
             fi
           }
           note() {
             if printf '%s' "$LAST_OUTPUT" | grep -Eq "$1"; then
-              echo "ok: $2"
+              echo "ok: matched /$1/"
             else
               echo "::warning::$2 — needs a real desktop session, not checked here"
             fi
@@ -151,12 +140,14 @@ jobs:
           note 'menu-bar icon available' 'pystray or Pillow could not start'
           run models models
           exit $fail
-      - name: Rename for the release
-        run: mv dist/tacheles "dist/tacheles-macos-${{ matrix.arch }}"
+      # A tarball, because the release asset is now a folder, and tar keeps the executable bit
+      # that a zip would lose.
+      - name: Package
+        run: tar -czf tacheles-macos-arm64.tar.gz -C dist/tacheles .
       - uses: actions/upload-artifact@v4
         with:
-          name: tacheles-macos-${{ matrix.arch }}
-          path: dist/tacheles-macos-${{ matrix.arch }}
+          name: tacheles-macos-arm64
+          path: tacheles-macos-arm64.tar.gz
           if-no-files-found: error
 
   release:
@@ -175,7 +166,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          files=(tacheles-macos-arm64 tacheles-macos-x86_64)
+          files=(tacheles-macos-arm64.tar.gz)
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
           else
