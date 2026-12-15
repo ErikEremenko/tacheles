@@ -267,19 +267,22 @@ def resolve_sources(value: str | None) -> list[str]:
     Returning a list rather than one name is the whole point: the first candidate is only a
     preference, and the recorder falls through to the next if it produces no signal.
     """
-    value = (value or "").strip()
+    # Stripped only for the keyword comparison below. A device name is used exactly as given:
+    # MME truncates names to 31 characters and the 31st is often a space, so stripping the value
+    # produces a name that matches no device at all.
+    value = value or ""
+    keyword = value.strip().lower()
     devices = list_sources()
     builtin = [s.name for s in devices if s.kind == "builtin"]
     default = default_source_name()
-    known = {s.name for s in devices}
 
-    if value in ("", "default", "auto"):
+    if keyword in ("", "default", "auto"):
         head = [default] if default else []
-    elif value == "builtin":
+    elif keyword == "builtin":
         head = builtin
     else:
         # An explicit device may be unplugged; keep it first but do not depend on it.
-        head = [value] if value in known or not devices else [value]
+        head = [value]
 
     ordered = [*head, *builtin, *([default] if default else [])]
     seen: set[str] = set()
@@ -290,6 +293,23 @@ def resolve_sources(value: str | None) -> list[str]:
             out.append(name)
     # An empty list means "let the backend pick", which is the old behaviour.
     return out
+
+
+def recording_candidates(audio_cfg: dict) -> list[str]:
+    """The devices to try, from `audio.source` and `audio.fallback`.
+
+    One place, because getting it wrong is silent and total: `source` holds a *selector* —
+    "builtin", "default", or a device name — and handing "builtin" straight to a recorder asks
+    for a device of that name, which nothing is called. With fallback off, every caller that
+    skipped resolution recorded from nothing at all, and `tacheles calibrate` did so even with
+    fallback on, because it never asked for candidates.
+
+    Fallback decides how many of the resolved devices to keep, not whether to resolve at all.
+    """
+    resolved = resolve_sources(audio_cfg.get("source"))
+    if audio_cfg.get("fallback", True):
+        return resolved
+    return resolved[:1]
 
 
 def available_backends() -> list[str]:

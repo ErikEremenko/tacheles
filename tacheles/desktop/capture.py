@@ -43,6 +43,8 @@ STALL_S = 2.0
 REFRESH_EVERY_S = 2.0
 
 _ACTIVE: dict[int, _Capture] = {}
+#: A write error found by whichever closer got there first, kept for the recorder that reports.
+_LOST_ERRORS: dict[Path, str] = {}
 _LOCK = threading.Lock()
 # Guards PortAudio re-initialisation against a query running on another thread.
 _PA_LOCK = threading.RLock()
@@ -294,14 +296,23 @@ class _Capture:
                 self._wav.close()
 
 
-def close_all(path: Path) -> None:
-    """Finish every capture writing to `path`, including one whose pid file is already gone."""
+def close_all(path: Path) -> str | None:
+    """Finish every capture writing to `path`, and return the first write error if there was one.
+
+    The error has to come back out of here. The writer thread records it and keeps draining, so
+    without this a WAV whose later writes failed looks exactly like a short recording: readable,
+    plausible, and missing the end of what was said. Session would transcribe the prefix and mark
+    it done.
+    """
     with _LOCK:
         mine = [(token, cap) for token, cap in _ACTIVE.items() if cap.path == path]
         for token, _cap in mine:
             _ACTIVE.pop(token, None)
+    error = None
     for _token, cap in mine:
         cap.close()
+        error = error or cap.error
+    return error
 
 
 @dataclass
@@ -321,6 +332,10 @@ class PaRecorder:
     candidates: list[str] | None = None
     chosen: str | None = field(default=None, init=False)
     rejected: list[str] = field(default_factory=list, init=False)
+
+    @property
+    def _write_error(self) -> str | None:
+        return _LOST_ERRORS.pop(self.wav_path, None)
 
     def __post_init__(self) -> None:
         self.backend = pick_backend(self.backend, self.platform_name)
@@ -360,11 +375,17 @@ class PaRecorder:
     def stop(self, timeout: float = 5.0) -> core.Recording:
         """Finish the capture and analyse it, as audio.Recorder.stop does."""
         token = core._read_pid(self.pid_path)  # noqa: SLF001
+        # Whichever closer got there first keeps the error; ask both.
+        error = self._write_error
         if token is not None:
-            stop_pid(token, self.policy, timeout)
-        close_all(self.wav_path)
+            error = error or stop_pid(token, self.policy, timeout)
+        error = error or close_all(self.wav_path)
         with contextlib.suppress(OSError):
             self.pid_path.unlink()
+        if error:
+            # Raised after the file is finalised, so the partial WAV is still on disk for
+            # Session to keep as a failed recording rather than silently transcribe.
+            raise core.AudioError(f"Recording could not be written in full: {error}")
 
         if not self.wav_path.exists():
             raise core.AudioError("Recorder produced no file — is a microphone connected?")
@@ -376,13 +397,18 @@ class PaRecorder:
         return core.Recording(self.wav_path, duration, rms, peak, rate, self.backend)
 
 
-def stop_pid(pid: int, policy: Policy, timeout: float = 5.0) -> None:
-    """Stop a recording this process is making. One in another process cannot be reached through
-    the registry and is left alone; the platform decides whether it can be signalled at all."""
+def stop_pid(pid: int, policy: Policy, timeout: float = 5.0) -> str | None:
+    """Stop a recording this process is making, returning its write error if it had one.
+
+    One in another process cannot be reached through the registry and is left alone; the platform
+    decides whether it can be signalled at all.
+    """
     with _LOCK:
         cap = _ACTIVE.pop(pid, None)
-    if cap is not None:
-        cap.close()
+    if cap is None:
+        return None
+    cap.close()
+    return cap.error
 
 
 def is_running(pid: int, policy: Policy) -> bool:
@@ -394,8 +420,11 @@ def is_running(pid: int, policy: Policy) -> bool:
         if cap.alive:
             return True
         # Its device went away. Finish the file now, so whoever notices can move it into the
-        # kept recordings: Windows will not move a file that is still open.
+        # kept recordings: Windows will not move a file that is still open. Keep any write error
+        # where the recorder will find it, since this closer is not the one that reports.
         cap.close()
+        if cap.error:
+            _LOST_ERRORS[cap.path] = cap.error
         return False
     return policy.process_alive(pid)
 

@@ -31,6 +31,39 @@ software far less to object to, and gives the person running it the decision.
   conversation with whoever set it, not a packaging problem.
 - The macOS CI builds Apple silicon only. The Intel leg doubled every run, and an Intel Mac has
   the pure-Python route.
+
+Four correctness fixes from the review of 0.2.0 and 0.3.0. Two of them lost data or sent it
+somewhere it should not have gone, and none of them failed loudly.
+
+- **Fixed: audio meant for a local backend could be sent to a proxy.** An `HTTPS_PROXY` from the
+  environment was converted into an explicit proxy for the HTTP client, which overrides httpx's
+  own `NO_PROXY` handling — and that client also serves the local backend. A machine with a proxy
+  configured and `NO_PROXY=127.0.0.1` would have uploaded its localhost audio to the proxy anyway,
+  which defeats the one thing the local backend is for. An environment proxy is now left to httpx
+  to resolve, a configured one is never applied to a host that `NO_PROXY` excludes, and loopback
+  is excluded always, whatever is configured.
+- **Fixed: on macOS a paste could be reported as successful and then take the transcript away.**
+  With Accessibility denied, `CGEventPost` posts the event and macOS discards it: nothing raises
+  and nothing reports a failure. Delivery therefore claimed a successful paste, and the clipboard
+  restore behind it replaced the transcript a second later — so the text was in no application and
+  no longer on the clipboard, and the user had been told it worked. The permission is now checked
+  before anything is synthesised, and a paste that cannot be delivered leaves the text on the
+  clipboard and says why.
+- **Fixed: a recording whose writes failed was transcribed as a short one.** The WAV writer thread
+  recorded the error and kept draining, and nothing read it, so a file missing the end of a
+  sentence stayed readable and plausible. It is now reported after the file is finalised, which
+  keeps the partial recording for the existing failed-recording path instead of silently
+  transcribing a prefix.
+- **Fixed: `audio.source` was handed to the recorder as a device name.** With `fallback = false`,
+  the shipped default `source = "builtin"` asked for a device literally called "builtin" and found
+  none, so recording failed outright; `tacheles calibrate` did the same even with fallback on,
+  because it never resolved at all. `audio.recording_candidates` now does the resolution in one
+  place, and `fallback` decides how many of the resolved devices to keep rather than whether to
+  resolve.
+- An explicit device name is no longer stripped of surrounding whitespace. MME truncates names to
+  31 characters and the 31st is frequently a space, so stripping produced a name matching no
+  device — silently, and on exactly the platform where device names are hardest to type.
+
 ## 0.3.2 (2026-12-15)
 
 - **The transcript now stays on the clipboard after a paste.** It is the question people actually

@@ -244,14 +244,18 @@ def cmd_calibrate(args, cfg: Config) -> int:
     print(f"Stay quiet for {seconds} seconds while I measure the background noise…")
     wav = session.runtime_dir() / "calibrate.wav"
     pid = session.runtime_dir() / "calibrate.pid"
+    # The same resolution a dictation uses. Without it, calibrating on the shipped default
+    # recorded from a device literally named "builtin", which is to say from nothing.
+    candidates = audio.recording_candidates(cfg.audio)
     rec = audio.Recorder(
         wav,
         pid,
         backend=cfg.audio.get("backend", "auto"),
         rate=int(cfg.audio.get("rate", 16000)),
         channels=int(cfg.audio.get("channels", 1)),
-        source=(cfg.audio.get("source") or None),
+        source=(candidates[0] if candidates else None),
         warmup_ms=int(cfg.audio.get("warmup_ms", 150)),
+        candidates=candidates,
     )
     try:
         rec.start()

@@ -211,20 +211,19 @@ class Session:
                 raise SessionError(f"Already {st.state}")
             self._rescue_leftover()
             profile = resolve_profile(self.cfg, profile_name)
+            # Resolved here, not inside the recorder: `source` is a selector, and `fallback`
+            # decides how many of the devices it resolves to are kept.
+            candidates = audio.recording_candidates(self.cfg.audio)
             rec = audio.Recorder(
                 wav_path(),
                 pid_path(),
                 backend=self.cfg.audio.get("backend", "auto"),
                 rate=int(self.cfg.audio.get("rate", 16000)),
                 channels=int(self.cfg.audio.get("channels", 1)),
-                source=(self.cfg.audio.get("source") or None),
+                source=(candidates[0] if candidates else None),
                 warmup_ms=int(self.cfg.audio.get("warmup_ms", 250)),
                 liveness_ms=int(self.cfg.audio.get("liveness_ms", 400)),
-                candidates=(
-                    audio.resolve_sources(self.cfg.audio.get("source"))
-                    if self.cfg.audio.get("fallback", True)
-                    else None
-                ),
+                candidates=candidates,
             )
             pid = rec.start()
             new = State(
