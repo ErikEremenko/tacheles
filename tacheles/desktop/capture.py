@@ -365,8 +365,23 @@ class PaRecorder:
                 token = os.getpid()
                 with _LOCK:
                     _ACTIVE[token] = cap
-                self.pid_path.parent.mkdir(parents=True, exist_ok=True)
-                self.pid_path.write_text(f"{token}\n{self.backend}\n{candidate or ''}\n")
+                try:
+                    self.pid_path.parent.mkdir(parents=True, exist_ok=True)
+                    self.pid_path.write_text(f"{token}\n{self.backend}\n{candidate or ''}\n")
+                except OSError as exc:
+                    # The microphone is open at this point. Letting this propagate left the stream
+                    # live and recording with nothing holding a reference to stop it: the caller
+                    # saw start() fail and never called stop(), and stop() could not have found it
+                    # anyway because it reads the token from the file that just failed to write.
+                    # A hot microphone nobody can switch off is the worst outcome available here,
+                    # so close it before anything else and then say what happened.
+                    with _LOCK:
+                        _ACTIVE.pop(token, None)
+                    cap.close(abort=True)
+                    raise core.AudioError(
+                        f"Recording could not be started: {self.pid_path} could not be "
+                        f"written ({exc}). The microphone has been closed."
+                    ) from exc
                 return token
             self.rejected.append(candidate or "default")
             cap.close(abort=True)

@@ -656,8 +656,22 @@ class Recorder:
             # never lose a recording the user is already speaking into.
             if live or index == len(self.candidates) - 1:
                 self.chosen = candidate
-                self.pid_path.parent.mkdir(parents=True, exist_ok=True)
-                self.pid_path.write_text(f"{pid}\n{self.backend}\n{candidate or ''}\n")
+                try:
+                    self.pid_path.parent.mkdir(parents=True, exist_ok=True)
+                    self.pid_path.write_text(f"{pid}\n{self.backend}\n{candidate or ''}\n")
+                except OSError as exc:
+                    # The capture process is recording at this point, and this file is the only
+                    # thing that would have told the next `tacheles toggle` which process to stop.
+                    # Letting this propagate left a live microphone owned by a pid nothing could
+                    # look up, for the rest of the session. It is killed rather than asked
+                    # politely: there is no recording to salvage, only a microphone to shut.
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        os.kill(pid, signal.SIGKILL)
+                    self._proc = None
+                    raise AudioError(
+                        f"Recording could not be started: {self.pid_path} could not be "
+                        f"written ({exc}). The microphone has been closed."
+                    ) from exc
                 return pid
 
             self.rejected.append(candidate or "default")
