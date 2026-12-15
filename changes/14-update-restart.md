@@ -17,3 +17,7 @@
 - `uninstall` also removes the `.cmd` shims from `%LOCALAPPDATA%\Microsoft\WindowsApps`, and for a
   Python install prints the one command it cannot run itself — Windows does not let a process
   delete the package files it is running from.
+- A test about the tests: one whose name claims a platform must also force that platform. Three
+  CI failures in one day were the same shape — a test that reads a platform-dependent value,
+  passes on the machine it was written on, and fails on the runner it was named after. Each was
+  found by CI rather than by running the suite, because locally they were all green.

@@ -189,7 +189,74 @@ def test_a_failed_upgrade_says_what_to_run_by_hand(monkeypatch, capsys):
     assert "by hand" in captured.err
 
 
-def test_restart_on_linux_explains_rather_than_failing_silently(capsys):
+def test_restart_where_there_is_no_background_app_explains_itself(monkeypatch):
+    """Linux has no agent to restart. Both platform flags are cleared because on a real Windows
+    or macOS runner there genuinely is one — naming a test after a platform is not the same as
+    putting it on that platform, which is how this failed in CI the first time."""
+    from tacheles import macos, windows
+
+    monkeypatch.setattr(windows, "ACTIVE", False)
+    monkeypatch.setattr(macos, "ACTIVE", False)
     worked, why = update.restart()
     assert worked is False
     assert "GNOME" in why
+
+
+def test_restart_stops_and_starts_the_agent_where_there_is_one(monkeypatch):
+    """And the other half, which no test covered: the path a Windows or macOS user takes."""
+    from tacheles import host
+
+    calls = []
+
+    class FakeAgent:
+        @staticmethod
+        def is_running():
+            return True
+
+        @staticmethod
+        def launch(cfg):
+            calls.append("launch")
+            return True
+
+    monkeypatch.setattr(host, "module", lambda name: FakeAgent if name == "agent" else None)
+    monkeypatch.setattr(update, "stop", lambda agent, timeout=10.0: calls.append("stop") or True)
+
+    worked, why = update.restart()
+    assert worked is True
+    assert calls == ["stop", "launch"], "it must stop before it starts"
+    assert "restarted" in why
+
+
+def test_restart_says_so_when_it_was_not_running(monkeypatch):
+    from tacheles import host
+
+    class FakeAgent:
+        @staticmethod
+        def is_running():
+            return False
+
+        @staticmethod
+        def launch(cfg):
+            return True
+
+    monkeypatch.setattr(host, "module", lambda name: FakeAgent if name == "agent" else None)
+    worked, why = update.restart()
+    assert worked is True and "not running" in why
+
+
+def test_restart_reports_an_agent_that_will_not_stop(monkeypatch):
+    from tacheles import host
+
+    class FakeAgent:
+        @staticmethod
+        def is_running():
+            return True
+
+        @staticmethod
+        def launch(cfg):
+            raise AssertionError("must not start a second copy while the first is alive")
+
+    monkeypatch.setattr(host, "module", lambda name: FakeAgent if name == "agent" else None)
+    monkeypatch.setattr(update, "stop", lambda agent, timeout=10.0: False)
+    worked, why = update.restart()
+    assert worked is False and "would not stop" in why

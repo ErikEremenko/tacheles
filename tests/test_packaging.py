@@ -32,7 +32,7 @@ from tacheles import __version__  # noqa: E402
         ("0.4.0.dev3", (0, 4, 0)),
     ],
 )
-def test_a_version_becomes_four_numbers_windows_will_accept(text, expected):
+def test_a_version_becomes_the_four_numbers_a_versioninfo_resource_needs(text, expected):
     assert version_info.version_tuple(text) == expected
 
 
