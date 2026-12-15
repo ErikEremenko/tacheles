@@ -52,23 +52,47 @@ def desk(monkeypatch, on_windows):
     monkeypatch.setattr(
         clipboard,
         "_schedule_restore",
-        lambda saved, seq, delay: state.restores.append((seq, delay)),
+        lambda saved, seq, delay, ours="": state.restores.append((seq, delay)),
     )
+    # An ordinary editable window. Without this the chord depends on whatever has focus where
+    # the tests run, and on a Windows runner that is a console, which wants ctrl+shift+v.
+    state.window_class = "Notepad"
+    state.exe = "C:\\Windows\\notepad.exe"
+    monkeypatch.setattr(clipboard, "foreground_target", lambda: (state.window_class, state.exe))
     return state
 
 
-def test_paste_writes_the_clipboard_sends_ctrl_v_and_schedules_the_restore(cfg, desk):
+def test_restore_is_scheduled_when_it_is_asked_for(cfg, desk):
+    cfg.data["output"] = {**cfg.output, "restore_clipboard": True, "restore_delay_ms": 1000}
+    cfg.data["general"] = {**cfg.general, "output_mode": "paste"}
+    result = output.deliver("hello", cfg)
+    assert result.injected is True
+    # Recorded against the sequence number as it stood after the transcript was written.
+    assert desk.restores == [(desk.seq, 1.0)]
+
+
+def test_paste_writes_the_clipboard_sends_ctrl_v_and_keeps_it_there(cfg, desk):
     r = output.deliver("hello", cfg)
     assert (r.mode, r.injected) == ("paste", True)
     assert desk.clipboard == "hello "  # trailing space, as on Linux
     assert desk.chords == ["ctrl+v"]
-    assert desk.restores == [(42, 1.0)]  # only if nothing is copied after the transcript
-
-
-def test_restore_can_be_switched_off(cfg, desk):
-    cfg.output["restore_clipboard"] = False
-    output.deliver("hello", cfg)
+    # No restore by default: the transcript stays on the clipboard so it can be pasted again.
     assert desk.restores == []
+
+
+def test_delivery_into_a_console_uses_the_terminal_chord(cfg, desk):
+    """What the CI runner itself is, and what caught this: Ctrl+V does nothing in conhost."""
+    desk.window_class = "ConsoleWindowClass"
+    desk.exe = "C:\\Windows\\System32\\cmd.exe"
+    result = output.deliver("hello", cfg)
+    assert result.injected is True
+    assert desk.chords == [cfg.output["terminal_paste_chord"]]
+
+
+def test_restore_can_be_switched_on(cfg, desk):
+    cfg.output["restore_clipboard"] = True
+    output.deliver("hello", cfg)
+    assert desk.restores == [(desk.seq, 1.0)]
 
 
 def test_clipboard_mode_never_sends_keys(cfg, desk):
@@ -101,9 +125,25 @@ def test_restore_only_when_nothing_new_was_copied(monkeypatch):
     restored = []
     monkeypatch.setattr(clipboard, "restore", lambda saved: restored.append(saved) or True)
     monkeypatch.setattr(clipboard, "sequence", lambda: 7)
-    assert clipboard._restore_if_unchanged([(13, b"x")], 7) is True
-    assert clipboard._restore_if_unchanged([(13, b"y")], 6) is False
+    # Something took the transcript, so the clipboard no longer holds it: safe to restore.
+    monkeypatch.setattr(clipboard, "get_text", lambda: "whatever the app put there")
+    assert clipboard._restore_if_unchanged([(13, b"x")], 7, "the transcript") is True
+    assert clipboard._restore_if_unchanged([(13, b"y")], 6, "the transcript") is False
     assert restored == [[(13, b"x")]]
+
+
+def test_the_restore_never_takes_the_transcript_off_the_clipboard(monkeypatch):
+    """The bug Erik hit: pasting does not change the clipboard sequence number, so the sequence
+    check alone was true after every paste — delivered or silently dropped — and one second later
+    the transcript was replaced by whatever had been there before."""
+    restored = []
+    monkeypatch.setattr(clipboard, "restore", lambda saved: restored.append(saved) or True)
+    monkeypatch.setattr(clipboard, "sequence", lambda: 7)
+    # Nothing consumed it: the transcript is still sitting on the clipboard.
+    monkeypatch.setattr(clipboard, "get_text", lambda: "the transcript")
+
+    assert clipboard._restore_if_unchanged([(13, b"old")], 7, "the transcript") is False
+    assert restored == [], "a transcript nobody has taken must stay where it can be pasted"
 
 
 def test_last_copy_uses_the_windows_clipboard(cfg, desk):
@@ -128,8 +168,13 @@ def test_real_clipboard_round_trip_and_restore():
         saved = clipboard.snapshot()
         assert clipboard.set_text("something else")
         seq = clipboard.sequence()
-        assert clipboard._restore_if_unchanged(saved, seq)
+        # "a transcript" is not what is on the clipboard, so something took it: restore allowed.
+        assert clipboard._restore_if_unchanged(saved, seq, "a transcript")
         assert clipboard.get_text() == "tacheles ✓ grüße привет"
+        # And the guard the other way round: the transcript itself is left alone.
+        assert clipboard.set_text("a transcript")
+        assert not clipboard._restore_if_unchanged(saved, clipboard.sequence(), "a transcript")
+        assert clipboard.get_text() == "a transcript"
     finally:
         if before:
             clipboard.restore(before)
@@ -183,7 +228,7 @@ def test_tray_notifier_follows_a_dictation(cfg):
     n.transcribing(3.2)
     n.done("hello world", 3.2, "paste")
     assert [s for s, _ in tray.states] == ["recording", "transcribing", "done"]
-    assert "Pasted: hello world" in tray.states[-1][1]
+    assert "Pasted and copied: hello world" in tray.states[-1][1]
     assert tray.toasts == []  # a normal dictation leaves nothing in the notification centre
 
 
@@ -209,6 +254,9 @@ class FakeUser32:
 
     def MapVirtualKeyW(self, vk, _kind):  # noqa: N802 - the Win32 name
         return vk
+
+    def GetForegroundWindow(self):  # noqa: N802
+        return 0  # no focused window, so no target checks interfere
 
     def SendInput(self, count, array, _size):  # noqa: N802
         for i in range(count):
@@ -274,3 +322,64 @@ def test_deliver_pastes_through_the_real_chord_builder(win32, monkeypatch):
     assert result.injected is True, result.detail
     assert win32.sent, "no key events reached SendInput"
     assert win32.sent[0][0] == 0x11  # Ctrl down first
+
+
+# ----------------------------------------------------- choosing a chord, and refusing to paste
+
+
+class FakeWindows:
+    """A focused window, as GetForegroundWindow and friends would report it."""
+
+    def __init__(self, window_class="Notepad", exe="C:\\Windows\\notepad.exe", openable=True):
+        self.window_class = window_class
+        self.exe = exe
+        self.openable = openable
+
+    def install(self, monkeypatch):
+        monkeypatch.setattr(
+            clipboard,
+            "foreground_target",
+            lambda: (self.window_class, self.exe if self.openable else ""),
+        )
+
+
+def test_a_terminal_gets_the_terminal_chord(cfg, desk, monkeypatch):
+    """Ctrl+V does nothing in a console host, which looks exactly like being blocked."""
+    FakeWindows("ConsoleWindowClass", "C:\\Windows\\System32\\cmd.exe").install(monkeypatch)
+    assert clipboard.chord_for_target(cfg) == cfg.output["terminal_paste_chord"]
+
+
+def test_an_ordinary_window_gets_the_ordinary_chord(cfg, desk, monkeypatch):
+    FakeWindows("Notepad").install(monkeypatch)
+    assert clipboard.chord_for_target(cfg) == cfg.output["paste_chord"]
+
+
+def test_windows_terminal_is_recognised(cfg, desk, monkeypatch):
+    FakeWindows("CASCADIA_HOSTING_WINDOW_CLASS").install(monkeypatch)
+    assert clipboard.chord_for_target(cfg) == cfg.output["terminal_paste_chord"]
+
+
+def test_no_focused_window_falls_back_to_the_configured_chord(cfg, desk, monkeypatch):
+    monkeypatch.setattr(clipboard, "foreground_target", lambda: None)
+    assert clipboard.chord_for_target(cfg) == cfg.output["paste_chord"]
+    assert clipboard.target_is_unreachable() == ""
+
+
+def test_a_window_that_cannot_be_opened_is_called_out(monkeypatch):
+    """A process at a higher integrity level: SendInput reports success and Windows discards the
+    keys, so this has to be noticed before they are sent rather than inferred afterwards."""
+    FakeWindows("Notepad", openable=False).install(monkeypatch)
+    why = clipboard.target_is_unreachable()
+    assert "administrator" in why
+
+
+def test_delivery_into_an_unreachable_window_keeps_the_transcript(cfg, desk, monkeypatch):
+    FakeWindows("Notepad", openable=False).install(monkeypatch)
+    cfg.data["general"] = {**cfg.general, "output_mode": "paste"}
+
+    result = output.deliver("the words", cfg)
+    assert result.injected is False
+    assert result.mode == "clipboard"
+    assert "Ctrl+V yourself" in result.detail
+    assert desk.clipboard.startswith("the words")
+    assert desk.chords == [], "no keys should have been sent at all"

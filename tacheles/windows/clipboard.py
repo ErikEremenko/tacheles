@@ -127,6 +127,12 @@ def _api() -> SimpleNamespace:
             wintypes.HWND,
         ),
         (user32, "DestroyWindow"): ((wintypes.HWND,), wintypes.BOOL),
+        (user32, "GetForegroundWindow"): ((), wintypes.HWND),
+        (user32, "GetClassNameW"): ((wintypes.HWND, wintypes.LPWSTR, ctypes.c_int), ctypes.c_int),
+        (user32, "GetWindowThreadProcessId"): (
+            (wintypes.HWND, ctypes.POINTER(wintypes.DWORD)),
+            wintypes.DWORD,
+        ),
         (user32, "GetAsyncKeyState"): ((ctypes.c_int,), ctypes.c_short),
         (user32, "MapVirtualKeyW"): ((wintypes.UINT, wintypes.UINT), wintypes.UINT),
         (user32, "SendInput"): (
@@ -138,6 +144,15 @@ def _api() -> SimpleNamespace:
         (kernel32, "GlobalUnlock"): ((wintypes.HGLOBAL,), wintypes.BOOL),
         (kernel32, "GlobalSize"): ((wintypes.HGLOBAL,), ctypes.c_size_t),
         (kernel32, "GlobalFree"): ((wintypes.HGLOBAL,), wintypes.HGLOBAL),
+        (kernel32, "OpenProcess"): (
+            (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD),
+            wintypes.HANDLE,
+        ),
+        (kernel32, "QueryFullProcessImageNameW"): (
+            (wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)),
+            wintypes.BOOL,
+        ),
+        (kernel32, "CloseHandle"): ((wintypes.HANDLE,), wintypes.BOOL),
     }
     for (lib, name), (argtypes, restype) in sigs.items():
         fn = getattr(lib, name)
@@ -356,22 +371,124 @@ def type_text(text: str, delay_ms: int = 4) -> bool:
     return True
 
 
+# --------------------------------------------------------------------------- the target
+
+
+#: Window classes that want Ctrl+Shift+V rather than Ctrl+V. Windows Terminal takes both these
+#: days, but conhost and the PuTTY family do not, and a chord that does nothing is indistinguishable
+#: from a chord that was blocked.
+TERMINAL_CLASSES = (
+    "consolewindowclass",  # conhost: cmd.exe, powershell.exe in a classic console
+    "cascadia_hosting_window_class",  # Windows Terminal
+    "putty",
+    "mintty",
+)
+
+
+def foreground_target() -> tuple[str, str] | None:
+    """(window class, executable path) of the window a paste would go to, or None.
+
+    `tacheles paste-target` and `doctor` print this. On Linux the GNOME extension supplies the
+    same thing; here it comes straight from the window manager, which is simpler and always
+    available.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        api = _api()
+    except OSError:
+        return None
+    hwnd = api.user32.GetForegroundWindow()
+    if not hwnd:
+        return None
+    buffer = ctypes.create_unicode_buffer(256)
+    api.user32.GetClassNameW(hwnd, buffer, len(buffer))
+    cls = buffer.value
+
+    pid = wintypes.DWORD()
+    api.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    exe = ""
+    # PROCESS_QUERY_LIMITED_INFORMATION: enough for the path, and allowed against a process at a
+    # higher integrity level, which PROCESS_QUERY_INFORMATION is not.
+    handle = api.kernel32.OpenProcess(0x1000, False, pid.value)
+    if handle:
+        try:
+            size = wintypes.DWORD(260)
+            path = ctypes.create_unicode_buffer(size.value)
+            if api.kernel32.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size)):
+                exe = path.value
+        finally:
+            api.kernel32.CloseHandle(handle)
+    return cls, exe
+
+
+def target_is_unreachable() -> str:
+    """Why a synthesised paste would not arrive at the focused window, or "".
+
+    A window belonging to a process this one cannot even open is running at a higher integrity
+    level. Windows then discards synthesised input sent to it — SendInput reports success and
+    nothing happens, which is the failure this function exists to name.
+    """
+    target = foreground_target()
+    if target is None:
+        return ""
+    cls, exe = target
+    if not exe:
+        return (
+            f"the focused window ({cls or 'unknown'}) belongs to a process this one cannot open, "
+            "which usually means it is running as administrator; Windows does not deliver "
+            "synthesised keys to those"
+        )
+    return ""
+
+
+def chord_for_target(cfg) -> str:
+    """The paste chord for the focused window: terminals want a different one."""
+    chord = str(cfg.output.get("paste_chord", "ctrl+v"))
+    target = foreground_target()
+    if target is None:
+        return chord
+    cls = (target[0] or "").lower()
+    if any(name in cls for name in TERMINAL_CLASSES):
+        return str(cfg.output.get("terminal_paste_chord", "ctrl+shift+v"))
+    return chord
+
+
 # --------------------------------------------------------------------------- delivery
 
 
-def _restore_if_unchanged(saved: list[tuple[int, bytes]], seq: int) -> bool:
-    """Put the old clipboard back, unless something has been copied since the transcript was."""
+def _restore_if_unchanged(saved: list[tuple[int, bytes]], seq: int, ours: str) -> bool:
+    """Put the old clipboard back, if and only if the transcript is no longer needed there.
+
+    Two conditions, and the second is the one that was missing. The sequence number must be
+    unchanged, so nothing else has been copied over the transcript — and the clipboard must no
+    longer hold the transcript, which means something has taken it.
+
+    Pasting does not change the sequence number: Ctrl+V reads the clipboard, it does not write to
+    it. So the first condition alone was true after every paste, successful or not, and the
+    restore replaced the transcript a second later. With the paste delivered that merely made it
+    unpasteable a second time; with the paste silently dropped — a terminal that wanted a
+    different chord, an elevated window Windows refuses to deliver to — the transcript was in no
+    application and no longer on the clipboard, and the user had been told it worked.
+    """
     if sequence() != seq:
+        return False
+    if (get_text() or "").rstrip("\n") == ours.rstrip("\n"):
+        # Still there, so nothing consumed it. Leave it: a transcript on the clipboard can be
+        # pasted by hand, and one that has been replaced cannot be got back.
         return False
     return restore(saved)
 
 
-def _schedule_restore(saved: list[tuple[int, bytes]], seq: int, delay_s: float) -> None:
+def _schedule_restore(
+    saved: list[tuple[int, bytes]], seq: int, delay_s: float, ours: str = ""
+) -> None:
     # Not a daemon thread: `tacheles retry` exits right after delivering, and must not take the
     # restore down with it.
     def later() -> None:
         time.sleep(delay_s)
-        _restore_if_unchanged(saved, seq)
+        _restore_if_unchanged(saved, seq, ours)
 
     threading.Thread(target=later, name="tacheles-clipboard-restore").start()
 
@@ -413,7 +530,15 @@ def deliver(text: str, cfg):
             return DeliveryResult("type", True, "typed with SendInput")
         return DeliveryResult("clipboard", False, "typing failed; text is on the clipboard")
 
-    chord = str(cfg.output.get("paste_chord", "ctrl+v"))
+    # Asked before the keys go out, because afterwards SendInput reports success either way.
+    if unreachable := target_is_unreachable():
+        return DeliveryResult(
+            "clipboard", False, f"text is on the clipboard — press Ctrl+V yourself. {unreachable}"
+        )
+
+    # Terminals want a different chord, and a chord that does nothing looks exactly like one that
+    # was blocked. On Linux the GNOME extension decides this; here the window manager does.
+    chord = chord_for_target(cfg)
     seq = sequence()
     if not send_chord(chord):
         return DeliveryResult(
@@ -421,8 +546,11 @@ def deliver(text: str, cfg):
         )
     if saved:
         delay = max(0, int(cfg.output.get("restore_delay_ms", 1000))) / 1000
-        _schedule_restore(saved, seq, delay)
+        _schedule_restore(saved, seq, delay, ours=text)
         return DeliveryResult(
-            "paste", True, f"pasted with {chord}; previous clipboard back in {delay:.1f}s"
+            "paste",
+            True,
+            f"pasted with {chord}; the previous clipboard returns in {delay:.1f}s only if "
+            "something took the transcript",
         )
-    return DeliveryResult("paste", True, f"pasted with {chord}")
+    return DeliveryResult("paste", True, f"pasted with {chord}; transcript stays on the clipboard")

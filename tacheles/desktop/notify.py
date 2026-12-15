@@ -63,7 +63,14 @@ class TrayNotifier(Notifier):
         self.tray.show("transcribing", f"Transcribing {seconds:.1f}s of audio")
 
     def done(self, text: str, seconds: float, mode: str) -> None:
-        label = {"clipboard": "Copied", "paste": "Pasted", "type": "Typed"}.get(mode, "Ready")
+        # "and copied" because the question people actually ask is whether they can paste it
+        # again themselves. They can: the transcript stays on the clipboard unless something
+        # takes it and restore_clipboard is on.
+        label = {
+            "clipboard": "Copied",
+            "paste": "Pasted and copied",
+            "type": "Typed and copied",
+        }.get(mode, "Ready")
         snippet = text if self.show_text else f"{len(text)} characters"
         self.tray.show("done", f"{label}: {snippet}")
         self._cue("done")
