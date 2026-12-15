@@ -67,6 +67,13 @@ unlocked with your login password.
 
 Lookup takes about 23 ms, so it costs nothing noticeable per dictation.
 
+On Windows the same place is Windows Credential Manager. `tacheles setup`, which the installer
+runs, prompts without echoing, checks the key with one call to the API, and stores it as a
+generic credential named `tacheles` (Control Panel > Credential Manager > Windows Credentials),
+kept on that machine rather than roaming with a domain profile. There is no plain-file option on
+Windows. The environment variable and `api_key_command` (in `%APPDATA%\tacheles\config.toml`) work
+there as described here, and the environment variable still wins.
+
 ### 3. A secret manager, if you already use one
 
 Set `api_key_command` in `~/.config/tacheles/config.toml`. Its stdout is used as the key, so any

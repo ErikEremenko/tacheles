@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Windows support. `irm https://raw.githubusercontent.com/ErikEremenko/tacheles/main/install.ps1 | iex`
+  installs a self-contained `tacheles.exe` per user, with no administrator rights and no Python,
+  adds Start-menu and Startup shortcuts, and runs `tacheles setup`, which asks for the OpenAI key
+  once, checks it with one API call and keeps it in Windows Credential Manager. `tacheles run`
+  then listens for Ctrl+Alt+Space (configurable under `[hotkeys]`), records through PortAudio
+  with the Linux device rules, pastes with Ctrl+V and puts the previous clipboard back, and shows
+  its state as tones and a tray icon. Built and tested on GitHub's Windows runners with the
+  devices faked; not yet run on real hardware.
+- Config, profiles, aliases and the review queue are read as UTF-8 whatever the locale. Windows
+  defaults to cp1252, on which the em dash in the `config init` template was a crash.
 - Every recording is saved to `~/.local/share/tacheles/recordings` before anything can reject it,
   and kept after a failure, a cancel, or a recorder that exited on its own. Until now the audio was
   deleted on every outcome, so a take rejected as silence, or one whose upload failed, was lost.

@@ -10,6 +10,10 @@ Thanks for helping out. tacheles is a small, dependency-light tool; please keep 
   This keeps the install trivial and avoids compiled dependencies.
 - **Every external binary is optional.** If a tool is missing, degrade gracefully and say so in
   `tacheles doctor`, and never crash.
+- **Windows is the exception to shelling out**, because it has no recorder, clipboard tool or
+  shortcut runner to call. `tacheles/windows/` uses sounddevice, pynput, pystray and keyring,
+  which only Windows installs, imports them inside the functions that need them, and is tested on
+  any OS with them faked (`tests/winfakes.py`).
 - **No network in tests.** The OpenAI client is mocked. `pytest` must pass on a headless runner
   with no audio device.
 
