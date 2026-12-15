@@ -142,7 +142,7 @@ def fake_coreaudio(monkeypatch, on_macos):
     from macfakes import FakeCoreAudio
 
     builtin = "MacBook Pro Microphone"
-    airpods = "Erik's AirPods Pro"
+    airpods = "AirPods Pro"
     pa = FakeCoreAudio(
         inputs=[airpods, builtin, "BlackHole 2ch"],
         default=airpods,

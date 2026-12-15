@@ -22,6 +22,7 @@ from . import (
     host,
     keep,
     keys,
+    network,
     output,
     session,
     transcribe,
@@ -885,6 +886,88 @@ def cmd_setup(args, cfg: Config) -> int:
     return plat_setup.run(cfg, replace=args.replace, start=not args.no_start)
 
 
+def cmd_network(args, cfg: Config) -> int:
+    """Check, layer by layer, whether this machine can reach the transcription API.
+
+    Written for the case the layers matter: on a machine behind a corporate proxy, "Connection
+    error" is the same message whether the name does not resolve, the port is blocked, the proxy
+    refused, or the certificate was rejected — and each has a different answer.
+    """
+    if args.set_proxy is not None:
+        value = args.set_proxy.strip()
+        path = cfg_module.set_value("network", "proxy", value)
+        print(f"{'set' if value else 'cleared'} [network] proxy in {path}")
+        print("Restart the background app for it to take effect: tacheles run")
+        return 0
+    if args.set_ca is not None:
+        value = args.set_ca.strip()
+        if value and not Path(value).expanduser().is_file():
+            return _err(f"no such file: {value}")
+        path = cfg_module.set_value("network", "ca_bundle", value)
+        print(f"{'set' if value else 'cleared'} [network] ca_bundle in {path}")
+        print("Restart the background app for it to take effect: tacheles run")
+        return 0
+
+    settings = network.settings(cfg)
+    host, port = network.api_host(cfg)
+    print("Settings")
+    if settings.configured:
+        for line in settings.summary():
+            print(f"  {doctor.OK} {line}")
+    else:
+        print(f"  {doctor.OK} none — a direct connection is expected")
+    print(f"  {doctor.OK} talking to {host}:{port}")
+
+    print("\nConnection")
+    ok, detail = network.resolve_host(host)
+    print(f"  {doctor.OK if ok else doctor.BAD} DNS {host}", f"— {detail}" if detail else "")
+    if not ok:
+        print(f"\n  {doctor.BAD} the name does not resolve, which is DNS rather than a firewall.")
+        print("  On a VPN this usually means the VPN's DNS is not being used.")
+        return 1
+
+    # Through a proxy, the proxy is the only host this machine actually connects to.
+    if settings.proxy:
+        from urllib.parse import urlparse
+
+        proxy = urlparse(settings.proxy)
+        p_host = proxy.hostname or ""
+        p_port = proxy.port or (443 if proxy.scheme == "https" else 8080)
+        reached, detail = network.connect(p_host, p_port)
+        print(f"  {doctor.OK if reached else doctor.BAD} TCP proxy {p_host}:{p_port} — {detail}")
+        if not reached:
+            print(f"\n  {doctor.BAD} the proxy itself cannot be reached; check the address.")
+            return 1
+    else:
+        reached, detail = network.connect(host, port)
+        print(f"  {doctor.OK if reached else doctor.BAD} TCP {host}:{port} — {detail}")
+        if not reached:
+            print(f"\n  {doctor.BAD} {host}:{port} is not reachable from this machine.")
+            print("  If this network uses a proxy, set it and try again:")
+            print("      tacheles network --set-proxy http://proxy.example.com:8080")
+            print("  Your browser's proxy settings, or your IT department, will have the address.")
+            print("  If there is no proxy, this network is blocking the API outright; see")
+            print("  docs/NETWORK.md for what can be done about that.")
+            return 1
+
+    print("\nAPI")
+    if transcribe.using_local(cfg):
+        print(f"  {doctor.OK} the local backend is configured; no API call to make")
+        return 0
+    try:
+        client = transcribe.get_client(cfg)
+        models = transcribe.transcription_models(client)
+    except transcribe.MissingCredentials as exc:
+        print(f"  {doctor.WARN} {exc}")
+        return 1
+    except Exception as exc:  # noqa: BLE001 - the point is to explain whatever came back
+        print(f"  {doctor.BAD} {str(exc)[:160]}")
+        print(f"\n  next step: {network.diagnose(exc, cfg)}")
+        return 1
+    print(f"  {doctor.OK} reached, {len(models)} transcription model(s) available")
+    return 0
+
+
 def cmd_config(args, cfg: Config) -> int:
     if args.action == "path":
         print(config_path())
@@ -1139,6 +1222,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     add("doctor", cmd_doctor, "check the whole setup and explain any problems")
     add("models", cmd_models, "list transcription models available to your key")
+
+    sp = add("network", cmd_network, "check whether this machine can reach the API, step by step")
+    sp.add_argument(
+        "--set-proxy",
+        metavar="URL",
+        help='the proxy this network requires, e.g. http://proxy.example.com:8080 ("" clears it)',
+    )
+    sp.add_argument(
+        "--set-ca",
+        metavar="FILE",
+        help='root certificate of a proxy that inspects HTTPS ("" clears it)',
+    )
 
     sp = add("mics", cmd_mics, "list microphones and show which ones actually work")
     sp.add_argument("--set", metavar="DEVICE", help="builtin | default | a node name or label")

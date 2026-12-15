@@ -1,0 +1,236 @@
+"""How tacheles reaches the transcription API: proxies, and the certificates it will trust.
+
+Most machines need nothing here. Two do not:
+
+* **A machine whose internet goes through a proxy.** httpx reads HTTPS_PROXY from the
+  environment by itself, which is why `tacheles setup` works in a terminal where that variable is
+  exported. The background app is started by the Startup shortcut on Windows or a LaunchAgent on
+  macOS, neither of which inherits a variable exported in a shell profile, so the hotkey then
+  fails while the terminal keeps saying everything is fine. `[network] proxy` is read by whatever
+  process makes the request, so it works in both.
+
+* **A machine whose TLS is inspected.** A proxy that opens HTTPS presents its own root
+  certificate, which is not in the bundle Python trusts, so every request fails with a
+  certificate error no amount of proxy configuration fixes. `[network] ca_bundle` points at the
+  certificate the machine's own administrators installed.
+
+This is about working *with* what a network requires, not around it. If api.openai.com is blocked
+outright rather than proxied, no setting here changes that: see docs/NETWORK.md.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from .config import Config
+
+#: The environment variables httpx honours by itself, in the order it prefers them.
+PROXY_VARS = ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
+#: Where Python and OpenSSL look for a certificate bundle, if told to.
+CA_VARS = ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE")
+
+
+@dataclass(frozen=True)
+class Settings:
+    proxy: str = ""
+    proxy_origin: str = ""  # "config", an environment variable's name, or "" for none
+    ca_bundle: str = ""
+    ca_origin: str = ""
+    verify: bool = True
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.proxy or self.ca_bundle) or not self.verify
+
+    def summary(self) -> list[str]:
+        """One line per setting that is actually doing something, for `doctor`."""
+        lines = []
+        if self.proxy:
+            lines.append(f"proxy {_redact(self.proxy)} (from {self.proxy_origin})")
+        if self.ca_bundle:
+            lines.append(f"CA bundle {self.ca_bundle} (from {self.ca_origin})")
+        if not self.verify:
+            lines.append("certificate checks are OFF")
+        return lines
+
+
+def _redact(url: str) -> str:
+    """A proxy URL without the password, which people do put in them."""
+    if "@" not in url:
+        return url
+    scheme, _, rest = url.partition("://")
+    credentials, _, host = rest.rpartition("@")
+    user = credentials.split(":")[0]
+    return f"{scheme}://{user}:***@{host}" if scheme else f"{user}:***@{host}"
+
+
+def settings(cfg: Config) -> Settings:
+    """What this machine should use, config first and the environment as a fallback.
+
+    The config wins because it is the only one the background app can rely on seeing. The
+    environment is still read so that a machine already set up for a proxy needs no new config.
+    """
+    network = cfg.data.get("network", {})
+
+    proxy = str(network.get("proxy") or "").strip()
+    proxy_origin = "[network] proxy" if proxy else ""
+    if not proxy:
+        for var in PROXY_VARS:
+            if value := os.environ.get(var, "").strip():
+                proxy, proxy_origin = value, f"${var}"
+                break
+
+    ca = str(network.get("ca_bundle") or "").strip()
+    ca_origin = "[network] ca_bundle" if ca else ""
+    if not ca:
+        for var in CA_VARS:
+            if value := os.environ.get(var, "").strip():
+                ca, ca_origin = value, f"${var}"
+                break
+    if ca and not Path(ca).expanduser().is_file():
+        ca, ca_origin = "", ""  # a path that is not there would fail every request
+
+    return Settings(
+        proxy=proxy,
+        proxy_origin=proxy_origin,
+        ca_bundle=str(Path(ca).expanduser()) if ca else "",
+        ca_origin=ca_origin,
+        verify=bool(network.get("verify_tls", True)),
+    )
+
+
+def http_client(cfg: Config, timeout: float):
+    """An HTTP client for the OpenAI SDK, or None when the defaults will do.
+
+    None rather than a client configured with nothing: the SDK's own default has connection
+    pooling and retry behaviour tuned for it, and there is no reason to replace that on the great
+    majority of machines that need none of this.
+    """
+    resolved = settings(cfg)
+    if not resolved.configured:
+        return None
+    try:
+        import httpx2 as httpx
+    except ImportError:  # pragma: no cover - httpx ships with the openai package
+        try:
+            import httpx
+        except ImportError:
+            return None
+
+    kwargs = {"timeout": timeout, "trust_env": True}
+    if resolved.proxy:
+        kwargs["proxy"] = resolved.proxy
+    if not resolved.verify:
+        kwargs["verify"] = False
+    elif resolved.ca_bundle:
+        kwargs["verify"] = resolved.ca_bundle
+    return httpx.Client(**kwargs)
+
+
+def export(cfg: Config) -> dict[str, str]:
+    """The settings as environment variables, for the subprocesses that are not the SDK.
+
+    `tacheles run` puts these into its own environment at startup. Not because the SDK needs them
+    — it is given the client above — but because anything else that makes a request inherits them,
+    and because a proxy only the config knows about would otherwise be invisible to a local
+    transcription server or a key-fetching command.
+    """
+    resolved = settings(cfg)
+    out: dict[str, str] = {}
+    if resolved.proxy and resolved.proxy_origin == "[network] proxy":
+        out["HTTPS_PROXY"] = resolved.proxy
+        out["https_proxy"] = resolved.proxy
+    if resolved.ca_bundle and resolved.ca_origin == "[network] ca_bundle":
+        out["SSL_CERT_FILE"] = resolved.ca_bundle
+        out["REQUESTS_CA_BUNDLE"] = resolved.ca_bundle
+    return out
+
+
+def apply(cfg: Config) -> dict[str, str]:
+    """Put `export` into os.environ. Returns what was set, for logging."""
+    values = export(cfg)
+    os.environ.update(values)
+    return values
+
+
+def diagnose(exc: BaseException, cfg: Config) -> str:
+    """Turn a connection failure into the next thing to try.
+
+    `tacheles doctor` and every failed dictation go through this, because "Connection error" on a
+    machine behind a corporate proxy is a dead end and "a proxy is configured but refused the
+    connection" is not.
+    """
+    text = f"{exc}".lower()
+    resolved = settings(cfg)
+    if "certificate" in text or "ssl" in text or "tlsv1" in text:
+        if resolved.ca_bundle:
+            return (
+                f"the certificate was rejected even with {resolved.ca_bundle}; "
+                "is that the right root certificate for this network?"
+            )
+        return (
+            "the certificate was rejected, which usually means this network inspects HTTPS. "
+            "Point [network] ca_bundle at your organisation's root certificate "
+            "(`tacheles config edit`)."
+        )
+    if resolved.proxy:
+        return (
+            f"could not get through the proxy at {_redact(resolved.proxy)} "
+            f"(set in {resolved.proxy_origin}); check the address, and whether it needs "
+            "credentials."
+        )
+    return (
+        "could not reach the API. If this network uses a proxy, set [network] proxy with "
+        "`tacheles config edit` — exporting HTTPS_PROXY in a shell does not reach the background "
+        "app. See docs/NETWORK.md."
+    )
+
+
+# --------------------------------------------------------------------------- checking
+
+
+def api_host(cfg: Config) -> tuple[str, int]:
+    """The host and port tacheles will actually talk to, following base_url if one is set."""
+    from urllib.parse import urlparse
+
+    if cfg.data.get("local", {}) and str(cfg.general.get("backend", "")).lower() == "local":
+        url = str(cfg.data.get("local", {}).get("base_url") or "")
+    else:
+        url = str(cfg.openai.get("base_url") or "") or "https://api.openai.com/v1"
+    parsed = urlparse(url)
+    port = parsed.port or (80 if parsed.scheme == "http" else 443)
+    return parsed.hostname or "api.openai.com", port
+
+
+def resolve_host(host: str) -> tuple[bool, str]:
+    """Does this name resolve? A failure here is DNS, not a firewall."""
+    import socket
+
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError as exc:
+        return False, str(exc)
+    addresses = sorted({info[4][0] for info in infos})
+    return True, ", ".join(addresses[:3])
+
+
+def connect(host: str, port: int, timeout: float = 5.0) -> tuple[bool, str]:
+    """Can a TCP connection be opened? This is what a firewall stops, and how it tells you.
+
+    A refusal is immediate and a drop times out, which is worth distinguishing: a network that
+    refuses is usually a proxy expecting to be used, and one that silently drops is usually a
+    filter deciding you may not go there.
+    """
+    import socket
+    import time
+
+    started = time.monotonic()
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True, f"{(time.monotonic() - started) * 1000:.0f} ms"
+    except TimeoutError:
+        return False, f"no answer within {timeout:.0f}s — the connection is being dropped"
+    except OSError as exc:
+        return False, f"{exc.strerror or exc}"

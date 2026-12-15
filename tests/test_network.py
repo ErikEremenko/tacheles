@@ -1,0 +1,160 @@
+"""Proxy and certificate settings: where they come from, and what they say when they fail."""
+
+import pytest
+
+from tacheles import network, transcribe
+from tacheles.config import load_config
+
+
+@pytest.fixture
+def clean_env(monkeypatch):
+    for var in network.PROXY_VARS + network.CA_VARS:
+        monkeypatch.delenv(var, raising=False)
+
+
+def test_a_machine_that_needs_nothing_gets_nothing(clean_env):
+    """The SDK's own client is left in place, which is what nearly every machine wants."""
+    cfg = load_config()
+    resolved = network.settings(cfg)
+    assert not resolved.configured
+    assert network.http_client(cfg, 10.0) is None
+    assert transcribe._transport(cfg, 10.0) == {}
+
+
+def test_the_config_is_read(clean_env):
+    cfg = load_config()
+    cfg.data["network"] = {"proxy": "http://proxy.corp:8080", "ca_bundle": "", "verify_tls": True}
+    resolved = network.settings(cfg)
+    assert resolved.proxy == "http://proxy.corp:8080"
+    assert resolved.proxy_origin == "[network] proxy"
+    assert network.http_client(cfg, 10.0) is not None
+
+
+def test_the_environment_is_read_when_the_config_is_empty(clean_env, monkeypatch):
+    """A machine already set up for a proxy should need no new configuration."""
+    monkeypatch.setenv("HTTPS_PROXY", "http://from-env:3128")
+    resolved = network.settings(load_config())
+    assert resolved.proxy == "http://from-env:3128"
+    assert resolved.proxy_origin == "$HTTPS_PROXY"
+
+
+def test_the_config_wins_over_the_environment(clean_env, monkeypatch):
+    """Because it is the only one the background app can rely on seeing."""
+    monkeypatch.setenv("HTTPS_PROXY", "http://from-env:3128")
+    cfg = load_config()
+    cfg.data["network"] = {"proxy": "http://from-config:8080"}
+    assert network.settings(cfg).proxy == "http://from-config:8080"
+
+
+def test_a_ca_bundle_that_is_not_there_is_ignored(clean_env, tmp_path):
+    """Handing httpx a path that does not exist fails every request, which is worse than none."""
+    cfg = load_config()
+    cfg.data["network"] = {"ca_bundle": str(tmp_path / "nope.pem")}
+    assert network.settings(cfg).ca_bundle == ""
+
+    real = tmp_path / "corp-root.pem"
+    real.write_text("-----BEGIN CERTIFICATE-----\n")
+    cfg.data["network"] = {"ca_bundle": str(real)}
+    assert network.settings(cfg).ca_bundle == str(real)
+
+
+def test_a_proxy_password_is_never_printed(clean_env):
+    cfg = load_config()
+    cfg.data["network"] = {"proxy": "http://erik:hunter2@proxy.corp:8080"}
+    summary = " ".join(network.settings(cfg).summary())
+    assert "hunter2" not in summary
+    assert "erik:***@proxy.corp:8080" in summary
+
+
+def test_export_only_passes_on_what_the_config_knows(clean_env, monkeypatch):
+    """A variable already in the environment is inherited anyway; re-exporting it is noise."""
+    cfg = load_config()
+    cfg.data["network"] = {"proxy": "http://proxy.corp:8080"}
+    assert network.export(cfg) == {
+        "HTTPS_PROXY": "http://proxy.corp:8080",
+        "https_proxy": "http://proxy.corp:8080",
+    }
+    monkeypatch.setenv("HTTPS_PROXY", "http://from-env:3128")
+    assert network.export(load_config()) == {}
+
+
+def test_apply_puts_the_config_into_this_process(clean_env, monkeypatch):
+    """What the agent does at startup, because launchd and Explorer hand it no proxy."""
+    cfg = load_config()
+    cfg.data["network"] = {"proxy": "http://proxy.corp:8080"}
+    network.apply(cfg)
+    import os
+
+    assert os.environ["HTTPS_PROXY"] == "http://proxy.corp:8080"
+
+
+def test_turning_verification_off_is_reported_as_such(clean_env):
+    cfg = load_config()
+    cfg.data["network"] = {"verify_tls": False}
+    resolved = network.settings(cfg)
+    assert resolved.configured and not resolved.verify
+    assert "certificate checks are OFF" in " ".join(resolved.summary())
+
+
+# --------------------------------------------------------------------------- diagnosis
+
+
+def test_a_certificate_error_points_at_the_ca_bundle(clean_env):
+    cfg = load_config()
+    advice = network.diagnose(
+        Exception("certificate verify failed: unable to get local issuer"), cfg
+    )
+    assert "ca_bundle" in advice and "inspects HTTPS" in advice
+
+
+def test_a_certificate_error_with_a_bundle_already_set_says_so(clean_env, tmp_path):
+    real = tmp_path / "corp.pem"
+    real.write_text("x")
+    cfg = load_config()
+    cfg.data["network"] = {"ca_bundle": str(real)}
+    advice = network.diagnose(Exception("SSL: CERTIFICATE_VERIFY_FAILED"), cfg)
+    assert "right root certificate" in advice
+
+
+def test_a_connection_error_behind_a_proxy_blames_the_proxy(clean_env):
+    cfg = load_config()
+    cfg.data["network"] = {"proxy": "http://erik:hunter2@proxy.corp:8080"}
+    advice = network.diagnose(Exception("Connection error"), cfg)
+    assert "proxy at" in advice
+    assert "hunter2" not in advice
+
+
+def test_a_connection_error_with_no_proxy_suggests_setting_one(clean_env):
+    advice = network.diagnose(Exception("Connection error"), load_config())
+    assert "[network] proxy" in advice
+    # And says why the obvious thing people try does not work for the hotkey.
+    assert "does not reach the background" in advice
+
+
+# --------------------------------------------------------------------------- layers
+
+
+def test_the_host_comes_from_base_url_when_one_is_set():
+    cfg = load_config()
+    assert network.api_host(cfg) == ("api.openai.com", 443)
+    cfg.data["openai"] = {**cfg.openai, "base_url": "https://relay.example.com:8443/v1"}
+    assert network.api_host(cfg) == ("relay.example.com", 8443)
+    cfg.data["openai"] = {**cfg.openai, "base_url": "http://192.168.1.5/v1"}
+    assert network.api_host(cfg) == ("192.168.1.5", 80)
+
+
+def test_a_name_that_does_not_resolve_is_reported_not_raised():
+    ok, detail = network.resolve_host("tacheles-does-not-exist.invalid")
+    assert ok is False and detail
+
+
+def test_localhost_resolves():
+    ok, detail = network.resolve_host("localhost")
+    assert ok is True and detail
+
+
+def test_a_closed_port_is_distinguished_from_a_dropped_connection():
+    """A refusal is a proxy expecting to be used; a timeout is a filter saying no."""
+    ok, detail = network.connect("127.0.0.1", 9, timeout=1.0)
+    assert ok is False
+    assert "within" not in detail  # refused immediately, not timed out

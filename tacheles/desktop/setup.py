@@ -42,8 +42,9 @@ def verify_key(cfg: Config, key: str) -> tuple[str, str]:
             return "ok", "accepted (a restricted key: it may not list models, which is fine)"
         if isinstance(cause, openai.APIConnectionError):
             return "unreachable", (
-                "Could not reach api.openai.com. If this network needs a proxy, set HTTPS_PROXY "
-                "and run tacheles setup again."
+                "Could not reach api.openai.com from this machine. Run `tacheles network` — it "
+                "checks DNS, the port and the certificate separately and says which one is the "
+                "problem. Do not just export HTTPS_PROXY: the background app does not inherit it."
             )
         return "unreachable", f"OpenAI answered with an error: {cause or exc}"
     return "ok", f"works, {len(models)} transcription models available"
@@ -72,11 +73,14 @@ def _ask_for_key(cfg: Config, ask, confirm, verify) -> str | None:
             print(f"  {BAD} {detail}")
             continue
         print(f"  {WARN} {detail}")
+        # Storing a key that could not be checked is usually right: the key is probably fine and
+        # the network is not, and storing it means the hotkeys and the icon still come up, so
+        # there is something to fix the network *with*. Hence [Y/n] rather than [y/N].
         try:
-            answer = confirm("  Store it anyway and check later with `tacheles doctor`? [y/N] ")
+            answer = confirm("  Store it anyway and sort the connection out after? [Y/n] ")
         except (EOFError, KeyboardInterrupt):
             return None
-        return key if answer.strip().lower().startswith("y") else None
+        return None if answer.strip().lower().startswith("n") else key
     return None
 
 

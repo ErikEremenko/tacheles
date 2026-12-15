@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import host
+from . import host, network
 from .config import Config, Profile, config_dir, write_private
 
 # Rough per-minute USD prices, used only for the optional cost readout in `tacheles history`.
@@ -235,6 +235,16 @@ def local_model(cfg: Config) -> str:
     return str(cfg.data.get("local", {}).get("model") or "whisper-1")
 
 
+def _transport(cfg: Config, timeout: float) -> dict:
+    """`http_client=...` when this machine needs a proxy or a private CA, otherwise nothing.
+
+    Passing nothing leaves the SDK's own client in place, which is what nearly every machine
+    wants; see network.py for why the two that do not cannot simply export HTTPS_PROXY.
+    """
+    client = network.http_client(cfg, timeout)
+    return {"http_client": client} if client is not None else {}
+
+
 def get_client(cfg: Config):
     """Build the API client.
 
@@ -249,11 +259,13 @@ def get_client(cfg: Config):
 
     if using_local(cfg):
         local = cfg.data.get("local", {})
+        timeout = float(local.get("timeout", 300))
         client = OpenAI(
             api_key=str(local.get("api_key") or "local"),
             base_url=str(local.get("base_url") or "http://127.0.0.1:8080/v1"),
-            timeout=float(local.get("timeout", 300)),
+            timeout=timeout,
             max_retries=int(cfg.openai.get("max_retries", 3)),
+            **_transport(cfg, timeout),
         )
         client._voxkey_key_origin = "local backend (no key needed)"  # noqa: SLF001
         return client
@@ -264,10 +276,12 @@ def get_client(cfg: Config):
         raise MissingCredentials(
             f"No OpenAI API key found. Run `{store}` to store one, or set OPENAI_API_KEY."
         )
+    timeout = float(cfg.openai.get("timeout", 120))
     kwargs = {
         "api_key": key,
-        "timeout": float(cfg.openai.get("timeout", 120)),
+        "timeout": timeout,
         "max_retries": int(cfg.openai.get("max_retries", 3)),
+        **_transport(cfg, timeout),
     }
     if base := cfg.openai.get("base_url"):
         kwargs["base_url"] = base

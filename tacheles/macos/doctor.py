@@ -153,6 +153,11 @@ def run(cfg: Config) -> int:
     problems += p
     warnings += w
 
+    lines, p, w = shared.network_section(cfg)
+    out += lines
+    problems += p
+    warnings += w
+
     lines, p, w = shared.transcription_section(cfg, key)
     out += lines
     problems += p

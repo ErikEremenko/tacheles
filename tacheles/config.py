@@ -54,6 +54,22 @@ DEFAULTS: dict[str, Any] = {
         # correction layers work identically either way.
         "backend": "openai",
     },
+    "network": {
+        # Almost every machine needs nothing here.
+        #
+        # proxy: the HTTP proxy this network requires, e.g. "http://proxy.company.com:8080".
+        # Set it here rather than exporting HTTPS_PROXY: the background app is started by the
+        # Startup shortcut or a LaunchAgent, which do not inherit a shell's environment, so a
+        # variable that makes `tacheles setup` work would leave every hotkey press failing.
+        # HTTPS_PROXY is still honoured when this is empty.
+        "proxy": "",
+        # ca_bundle: the root certificate of a proxy that inspects HTTPS. Without it every
+        # request fails with a certificate error. Your IT department can tell you the path; it is
+        # usually already installed on the machine.
+        "ca_bundle": "",
+        # Last resort, and a bad one: it makes the connection unauthenticated. Prefer ca_bundle.
+        "verify_tls": True,
+    },
     "local": {
         # Where your local transcription server listens. whisper.cpp's `whisper-server`
         # defaults to :8080, faster-whisper-server and Speaches to :8000.

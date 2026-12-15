@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 
-from . import audio, correct, host, keys, output, transcribe
+from . import audio, correct, host, keys, network, output, transcribe
 from .config import Config, config_path, list_profiles, resolve_profile, runtime_dir
 
 OK, WARN, BAD = "✓", "!", "✗"
@@ -101,6 +101,24 @@ def run(cfg: Config) -> int:
         out.append(_line(WARN, "no ffmpeg", "long clips upload as raw WAV (slower)"))
 
     out.append("")
+    out.append("Network")
+    net = network.settings(cfg)
+    if not net.configured:
+        out.append(_line(OK, "direct connection", "no proxy or custom certificate needed"))
+    else:
+        for line in net.summary():
+            out.append(_line(OK, line))
+        if not net.verify:
+            warnings += 1
+            out.append(
+                _line(
+                    WARN,
+                    "certificate checks are off",
+                    "encrypted but unauthenticated; prefer [network] ca_bundle",
+                )
+            )
+
+    out.append("")
     out.append("Transcription backend")
     if transcribe.using_local(cfg):
         url = cfg.data.get("local", {}).get("base_url", "")
@@ -146,6 +164,7 @@ def run(cfg: Config) -> int:
         except Exception as exc:  # noqa: BLE001
             problems += 1
             out.append(_line(BAD, "could not reach the API", str(exc)[:120]))
+            out.append(_line(BAD, "next step", network.diagnose(exc, cfg)))
     else:
         out.append(_line(WARN, "skipped", "no API key to check with"))
 

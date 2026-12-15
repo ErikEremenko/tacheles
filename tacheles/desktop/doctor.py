@@ -10,7 +10,7 @@ these knowing anything about the report they land in.
 
 from __future__ import annotations
 
-from .. import correct, transcribe
+from .. import correct, network, transcribe
 from ..config import Config, config_path, list_profiles, resolve_profile
 from ..doctor import BAD, OK, WARN, _line, _probe_local
 
@@ -34,6 +34,27 @@ def credentials_section(cfg: Config, store, store_label: str) -> tuple[list[str]
         warnings += 1
         out.append(_line(WARN, f"{store_label} unavailable", "keys cannot be stored"))
     return out, problems, warnings, key or ""
+
+
+def network_section(cfg: Config) -> Section:
+    """What this machine needs to reach the internet, and where each setting came from."""
+    out = ["", "Network"]
+    resolved = network.settings(cfg)
+    if not resolved.configured:
+        return out + [_line(OK, "direct connection", "no proxy or custom certificate needed")], 0, 0
+    warnings = 0
+    for line in resolved.summary():
+        out.append(_line(OK, line))
+    if not resolved.verify:
+        warnings += 1
+        out.append(
+            _line(
+                WARN,
+                "certificate checks are off",
+                "the connection is encrypted but unauthenticated; prefer [network] ca_bundle",
+            )
+        )
+    return out, 0, warnings
 
 
 def transcription_section(cfg: Config, key: str) -> Section:
@@ -60,10 +81,8 @@ def transcription_section(cfg: Config, key: str) -> Section:
             out.append(_line(OK, f"{len(models)} transcription models visible"))
         except Exception as exc:  # noqa: BLE001
             problems += 1
-            detail = str(exc)[:120]
-            if "reach" in detail or "Connection" in detail:
-                detail += " (behind a proxy? set HTTPS_PROXY)"
-            out.append(_line(BAD, "could not reach the API", detail))
+            out.append(_line(BAD, "could not reach the API", str(exc)[:120]))
+            out.append(_line(BAD, "next step", network.diagnose(exc, cfg)))
     else:
         warnings += 1
         out.append(_line(WARN, "skipped", "no API key to check with"))

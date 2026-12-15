@@ -15,7 +15,7 @@ from tacheles.macos import audio as mac_audio
         ("MacBook Air Microphone", "builtin"),
         ("Built-in Microphone", "builtin"),
         ("iMac Microphone", "builtin"),
-        ("Erik's AirPods Pro", "bluetooth"),
+        ("AirPods Pro", "bluetooth"),
         ("Beats Studio Buds", "bluetooth"),
         ("Bose QuietComfort 45", "bluetooth"),
         ("Logitech BRIO", "usb"),
@@ -34,7 +34,7 @@ def test_classify_reads_a_macs_device_names(name, kind):
 def test_an_iphone_offered_by_continuity_is_not_the_builtin_microphone():
     """It works, but "record from the built-in microphone" does not mean "use my phone"."""
     assert mac_audio.classify("iPhone Microphone") == "other"
-    assert mac_audio.classify("Erik's iPhone Microphone") == "other"
+    assert mac_audio.classify("Jamie's iPhone Microphone") == "other"
 
 
 def test_builtin_is_preferred_over_the_airpods_that_hold_the_default(fake_coreaudio):

@@ -46,9 +46,12 @@ else
   If no release has $asset yet, download one from a build and set TACHELES_BIN, see the top of this script."
 fi
 
-# Downloaded files carry a "came from the internet" mark, and Gatekeeper refuses to open an
-# unsigned one at all. This binary was fetched on purpose, by this script, which the user ran.
-# It is not notarised, so this is the only check being skipped.
+# A downloaded file carries a "came from the internet" mark, and Gatekeeper refuses to open an
+# unsigned one at all. Clearing that mark is said out loud rather than done quietly: it is the
+# one macOS check this installer skips, and on a managed machine it is a thing worth knowing
+# you have done. Nothing else about the binary is changed, and you can check it yourself with
+# `shasum -a 256` against the release.
+say "  clearing the download's quarantine flag (the binary is not notarised)"
 xattr -d com.apple.quarantine "$new" 2>/dev/null || true
 chmod +x "$new"
 mv -f "$new" "$exe"

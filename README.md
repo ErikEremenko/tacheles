@@ -216,9 +216,11 @@ Worth knowing before you use it on a work machine:
 - **No spell checker.** On Linux, hunspell decides whether an unfamiliar word may be corrected
   automatically. There is none on Windows, so those corrections are only suggested for `tacheles
   review`; your own aliases and the built-in ones still apply automatically.
-- **Behind a corporate proxy**, set `HTTPS_PROXY`. A fixed proxy from the Windows settings is also
-  picked up, one configured by a PAC script is not, and `tacheles doctor` says when
-  api.openai.com cannot be reached.
+- **Behind a corporate proxy**, run `tacheles network` — it checks the name, the port, the proxy
+  and the certificate separately and names the one that failed. Set the proxy with
+  `tacheles network --set-proxy`, not by exporting `HTTPS_PROXY`: the Startup shortcut does not
+  inherit a shell's environment, so that makes setup succeed and every hotkey press fail. See
+  [docs/NETWORK.md](docs/NETWORK.md).
 
 Status: built and unit-tested on GitHub's Windows runners, with the microphone and keyboard faked
 because the runners have neither. It has not yet been run on a real Windows machine. If yours is
@@ -309,8 +311,9 @@ Worth knowing before you use it on a work machine:
 - **No spell checker by default**, as on Windows, so fuzzy corrections are only suggested for
   `tacheles review`. `brew install hunspell` plus a dictionary turns the automatic tier on; your
   own aliases and the built-in ones apply either way.
-- **Behind a corporate proxy**, set `HTTPS_PROXY`; `tacheles doctor` says when api.openai.com
-  cannot be reached.
+- **Behind a corporate proxy**, run `tacheles network` and set it with
+  `tacheles network --set-proxy`, not by exporting `HTTPS_PROXY`: a LaunchAgent inherits nothing
+  from your shell. See [docs/NETWORK.md](docs/NETWORK.md).
 
 Status: built and unit-tested on GitHub's macOS runners, Apple silicon and Intel, with the
 microphone, keyboard and Keychain faked because the runners have no microphone and no desktop
