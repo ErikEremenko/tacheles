@@ -809,14 +809,14 @@ def cmd_config(args, cfg: Config) -> int:
         if p.exists() and not args.force:
             return _err(f"{p} already exists (use --force to overwrite)")
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(_default_config_toml())
+        p.write_text(_default_config_toml(), encoding="utf-8")
         print(f"wrote {p}")
         return 0
     if args.action == "edit":
         p = config_path()
         if not p.exists():
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(_default_config_toml())
+            p.write_text(_default_config_toml(), encoding="utf-8")
         editor = os.environ.get("EDITOR") or "nano"
         subprocess.run([editor, str(p)], check=False)
         return 0

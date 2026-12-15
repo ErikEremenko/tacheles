@@ -271,7 +271,7 @@ def load_config(path: Path | None = None) -> Config:
     if not p.exists():
         return Config(copy.deepcopy(DEFAULTS), None)
     try:
-        user = tomllib.loads(p.read_text())
+        user = tomllib.loads(p.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise ConfigError(f"Could not read config {p}: {exc}") from exc
     return Config(_deep_merge(DEFAULTS, user), p)
@@ -312,7 +312,7 @@ def list_profiles() -> dict[str, Path]:
 
 def _read_profile_file(path: Path) -> dict[str, Any]:
     try:
-        return tomllib.loads(path.read_text())
+        return tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise ConfigError(f"Could not read profile {path}: {exc}") from exc
 
@@ -381,7 +381,7 @@ def set_value(section: str, key: str, value, path: Path | None = None) -> Path:
 
     p = path or config_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    text = p.read_text() if p.exists() else ""
+    text = p.read_text(encoding="utf-8") if p.exists() else ""
     rendered = (
         f'"{value}"'
         if isinstance(value, str)
@@ -404,5 +404,5 @@ def set_value(section: str, key: str, value, path: Path | None = None) -> Path:
     else:
         text = text.rstrip("\n") + f"\n\n[{section}]\n{key} = {rendered}\n"
 
-    p.write_text(text)
+    p.write_text(text, encoding="utf-8")
     return p
