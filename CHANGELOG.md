@@ -1,6 +1,22 @@
 # Changelog
 
-## 0.3.0 (2026-12-15)
+## 0.3.1 (2026-12-15)
+
+- **Fixed: pasting did not work on Windows.** `windows/clipboard.py` still read `Chord.vk`, which
+  the shared-hotkey refactor renamed to `Chord.code`, so every paste raised an uncaught
+  `AttributeError`: the transcript reached the clipboard and the dictation was then reported as
+  failed. The output tests stubbed `send_chord` rather than running it, so nothing caught this —
+  there are now tests that build real key events through the real parser.
+- **Fixed: `install.sh` no longer installed anything on Linux.** The macOS installer had been
+  written over it, and it exited with "this installer is for macOS" while README and llms.txt
+  still pointed Linux users at it. One script now serves both: `./install.sh` from a clone gives
+  Linux its private virtualenv and GNOME shortcuts, and the `curl | bash` one-liner gives macOS
+  its binary. `tests/test_install.py` runs both branches.
+
+**0.3.0 was tagged but never released.** Its builds were cancelled when the two faults above were
+found, no assets were published, and everything intended for it is in 0.3.1.
+
+## 0.3.0 (2026-12-15, not released)
 
 - New optional `relay/`: a Cloudflare Worker you deploy yourself, so a machine on an awkward
   network can reach a hostname of yours instead of OpenAI's. It serves only
