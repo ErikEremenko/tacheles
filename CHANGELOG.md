@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+Changes aimed at one thing: an unsigned binary that does not look like something it is not. None
+of this makes tacheles trusted — only a signature does that — but a build that identifies itself,
+unpacks nothing at runtime and leaves the operating system's warnings in place gives security
+software far less to object to, and gives the person running it the decision.
+
+- **The Windows and macOS builds are now `--onedir`, not `--onefile`.** A onefile binary unpacks
+  itself into a temporary directory and executes from there at every launch, which is a long-
+  standing malware heuristic because it is what droppers do. A onedir build keeps its interpreter
+  and libraries on disk and unpacks nothing; it also starts faster. The release assets are
+  therefore `tacheles-windows.zip` and `tacheles-macos-arm64.tar.gz`, and the installers expand
+  them.
+- **The exe carries version metadata and an icon.** Company, product, version, description and
+  copyright, generated from `tacheles.__version__`, plus a multi-size icon generated from the
+  same drawing that makes the tray icon, so neither can drift. An unsigned binary that identifies
+  itself as nothing at all scores worse than one that says what it is.
+- **`install.ps1` no longer calls `Unblock-File`, and the macOS installer no longer strips the
+  quarantine flag.** Both cleared the operating system's "came from the internet" mark so its
+  warning would not appear. Removing that mark is itself a documented evasion technique, and on a
+  managed machine doing it silently on someone's behalf is the wrong default. Both prompts now
+  appear, both are documented for what they are, and answering them is the user's decision.
+- **A pure-Python install route**, for machines that block unknown executables:
+  `uv tool install git+https://github.com/ErikEremenko/tacheles@v0.3.1`. It ships no binary and
+  runs under a Python the machine already permits. The README also says plainly which prompts
+  signing would help with and which it would not: a block by administrator policy is a
+  conversation with whoever set it, not a packaging problem.
+- The macOS CI builds Apple silicon only. The Intel leg doubled every run, and an Intel Mac has
+  the pure-Python route.
+
 ## 0.3.1 (2026-12-15)
 
 - **Fixed: pasting did not work on Windows.** `windows/clipboard.py` still read `Chord.vk`, which

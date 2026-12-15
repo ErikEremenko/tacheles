@@ -2,15 +2,20 @@
 #
 #   irm https://raw.githubusercontent.com/ErikEremenko/tacheles/main/install.ps1 | iex
 #
-# It downloads the latest release's tacheles.exe (self-contained: no Python needed) into
+# It downloads the latest release's Windows build (self-contained: no Python needed) into
 # %LOCALAPPDATA%\Programs\Tacheles, adds that folder to your PATH, creates a Start-menu entry and a
 # shortcut in your Startup folder so tacheles runs at login, then runs `tacheles setup`, which asks
 # for your OpenAI API key once and starts it. Run it again to update; your settings are kept.
 #
-# To install a tacheles.exe you already have (a build from a pull request), point TACHELES_EXE at
-# it first:
+# tacheles.exe is NOT code-signed, so Windows will warn about it the first time it runs:
+# "Windows protected your PC". That warning is correct and this installer does not remove it —
+# choose "More info", then "Run anyway" if you are happy to. On a managed or work machine, the
+# right answer to that prompt is often not to; see the install notes in the README for a route
+# that ships no binary at all.
 #
-#   $env:TACHELES_EXE = "$HOME\Downloads\tacheles.exe"; irm https://raw.githubusercontent.com/ErikEremenko/tacheles/main/install.ps1 | iex
+# To install a build you already have (from a pull request), point TACHELES_ZIP at its zip:
+#
+#   $env:TACHELES_ZIP = "$HOME\Downloads\tacheles-windows.zip"; irm https://raw.githubusercontent.com/ErikEremenko/tacheles/main/install.ps1 | iex
 
 & {
     $ErrorActionPreference = 'Stop'
@@ -27,23 +32,35 @@
     Get-Process -Name tacheles -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 500
 
-    $new = "$exe.new"
-    if ($env:TACHELES_EXE) {
-        Copy-Item -LiteralPath $env:TACHELES_EXE -Destination $new -Force
-        Write-Host "  using $env:TACHELES_EXE"
+    $zip = Join-Path $env:TEMP 'tacheles-windows.zip'
+    if ($env:TACHELES_ZIP) {
+        Copy-Item -LiteralPath $env:TACHELES_ZIP -Destination $zip -Force
+        Write-Host "  using $env:TACHELES_ZIP"
     } else {
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        $url = "https://github.com/$repo/releases/latest/download/tacheles.exe"
+        $url = "https://github.com/$repo/releases/latest/download/tacheles-windows.zip"
         try {
-            Invoke-WebRequest -Uri $url -OutFile $new -UseBasicParsing
+            Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
         } catch {
-            throw "Could not download $url ($($_.Exception.Message)). If no release has a tacheles.exe yet, download one from a build and set TACHELES_EXE, see the top of this script."
+            throw "Could not download $url ($($_.Exception.Message)). If no release carries tacheles-windows.zip yet, download one from a build and set TACHELES_ZIP, see the top of this script."
         }
     }
-    # Downloaded files carry a "came from the internet" mark that makes SmartScreen ask; this one
-    # was fetched on purpose. The exe is not code-signed, so this is the only check skipped.
-    Unblock-File -LiteralPath $new
-    Move-Item -LiteralPath $new -Destination $exe -Force
+
+    # Expanded, not unpacked at every launch: the build is a folder with the interpreter beside
+    # the exe rather than a single file that extracts itself into %TEMP% each time it starts.
+    #
+    # The "came from the internet" mark is deliberately left in place. Clearing it is what makes
+    # Windows stop asking, and on a managed machine stripping that mark is itself the kind of
+    # thing security software is watching for. Answer the prompt yourself.
+    $staging = Join-Path $env:TEMP 'tacheles-install'
+    Remove-Item -Recurse -Force $staging -ErrorAction SilentlyContinue
+    Expand-Archive -LiteralPath $zip -DestinationPath $staging -Force
+    Remove-Item -Force $zip -ErrorAction SilentlyContinue
+    Get-ChildItem -Path $staging | ForEach-Object {
+        Copy-Item -Recurse -Force -LiteralPath $_.FullName -Destination $dir
+    }
+    Remove-Item -Recurse -Force $staging -ErrorAction SilentlyContinue
+    if (-not (Test-Path $exe)) { throw "the download did not contain tacheles.exe" }
     Write-Host "  installed $exe"
 
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')

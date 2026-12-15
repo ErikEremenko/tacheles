@@ -16,58 +16,70 @@ dry_run() { [ "${TACHELES_INSTALL_DRY_RUN:-}" = "1" ]; }
 
 if [ "$(uname -s)" = "Darwin" ]; then
   dry_run && { echo "would install: macOS binary"; exit 0; }
-  install_macos() {
-  local repo dir exe asset new url profile
   repo="ErikEremenko/tacheles"
-  dir="$HOME/.local/bin"
-  exe="$dir/tacheles"
+  bin="$HOME/.local/bin"
+  app="${XDG_DATA_HOME:-$HOME/.local/share}/tacheles/app"
+  exe="$bin/tacheles"
 
   say() { printf '%s\n' "$*"; }
   die() { printf 'tacheles: %s\n' "$*" >&2; exit 1; }
 
   case "$(uname -m)" in
-    arm64) asset="tacheles-macos-arm64" ;;
-    x86_64) asset="tacheles-macos-x86_64" ;;
+    arm64) asset="tacheles-macos-arm64.tar.gz" ;;
+    x86_64) die "there is no Intel build. Install without one:
+    uv tool install git+https://github.com/ErikEremenko/tacheles
+  (or pipx install, with Python 3.11+)" ;;
     *) die "unsupported architecture $(uname -m)" ;;
   esac
 
   say "Installing tacheles ($asset)"
-  mkdir -p "$dir"
 
   # A running copy keeps the file busy; stop it so it can be replaced. Setup starts it again.
   pkill -x tacheles 2>/dev/null || true
   sleep 0.5
 
-  new="$exe.new"
-  if [[ -n "${TACHELES_BIN:-}" ]]; then
-    cp -f "$TACHELES_BIN" "$new"
-    say "  using $TACHELES_BIN"
+  tarball="$(mktemp -t tacheles.XXXXXX)"
+  if [[ -n "${TACHELES_TGZ:-}" ]]; then
+    cp -f "$TACHELES_TGZ" "$tarball"
+    say "  using $TACHELES_TGZ"
   else
     url="https://github.com/$repo/releases/latest/download/$asset"
-    curl -fsSL "$url" -o "$new" || die "could not download $url
-    If no release has $asset yet, download one from a build and set TACHELES_BIN, see the top of this script."
+    curl -fsSL "$url" -o "$tarball" || die "could not download $url
+    If no release carries $asset yet, download one from a build and set TACHELES_TGZ, see the top of this script."
   fi
 
-  # A downloaded file carries a "came from the internet" mark, and Gatekeeper refuses to open an
-  # unsigned one at all. Clearing that mark is said out loud rather than done quietly: it is the
-  # one macOS check this installer skips, and on a managed machine it is a thing worth knowing
-  # you have done. Nothing else about the binary is changed, and you can check it yourself with
-  # `shasum -a 256` against the release.
-  say "  clearing the download's quarantine flag (the binary is not notarised)"
-  xattr -d com.apple.quarantine "$new" 2>/dev/null || true
-  chmod +x "$new"
-  mv -f "$new" "$exe"
-  say "  installed $exe"
+  # Unpacked into place rather than unpacking itself into a temporary directory at every launch.
+  staging="$(mktemp -d -t tacheles-install.XXXXXX)"
+  tar -xzf "$tarball" -C "$staging"
+  rm -f "$tarball"
+  rm -rf "${app:?}"
+  mkdir -p "$app" "$bin"
+  cp -Rf "$staging"/. "$app/"
+  rm -rf "$staging"
+  [[ -x "$app/tacheles" ]] || die "the download did not contain a tacheles binary"
+  ln -sf "$app/tacheles" "$exe"
+  say "  installed $app, linked $exe"
 
-  if ! printf '%s' ":$PATH:" | grep -q ":$dir:"; then
+  # The quarantine flag is deliberately left in place. This binary is not signed or notarised, so
+  # Gatekeeper will refuse it the first time and offer to let you allow it in System Settings.
+  # That prompt is correct and it is yours to answer; clearing the flag on your behalf is the kind
+  # of thing security software watches for, and on a managed machine the right answer is often not
+  # to allow it at all.
+  say ""
+  say "  Not signed or notarised, so macOS will block it the first time. To allow it, open"
+  say "  System Settings > Privacy & Security and choose Open Anyway. To check it first:"
+  say "    shasum -a 256 $app/tacheles"
+  say "  On a work machine, consider the no-binary route in the README instead."
+
+  if ! printf '%s' ":$PATH:" | grep -q ":$bin:"; then
     for profile in "$HOME/.zshrc" "$HOME/.bash_profile"; do
       [[ -e "$profile" || "$profile" == "$HOME/.zshrc" ]] || continue
       if ! grep -qs 'tacheles installer' "$profile"; then
         printf '\n# added by the tacheles installer\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$profile"
-        say "  added $dir to your PATH in $profile (for new terminals)"
+        say "  added $bin to your PATH in $profile (for new terminals)"
       fi
     done
-    export PATH="$dir:$PATH"
+    export PATH="$bin:$PATH"
   fi
 
   say ""
@@ -75,8 +87,6 @@ if [ "$(uname -s)" = "Darwin" ]; then
     say ""
     say "Setup did not finish. Run it again any time with: tacheles setup"
   }
-  }
-  install_macos "$@"
   exit 0
 fi
 
