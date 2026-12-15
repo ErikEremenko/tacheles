@@ -1053,6 +1053,10 @@ def cmd_network(args, cfg: Config) -> int:
         return 0
 
     if args.guide:
+        if args.show:
+            worked, detail = network.show_guide(cfg)
+            print(detail if worked else f"tacheles: {detail}")
+            return 0 if worked else 1
         return _network_guide(cfg)
 
     settings = network.settings(cfg)
@@ -1567,6 +1571,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--guide",
         action="store_true",
         help="explain the three network settings and show what is set, without running the checks",
+    )
+    sp.add_argument(
+        "--show",
+        action="store_true",
+        help="with --guide: write it to a file and open it, which is what the menu item does",
     )
     sp.add_argument(
         "--set-relay",

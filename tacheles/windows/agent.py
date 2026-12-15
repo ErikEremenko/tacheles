@@ -421,24 +421,10 @@ class Agent:
             subprocess.Popen(["notepad.exe", str(path)])
 
     def network_setup(self) -> None:
-        """Show the network guide.
-
-        Written to a text file and opened with whatever handles plain text, rather than spawning a
-        terminal. The commands are still there to copy, it needs no shell, and on a managed machine
-        a dictation tool opening a terminal window is one more thing somebody has to explain.
-        """
-        path = secure_dir(data_dir()) / "network-setup.txt"
-        try:
-            lines = network.guide_lines(self.cfg)
-            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        except Exception as exc:  # noqa: BLE001
-            self.tray.show("error", f"Could not write the guide: {exc}")
-            return
-        self._open_text(path)
-
-    def _open_text(self, path) -> None:
-        with contextlib.suppress(Exception):
-            os.startfile(str(path))  # noqa: S606 - a text file this process just wrote
+        """Show the network guide, through the one implementation in network.py."""
+        worked, detail = network.show_guide(self.cfg)
+        if not worked:
+            self.tray.show("error", detail)
 
     def reload(self) -> None:
         """Start a fresh agent with the edited settings, then leave."""

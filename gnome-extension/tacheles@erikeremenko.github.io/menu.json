@@ -1,0 +1,82 @@
+{
+  "_generated": "by scripts/generate_menu_json.py from tacheles/menu.py — do not edit by hand",
+  "items": [
+    {
+      "key": "dictate",
+      "label": "Start dictation",
+      "alternate": "Stop and transcribe",
+      "command": [
+        "toggle"
+      ],
+      "enabled_when": ""
+    },
+    {
+      "key": "cancel",
+      "label": "Cancel recording",
+      "alternate": "",
+      "command": [
+        "cancel"
+      ],
+      "enabled_when": "recording"
+    },
+    {
+      "key": "copy_last",
+      "label": "Copy last transcript",
+      "alternate": "",
+      "command": [
+        "last",
+        "-c"
+      ],
+      "enabled_when": ""
+    },
+    {
+      "key": "history",
+      "label": "Open history…",
+      "alternate": "",
+      "command": [
+        "history",
+        "--window"
+      ],
+      "enabled_when": ""
+    },
+    {
+      "key": "retry_failed",
+      "label": "Transcribe the failed recording",
+      "alternate": "",
+      "command": [
+        "retry"
+      ],
+      "enabled_when": "has_failed"
+    },
+    {
+      "key": "recordings",
+      "label": "Open saved recordings",
+      "alternate": "",
+      "command": [
+        "recordings"
+      ],
+      "enabled_when": ""
+    },
+    {
+      "key": "settings",
+      "label": "Edit settings",
+      "alternate": "",
+      "command": [
+        "config",
+        "edit"
+      ],
+      "enabled_when": ""
+    },
+    {
+      "key": "network",
+      "label": "Network setup…",
+      "alternate": "",
+      "command": [
+        "network",
+        "--guide",
+        "--show"
+      ],
+      "enabled_when": ""
+    }
+  ]
+}
