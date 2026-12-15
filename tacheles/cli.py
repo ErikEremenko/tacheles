@@ -1072,8 +1072,12 @@ def cmd_network(args, cfg: Config) -> int:
         print("Restart the background app for it to take effect: tacheles run")
         return 0
 
+    if args.guide:
+        return _network_guide(cfg)
+
     settings = network.settings(cfg)
     host, port = network.api_host(cfg)
+    _network_guide(cfg, brief=True)
     print("Settings")
     if settings.configured:
         for line in settings.summary():
@@ -1129,6 +1133,12 @@ def cmd_network(args, cfg: Config) -> int:
         print(f"\n  next step: {network.diagnose(exc, cfg)}")
         return 1
     print(f"  {doctor.OK} reached, {len(models)} transcription model(s) available")
+    return 0
+
+
+def _network_guide(cfg: Config, brief: bool = False) -> int:
+    for line in network.guide_lines(cfg, brief=brief):
+        print(line)
     return 0
 
 
@@ -1572,6 +1582,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--set-ca",
         metavar="FILE",
         help='root certificate of a proxy that inspects HTTPS ("" clears it)',
+    )
+    sp.add_argument(
+        "--guide",
+        action="store_true",
+        help="explain the three network settings and show what is set, without running the checks",
     )
     sp.add_argument(
         "--set-relay",
