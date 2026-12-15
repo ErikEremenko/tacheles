@@ -19,6 +19,7 @@ so an update check is exactly the thing that finds the limit already spent. The 
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import re
 import socket
@@ -35,6 +36,8 @@ REPO = "ErikEremenko/tacheles"
 LATEST_URL = f"https://github.com/{REPO}/releases/latest"
 #: Long enough for a slow corporate proxy, short enough that `update` is not a hang.
 TIMEOUT = 20
+
+log = logging.getLogger("tacheles.update")
 
 FROZEN, PIPX, PIP = "frozen", "pipx", "pip"
 
@@ -99,14 +102,40 @@ def tls_context(cfg=None):
             return ssl.create_default_context(cafile=ca_bundle)
 
     context = ssl.create_default_context()
-    if context.cert_store_stats().get("x509_ca", 0) == 0:
-        # Nothing to verify against. certifi is a dependency of the openai package, so it is in
-        # every install and inside every frozen build.
-        with contextlib.suppress(ImportError, OSError, ssl.SSLError):
-            import certifi
+    if _has_authorities(context):
+        return context
 
-            return ssl.create_default_context(cafile=certifi.where())
+    # Nothing to verify against, which is the frozen-build case. certifi is a dependency of the
+    # openai package, so it is in every install and inside every frozen build.
+    bundle = _certifi_bundle()
+    if bundle:
+        with contextlib.suppress(OSError, ssl.SSLError):
+            return ssl.create_default_context(cafile=bundle)
+    # Returned anyway rather than raising: the caller reports the verification failure with the
+    # remedy attached, which is more use than this function refusing to produce a context.
+    log.warning("no certificate authorities are available; HTTPS verification will fail")
     return context
+
+
+def _has_authorities(context) -> bool:
+    """Whether this context can verify anything at all.
+
+    Its own function so a test can replace exactly the question the code asks, rather than having
+    to reproduce an SSL context convincingly enough to answer it. The first version of that test
+    asked the host instead and passed on Fedora while failing on both CI runners.
+    """
+    with contextlib.suppress(Exception):
+        return int(context.cert_store_stats().get("x509_ca", 0)) > 0
+    return True  # unknowable: assume the context is fine rather than override a working store
+
+
+def _certifi_bundle() -> str:
+    """certifi's bundle path, or "" when certifi is not installed."""
+    with contextlib.suppress(ImportError, OSError, AttributeError):
+        import certifi
+
+        return str(certifi.where())
+    return ""
 
 
 def _proxy_handler(cfg):

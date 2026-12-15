@@ -265,41 +265,73 @@ def test_restart_reports_an_agent_that_will_not_stop(monkeypatch):
 # --------------------------------------------------------------------------- reaching github
 
 
-class _EmptyStore:
-    """An SSL context with no CA certificates, which is what a frozen build gets.
-
-    PyInstaller bundles the `ssl` module but not OpenSSL's compiled-in CA path, so
-    `create_default_context()` comes back with nothing to verify against and every HTTPS request
-    fails with CERTIFICATE_VERIFY_FAILED. The API path never showed it, because httpx verifies
-    against certifi; only the updater used a bare urllib opener. On Erik's frozen macOS build that
-    made `tacheles network` entirely green while `tacheles update` could not reach github.com.
-    """
-
-    def __init__(self) -> None:
-        self.cafile = None
-
-    def cert_store_stats(self):
-        return {"x509_ca": 0, "x509": 0, "crl": 0}
-
-    def load_verify_locations(self, cafile=None, **_kwargs):
-        self.cafile = cafile
-
-
 def test_a_frozen_build_with_no_certificates_falls_back_to_certifi(monkeypatch):
-    """The fix. Without it the context has an empty store and nothing can be verified."""
+    """The fix, with every source of host variance removed.
+
+    The first version of this test asked the host a question and believed the answer. It passed on
+    Fedora, whose default context reports no authorities at all, and failed on the Windows and
+    Ubuntu runners, whose contexts are populated -- the third test today to depend on the machine
+    it happened to run on. So both things the code consults are replaced here: the probe that asks
+    whether a context can verify anything, and certifi's path.
+    """
     import ssl
 
-    made: list[dict] = []
+    asked: list = []
+    monkeypatch.setattr(update, "_has_authorities", lambda ctx: asked.append(ctx) or False)
+    monkeypatch.setattr(update, "_certifi_bundle", lambda: "/fake/certifi/cacert.pem")
 
-    def fake_default_context(cafile=None, **kwargs):
-        made.append({"cafile": cafile, **kwargs})
-        return _EmptyStore() if cafile is None else object()
+    built: list = []
 
-    monkeypatch.setattr(ssl, "create_default_context", fake_default_context)
+    def fake_context(cafile=None, **kwargs):
+        built.append(cafile)
+        return f"context(cafile={cafile})"
+
+    monkeypatch.setattr(ssl, "create_default_context", fake_context)
+
     context = update.tls_context(None)
-    assert context is not None
-    assert made[-1]["cafile"], "no certificate bundle was supplied to verify against"
-    assert "certifi" in made[-1]["cafile"], f"verifying against {made[-1]['cafile']!r}"
+    assert asked, "the code never asked whether the context could verify anything"
+    assert built == [None, "/fake/certifi/cacert.pem"], f"contexts built: {built}"
+    assert context == "context(cafile=/fake/certifi/cacert.pem)"
+
+
+def test_with_no_certifi_either_it_says_so_rather_than_pretending(monkeypatch, caplog):
+    """A context that can verify nothing is still returned -- the caller reports the failure with
+    the remedy attached, which is more use than this refusing to produce a context -- but it must
+    not pass silently, because the symptom is indistinguishable from a blocked network."""
+    import ssl
+
+    monkeypatch.setattr(update, "_has_authorities", lambda ctx: False)
+    monkeypatch.setattr(update, "_certifi_bundle", lambda: "")
+    monkeypatch.setattr(ssl, "create_default_context", lambda cafile=None, **k: "bare")
+
+    with caplog.at_level("WARNING"):
+        assert update.tls_context(None) == "bare"
+    assert any("no certificate authorities" in r.message for r in caplog.records)
+
+
+def test_the_probe_reads_the_stores_own_count():
+    """_has_authorities is what the test above replaces, so it needs checking on its own."""
+
+    class Store:
+        def __init__(self, n):
+            self.n = n
+
+        def cert_store_stats(self):
+            return {"x509_ca": self.n}
+
+    assert update._has_authorities(Store(142)) is True
+    assert update._has_authorities(Store(0)) is False
+
+
+def test_a_context_that_cannot_be_asked_is_left_alone():
+    """Unknowable is not the same as empty. Overriding a store that may well be working would
+    replace a corporate root with certifi, which is the opposite of helpful."""
+
+    class Opaque:
+        def cert_store_stats(self):
+            raise RuntimeError("not available")
+
+    assert update._has_authorities(Opaque()) is True
 
 
 def test_a_machine_with_its_own_certificates_is_left_alone(monkeypatch):
@@ -309,16 +341,16 @@ def test_a_machine_with_its_own_certificates_is_left_alone(monkeypatch):
 
     calls: list = []
 
-    class _Populated(_EmptyStore):
-        def cert_store_stats(self):
-            return {"x509_ca": 142}
-
     def fake_default_context(cafile=None, **kwargs):
         calls.append(cafile)
-        return _Populated()
+        return "populated"
 
     monkeypatch.setattr(ssl, "create_default_context", fake_default_context)
-    update.tls_context(None)
+    monkeypatch.setattr(update, "_has_authorities", lambda ctx: True)
+    monkeypatch.setattr(
+        update, "_certifi_bundle", lambda: pytest.fail("certifi replaced a working store")
+    )
+    assert update.tls_context(None) == "populated"
     assert calls == [None], f"the system store was overridden with {calls!r}"
 
 
