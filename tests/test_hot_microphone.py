@@ -164,6 +164,17 @@ def _sleeper() -> subprocess.Popen:
     )
 
 
+#: The POSIX kill path cannot run on a Windows host even with the platform pinned to Linux:
+#: `signal.SIGKILL` does not exist there at all. Nothing in production reaches it on Windows
+#: either -- probe_source, stop_pid and Recorder.__new__ each dispatch through
+#: host.module("audio") before any signal is named, and `on_linux` exists precisely to defeat that
+#: dispatch -- so this is the test reaching code the platform does not have, not a gap in cover.
+posix_only = pytest.mark.skipif(
+    sys.platform == "win32", reason="signal.SIGKILL does not exist on Windows"
+)
+
+
+@posix_only
 @pytest.mark.usefixtures("on_linux")
 def test_a_failed_pid_write_kills_the_capture_process(tmp_path, monkeypatch):
     """The Linux capture is a separate process, so this is the case where the microphone stayed
@@ -193,6 +204,7 @@ def test_a_failed_pid_write_kills_the_capture_process(tmp_path, monkeypatch):
             child.wait(timeout=5)
 
 
+@posix_only
 @pytest.mark.usefixtures("on_linux")
 def test_the_killed_capture_is_not_still_held(tmp_path, monkeypatch):
     """A `_proc` left behind makes a later stop() believe there is something to finish, and report
