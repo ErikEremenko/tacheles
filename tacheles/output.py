@@ -28,6 +28,7 @@ import subprocess
 from dataclasses import dataclass
 from typing import Protocol
 
+from . import windows
 from .config import Config, runtime_dir
 
 # Linux evdev key codes (from linux/input-event-codes.h), for building ydotool chords.
@@ -177,6 +178,11 @@ def copy_to_clipboard(text: str, primary: bool = False, timeout: float = 5.0) ->
     notification fired, and a fast Ctrl+V pasted the PREVIOUS transcript because the new one had
     not landed yet. Silently pasting stale text is far worse than waiting a few milliseconds.
     """
+    if windows.ACTIVE:
+        from .windows import clipboard
+
+        # Windows has one clipboard; there is no PRIMARY selection to fill.
+        return True if primary else clipboard.set_text(text)
     base = clipboard_tool()
     if not base:
         return False
@@ -215,6 +221,11 @@ def clipboard_contains(text: str, timeout: float = 2.0) -> bool:
     The belt to the braces above: the only way to be certain the transcript is really there
     before telling the user it is.
     """
+    if windows.ACTIVE:
+        from .windows import clipboard
+
+        got = clipboard.get_text()
+        return got is not None and got.rstrip("\n") == text.rstrip("\n")
     tool = (
         ["wl-paste", "--no-newline"]
         if shutil.which("wl-paste")
@@ -425,7 +436,12 @@ def deliver(text: str, cfg: Config) -> DeliveryResult:
     """Put `text` where the user wants it, degrading gracefully.
 
     The clipboard is always written first so that no failure below can lose the transcript.
+    On Windows, windows/clipboard.py does the same job with the Win32 API and SendInput.
     """
+    if windows.ACTIVE:
+        from .windows import clipboard
+
+        return clipboard.deliver(text, cfg)
     if cfg.output.get("trailing_space", True) and text and not text.endswith((" ", "\n")):
         text = text + " "
 
