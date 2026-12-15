@@ -25,6 +25,23 @@ jobs:
       # Manager and kernel where a runner has them, and fakes for the microphone and keyboard.
       - name: Tests
         run: python -m pytest -q
+      # install.ps1 is fetched from main and piped straight into iex, so a syntax error in it
+      # reaches everyone who runs the one-line install. Nothing else parses it: not the Linux
+      # jobs, and not the machine it is usually written on, which has no PowerShell at all.
+      # ParseFile reads it without executing a line of it.
+      - name: Parse install.ps1
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path ./install.ps1), [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) {
+            $errors | ForEach-Object {
+              Write-Host "::error file=install.ps1,line=$($_.Extent.StartLineNumber)::$($_.Message)"
+            }
+            throw "install.ps1 has $($errors.Count) syntax error(s)"
+          }
+          Write-Host "install.ps1 parses"
 
   build:
     needs: test
@@ -100,6 +117,10 @@ jobs:
           if ($d -notmatch 'tray icon available') { throw 'pystray or Pillow did not load' }
           if ($d -match 'Credential Manager unavailable') { throw 'keyring did not load' }
           Run-Exe 'models' @('models') | Out-Null
+          # The same check install.ps1 runs to decide whether this build works on the machine it
+          # just landed on. If this passes in CI and fails there, the difference is the machine.
+          $self = Run-Exe 'selftest' @('selftest')
+          if ($LASTEXITCODE -ne 0) { throw "selftest says this build does not work: $self" }
           # The metadata is the point of this build; a missing resource is silent otherwise.
           $info = (Get-Item $exe).VersionInfo
           Write-Host "version resource: $($info.CompanyName) / $($info.ProductName) / $($info.FileVersion)"

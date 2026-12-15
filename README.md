@@ -182,6 +182,11 @@ a single self-contained `tacheles.exe`:
 irm https://raw.githubusercontent.com/ErikEremenko/tacheles/main/install.ps1 | iex
 ```
 
+It installs the self-contained build, **checks that the build actually works on this machine**,
+and falls back to a Python install if it does not — a blocked executable, or a DLL it cannot load.
+Force the Python route with `$env:TACHELES_MODE = 'python'` first; it installs no new executable
+of ours at all, which is the route to take on a managed machine.
+
 That puts `tacheles.exe` in `%LOCALAPPDATA%\Programs\Tacheles`, adds it to your PATH, creates a
 Start-menu entry and a shortcut in your Startup folder, and runs `tacheles setup`. Setup asks once
 for your OpenAI API key (the input is hidden), checks it with one free API call, stores it in
