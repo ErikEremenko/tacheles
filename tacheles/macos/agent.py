@@ -32,7 +32,7 @@ import threading
 from pathlib import Path
 
 from .. import config as cfg_module
-from .. import history, keep, network, output, session, transcribe
+from .. import history, historyui, keep, network, output, session, transcribe
 from ..config import Config, data_dir, secure_dir
 from ..desktop import instance, startup
 from . import hotkeys, notify, permissions, tray
@@ -354,6 +354,8 @@ class Agent:
         return [
             ("Cancel recording", lambda: self.handle("cancel"), self._recording),
             ("Copy last transcript", self.copy_last, None),
+            ("Recent transcripts", tray.submenu(self._recent_items), None),
+            ("Open history…", self.open_history, None),
             ("Transcribe the failed recording", self.retry_failed, self._has_failed),
             ("-", None, None),
             ("Open saved recordings", self.open_recordings, None),
@@ -362,6 +364,40 @@ class Agent:
             ("-", None, None),
             ("Quit tacheles", self.quit, None),
         ]
+
+    def _recent_items(self):
+        """The last ten transcripts, rebuilt each time the menu opens so it is never stale."""
+        rows = historyui.recent()
+        if not rows:
+            return [("no transcripts yet", lambda: None, lambda: False)]
+        return [(row.label, self._copier(row), None) for row in rows]
+
+    def _copier(self, row):
+        def copy_it() -> None:
+            if historyui.copy(row):
+                self.tray.show("done", f"Copied: {row.preview[:50]}")
+            else:
+                self.tray.show("error", "Could not reach the clipboard")
+
+        return copy_it
+
+    def open_history(self) -> None:
+        """Open the transcripts window as its own process.
+
+        Its own process because tkinter wants the main thread and the tray icon already has it —
+        on macOS AppKit insists. Running it as `tacheles history --window` also means the window
+        is identical however it was opened, and keeps working when the tray does not load at all.
+        """
+        argv = [*self_command(self.cfg), "history", "--window"]
+        with contextlib.suppress(OSError):
+            subprocess.Popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                start_new_session=True,
+            )
 
     def _recording(self) -> bool:
         return session.read_state().state == session.RECORDING

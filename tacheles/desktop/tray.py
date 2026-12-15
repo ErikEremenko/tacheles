@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import threading
 from collections.abc import Callable
+from dataclasses import dataclass
 
 # Background colour of the icon per state; the microphone on it is white.
 COLOURS = {
@@ -77,8 +78,51 @@ class NullTray:
         self._stopped.set()
 
 
+@dataclass(frozen=True)
+class Submenu:
+    """A menu entry whose contents are built each time the menu opens.
+
+    A wrapper rather than an attribute on the callable, because the callable is usually a bound
+    method and those take no attributes.
+    """
+
+    build: Callable[[], list]
+
+
+def submenu(build: Callable[[], list]) -> Submenu:
+    """Mark a callable as producing a submenu's entries, rebuilt whenever the menu opens."""
+    return Submenu(build)
+
+
+def _items(pystray, menu):
+    """Build pystray items from (label, action, enabled) triples.
+
+    An action that is a list, or a Submenu, becomes a submenu whose own entries are built the
+    same way. Recent transcripts is a Submenu because it has to be rebuilt as the history grows.
+    """
+    out = []
+    for label, action, enabled in menu:
+        if label == "-":
+            out.append(pystray.Menu.SEPARATOR)
+            continue
+        if isinstance(action, (Submenu, list, tuple)):
+            entries = action.build() if isinstance(action, Submenu) else action
+            out.append(pystray.MenuItem(label, pystray.Menu(*_items(pystray, entries))))
+            continue
+        out.append(
+            pystray.MenuItem(
+                label,
+                _no_args(action),
+                enabled=(lambda item, e=enabled: bool(e())) if enabled else True,
+            )
+        )
+    return out
+
+
 class Tray(NullTray):
     """pystray icon. `menu` is a list of (label, action, enabled) with enabled a callable or None.
+
+    An entry whose action is a list, or a callable marked with `submenu`, becomes a submenu.
 
     `toaster` sends a banner. The default asks pystray, which on Windows raises a real toast;
     pass one in where the platform has something better, or where pystray's own would fail.
@@ -97,18 +141,8 @@ class Tray(NullTray):
         items = [
             pystray.MenuItem(lambda item: self._status(), None, enabled=False),
             pystray.Menu.SEPARATOR,
+            *_items(pystray, menu),
         ]
-        for label, action, enabled in menu:
-            if label == "-":
-                items.append(pystray.Menu.SEPARATOR)
-                continue
-            items.append(
-                pystray.MenuItem(
-                    label,
-                    _no_args(action),
-                    enabled=(lambda item, e=enabled: bool(e())) if enabled else True,
-                )
-            )
         self.icon = pystray.Icon("tacheles", self._images["idle"], "tacheles", pystray.Menu(*items))
         self._timer: threading.Timer | None = None
         self._lock = threading.Lock()

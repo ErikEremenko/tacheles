@@ -794,6 +794,38 @@ def cmd_profile(args, cfg: Config) -> int:
 
 
 def cmd_history(args, cfg: Config) -> int:
+    if getattr(args, "window", False):
+        from . import historyui
+
+        try:
+            return historyui.open_window(args.find or "")
+        except historyui.Unavailable as exc:
+            # Fall through to the list rather than failing: the transcripts are the point, the
+            # window is how they are nicest to reach.
+            print(f"tacheles: {exc}", file=sys.stderr)
+            print("", file=sys.stderr)
+    if args.find:
+        from . import historyui
+
+        rows = [
+            {
+                "ts": r.ts,
+                "text": r.text,
+                "audio_seconds": r.audio_seconds,
+                "timings": None,
+            }
+            for r in historyui.rows(args.find)
+        ][: args.n]
+        if not rows:
+            print(f"nothing matching {args.find!r}")
+            return 0
+        for r in reversed(rows):
+            ts = time.strftime("%Y-%m-%d %H:%M", time.localtime(r.get("ts", 0)))
+            text = (r.get("text") or "").replace("\n", " ")
+            if not args.full and len(text) > 100:
+                text = text[:97] + "…"
+            print(f"{ts}  {r.get('audio_seconds', 0):5.1f}s  {text}")
+        return 0
     if args.totals:
         t = history.totals()
         mins = t["audio_seconds"] / 60
@@ -1368,6 +1400,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument(
         "--timings", action="store_true", help="show where the time went in each dictation"
     )
+    sp.add_argument(
+        "--window", action="store_true", help="open the transcripts in a window you can search"
+    )
+    sp.add_argument("--find", metavar="TEXT", help="only transcripts containing this text")
 
     sp = add("auth", cmd_auth, "store or check your OpenAI API key")
     sp.add_argument("action", choices=["login", "status", "logout"], nargs="?", default="status")
