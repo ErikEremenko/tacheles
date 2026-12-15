@@ -309,8 +309,9 @@ Worth knowing before you use it on a work machine:
   that is what you had copied, tacheles leaves the clipboard alone rather than replacing it with
   nothing.
 - **No spell checker by default**, as on Windows, so fuzzy corrections are only suggested for
-  `tacheles review`. `brew install hunspell` plus a dictionary turns the automatic tier on; your
-  own aliases and the built-in ones apply either way.
+  `tacheles review`. `brew install hunspell` plus a dictionary in `$(brew --prefix)/share/hunspell` turns
+  the automatic tier on — tacheles looks there, and in `/Library/Spelling`. Your own aliases
+  and the built-in ones apply either way.
 - **Behind a corporate proxy**, run `tacheles network` and set it with
   `tacheles network --set-proxy`, not by exporting `HTTPS_PROXY`: a LaunchAgent inherits nothing
   from your shell. See [docs/NETWORK.md](docs/NETWORK.md).

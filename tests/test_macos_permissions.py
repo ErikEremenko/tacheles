@@ -7,11 +7,21 @@ import pytest
 from tacheles.macos import permissions
 
 
-def test_on_a_machine_without_the_frameworks_everything_is_unknown():
-    """Which is what this test suite runs on. Nothing may raise, and nothing may claim granted."""
+def test_every_check_answers_without_raising_on_any_machine():
+    """Off a Mac the frameworks are absent and every answer is "unknown"; on one they are real.
+
+    Both are correct, and which one you get says more about the runner than the code, so this
+    asserts only what must hold everywhere: an answer comes back, it is one of the four, and
+    nothing raises. The translation of each real answer is tested below with the frameworks faked.
+    """
+    import sys
+
+    statuses = {permissions.GRANTED, permissions.DENIED, permissions.UNKNOWN, permissions.NOT_ASKED}
     for perm in permissions.check():
-        assert perm.status == permissions.UNKNOWN
-        assert perm.ok is False
+        assert perm.status in statuses
+        assert perm.ok == (perm.status == permissions.GRANTED)
+        if sys.platform != "darwin":
+            assert perm.status == permissions.UNKNOWN, "no frameworks here, so nothing to report"
 
 
 def test_check_covers_the_three_that_matter():

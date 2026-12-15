@@ -23,7 +23,6 @@ Two things differ from the Windows agent beyond the API names:
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import logging
 import os
 import queue
@@ -37,6 +36,11 @@ from .. import history, keep, network, output, session, transcribe
 from ..config import Config, data_dir, secure_dir
 from ..desktop import startup
 from . import hotkeys, notify, permissions, tray
+
+try:
+    import fcntl
+except ImportError:  # Windows, where this module is only ever imported by its own tests
+    fcntl = None
 
 log = logging.getLogger("tacheles.agent")
 

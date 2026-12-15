@@ -35,7 +35,20 @@ jobs:
       # The corrector asks hunspell whether a word is real; without a dictionary it cannot tell
       # a mistranscription from a word, and those tests skip themselves rather than lie.
       - name: Install a spell checker
-        run: brew install hunspell && curl -fsSL -o "$(brew --prefix)/share/hunspell/en_US.dic" https://raw.githubusercontent.com/wooorm/dictionaries/main/dictionaries/en/index.dic && curl -fsSL -o "$(brew --prefix)/share/hunspell/en_US.aff" https://raw.githubusercontent.com/wooorm/dictionaries/main/dictionaries/en/index.aff
+        # The directory does not exist until something puts a dictionary in it, which is why the
+        # first attempt at this failed with "curl: Failure writing output to destination".
+        # tacheles looks under the Homebrew prefix on macOS, which differs by architecture, so
+        # `brew --prefix` is the only correct way to name it.
+        run: |
+          set -euo pipefail
+          brew install hunspell
+          dict="$(brew --prefix)/share/hunspell"
+          mkdir -p "$dict"
+          base=https://raw.githubusercontent.com/wooorm/dictionaries/main/dictionaries
+          curl -fsSL -o "$dict/en_US.dic" "$base/en/index.dic"
+          curl -fsSL -o "$dict/en_US.aff" "$base/en/index.aff"
+          ls -l "$dict"
+          echo "hello wrold" | hunspell -d en_US -l
         continue-on-error: true
       - name: Install
         run: python -m pip install -e ".[dev]"

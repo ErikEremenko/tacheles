@@ -166,10 +166,16 @@ def test_recording_commands_point_at_the_background_app(on_windows, capsys):
     assert "tacheles run" in capsys.readouterr().err
 
 
-def test_setup_and_run_exist_only_on_windows(monkeypatch):
-    from tacheles import windows
+def test_setup_and_run_exist_only_where_there_is_a_background_app(monkeypatch):
+    """Linux has neither: GNOME runs the hotkeys and `auth login` stores the key.
+
+    Both platform flags have to be cleared to test the Linux case, because on a real Mac
+    macos.ACTIVE is true and would keep the commands in the parser on its own.
+    """
+    from tacheles import macos, windows
 
     monkeypatch.setattr(windows, "ACTIVE", False)
+    monkeypatch.setattr(macos, "ACTIVE", False)
     commands = cli.build_parser()._subparsers._group_actions[0].choices
     assert "setup" not in commands and "run" not in commands
     monkeypatch.setattr(windows, "ACTIVE", True)

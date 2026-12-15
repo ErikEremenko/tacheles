@@ -1,6 +1,14 @@
 from tacheles import config, transcribe
 
 
+def _keyring_label() -> str:
+    """What find_api_key calls the keychain it read from, on whichever platform this is."""
+    from tacheles import host
+
+    credentials = host.module("credentials")
+    return credentials.LABEL if credentials is not None else "gnome-keyring"
+
+
 def _profile(**kw):
     base = dict(
         name="t",
@@ -197,7 +205,7 @@ def test_find_api_key_falls_back_when_the_command_fails(monkeypatch):
     monkeypatch.setattr(transcribe, "_key_from_keyring", lambda: "sk-fromkeyring")
     got, origin = transcribe.find_api_key(cfg)
     assert got == "sk-fromkeyring"
-    assert origin == "gnome-keyring"
+    assert origin == _keyring_label()
 
 
 def test_environment_still_wins(monkeypatch):

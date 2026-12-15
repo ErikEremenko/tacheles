@@ -1,16 +1,34 @@
 import sys
+from pathlib import Path
 
 import pytest
 
-# These exercise the Linux recorder, clipboard tools and POSIX file modes. On Windows the same
-# seams are covered by test_windows_*.py, which run on both systems with the devices faked.
-if sys.platform == "win32":
-    collect_ignore = [
+# These exercise the Linux recorder, clipboard tools and POSIX file modes. Windows and macOS
+# cover the same seams in test_windows_*.py and test_macos_*.py, which run on every system with
+# the devices faked. They have to be skipped on both, not just Windows: on a Mac, macos.ACTIVE is
+# true for real, so audio.Recorder returns MacRecorder and output.deliver reaches for pbcopy, and
+# a test written for pw-record and wl-copy then fails for reasons that say nothing about the code.
+collect_ignore: list[str] = []
+if sys.platform in ("win32", "darwin"):
+    collect_ignore += [
         "test_audio.py",
         "test_keep.py",
         "test_output.py",
         "test_session_history.py",
     ]
+
+# A platform's own suite runs everywhere EXCEPT on one of the other real platforms.
+#
+# These files fake PortAudio, pynput, Quartz and keyring, which is enough on Linux and is how
+# both ports are tested in the first place. It is not enough on a different real platform: on a
+# Mac, windows/clipboard.py reaches for ctypes.WinDLL, which is not there, and output.deliver
+# finds a working pbcopy that the Windows fakes never anticipated. The result is a failure that
+# says nothing about either port. Linux still runs both suites, so the cross-platform logic has
+# one machine where all of it is exercised together.
+if sys.platform == "darwin":
+    collect_ignore += [p.name for p in Path(__file__).parent.glob("test_windows_*.py")]
+if sys.platform == "win32":
+    collect_ignore += [p.name for p in Path(__file__).parent.glob("test_macos_*.py")]
 
 
 @pytest.fixture(autouse=True)
@@ -71,10 +89,11 @@ def on_windows(monkeypatch):
     ACTIVE is flipped after config.py has already chosen a platform's defaults.
     """
     from tacheles import config as config_module
-    from tacheles import windows
+    from tacheles import macos, windows
     from tacheles.desktop import capture
 
     monkeypatch.setattr(windows, "ACTIVE", True)
+    monkeypatch.setattr(macos, "ACTIVE", False)  # on a real Mac this is true, and both cannot be
     monkeypatch.setattr(
         config_module,
         "DEFAULTS",
@@ -118,10 +137,11 @@ def on_macos(monkeypatch):
     this a test would read Linux's defaults and quietly assert the wrong platform's behaviour.
     """
     from tacheles import config as config_module
-    from tacheles import macos
+    from tacheles import macos, windows
     from tacheles.desktop import capture
 
     monkeypatch.setattr(macos, "ACTIVE", True)
+    monkeypatch.setattr(windows, "ACTIVE", False)
     monkeypatch.setattr(
         config_module,
         "DEFAULTS",
