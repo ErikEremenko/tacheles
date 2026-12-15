@@ -324,7 +324,7 @@ def send_chord(chord_text: str) -> bool:
     except (hotkeys.HotkeyError, OSError):
         return False
     order = [m for m in ("ctrl", "shift", "alt", "win") if m in chord.mods]
-    keys = [_MOD_VK[m] for m in order] + [chord.vk]
+    keys = [_MOD_VK[m] for m in order] + [chord.code]
     events = [_key(api, vk, up=False) for vk in keys]
     events += [_key(api, vk, up=True) for vk in reversed(keys)]
     return _send(api, events)

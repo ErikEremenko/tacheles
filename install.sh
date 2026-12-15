@@ -1,75 +1,156 @@
-#!/bin/bash
-# tacheles installer for macOS. Per user: no administrator rights, nothing outside your home.
+#!/usr/bin/env bash
+# tacheles installer. One entry point for both platforms, because the README and llms.txt have
+# always pointed Linux users at `./install.sh` and the macOS instructions point a `curl | bash`
+# one-liner at the same file.
 #
-#   curl -fsSL https://raw.githubusercontent.com/ErikEremenko/tacheles/main/install.sh | bash
+#   Linux:  ./install.sh                 (from a clone: private virtualenv + GNOME shortcuts)
+#   macOS:  curl -fsSL .../install.sh | bash   (a self-contained binary into ~/.local/bin)
 #
-# It downloads the latest release's tacheles binary for this Mac's architecture into
-# ~/.local/bin, clears the quarantine flag the download carries, puts ~/.local/bin on your PATH
-# if it is not there already, and runs `tacheles setup`, which asks for your OpenAI API key once,
-# registers a login item and starts it. Run it again to update; your settings are kept.
-#
-# To install a binary you already have (a build from a pull request), point TACHELES_BIN at it:
-#
-#   TACHELES_BIN=~/Downloads/tacheles bash -c "$(curl -fsSL .../install.sh)"
-
+# Neither needs administrator rights.
 set -euo pipefail
 
-repo="ErikEremenko/tacheles"
-dir="$HOME/.local/bin"
-exe="$dir/tacheles"
+# TACHELES_INSTALL_DRY_RUN=1 makes each branch say which one it is and stop before touching
+# anything. tests/test_install.py uses it to prove both branches are still reachable: this file
+# once lost its entire Linux half to a careless overwrite, and nothing noticed.
+dry_run() { [ "${TACHELES_INSTALL_DRY_RUN:-}" = "1" ]; }
 
-say() { printf '%s\n' "$*"; }
-die() { printf 'tacheles: %s\n' "$*" >&2; exit 1; }
+if [ "$(uname -s)" = "Darwin" ]; then
+  dry_run && { echo "would install: macOS binary"; exit 0; }
+  install_macos() {
+  local repo dir exe asset new url profile
+  repo="ErikEremenko/tacheles"
+  dir="$HOME/.local/bin"
+  exe="$dir/tacheles"
 
-[[ "$(uname -s)" == "Darwin" ]] || die "this installer is for macOS; on Linux use pipx install tacheles"
+  say() { printf '%s\n' "$*"; }
+  die() { printf 'tacheles: %s\n' "$*" >&2; exit 1; }
 
-case "$(uname -m)" in
-  arm64) asset="tacheles-macos-arm64" ;;
-  x86_64) asset="tacheles-macos-x86_64" ;;
-  *) die "unsupported architecture $(uname -m)" ;;
+  case "$(uname -m)" in
+    arm64) asset="tacheles-macos-arm64" ;;
+    x86_64) asset="tacheles-macos-x86_64" ;;
+    *) die "unsupported architecture $(uname -m)" ;;
+  esac
+
+  say "Installing tacheles ($asset)"
+  mkdir -p "$dir"
+
+  # A running copy keeps the file busy; stop it so it can be replaced. Setup starts it again.
+  pkill -x tacheles 2>/dev/null || true
+  sleep 0.5
+
+  new="$exe.new"
+  if [[ -n "${TACHELES_BIN:-}" ]]; then
+    cp -f "$TACHELES_BIN" "$new"
+    say "  using $TACHELES_BIN"
+  else
+    url="https://github.com/$repo/releases/latest/download/$asset"
+    curl -fsSL "$url" -o "$new" || die "could not download $url
+    If no release has $asset yet, download one from a build and set TACHELES_BIN, see the top of this script."
+  fi
+
+  # A downloaded file carries a "came from the internet" mark, and Gatekeeper refuses to open an
+  # unsigned one at all. Clearing that mark is said out loud rather than done quietly: it is the
+  # one macOS check this installer skips, and on a managed machine it is a thing worth knowing
+  # you have done. Nothing else about the binary is changed, and you can check it yourself with
+  # `shasum -a 256` against the release.
+  say "  clearing the download's quarantine flag (the binary is not notarised)"
+  xattr -d com.apple.quarantine "$new" 2>/dev/null || true
+  chmod +x "$new"
+  mv -f "$new" "$exe"
+  say "  installed $exe"
+
+  if ! printf '%s' ":$PATH:" | grep -q ":$dir:"; then
+    for profile in "$HOME/.zshrc" "$HOME/.bash_profile"; do
+      [[ -e "$profile" || "$profile" == "$HOME/.zshrc" ]] || continue
+      if ! grep -qs 'tacheles installer' "$profile"; then
+        printf '\n# added by the tacheles installer\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$profile"
+        say "  added $dir to your PATH in $profile (for new terminals)"
+      fi
+    done
+    export PATH="$dir:$PATH"
+  fi
+
+  say ""
+  "$exe" setup || {
+    say ""
+    say "Setup did not finish. Run it again any time with: tacheles setup"
+  }
+  }
+  install_macos "$@"
+  exit 0
+fi
+
+# ---------------------------------------------------------------------------- Linux, from here
+
+dry_run && { echo "would install: Linux virtualenv"; exit 0; }
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PREFIX="${XDG_DATA_HOME:-$HOME/.local/share}/tacheles"
+VENV="$PREFIX/venv"
+BIN="$HOME/.local/bin"
+
+say()  { printf '\033[1m%s\033[0m\n' "$*"; }
+warn() { printf '  \033[33m!\033[0m %s\n' "$*"; }
+ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
+die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+
+say "Checking prerequisites"
+command -v python3 >/dev/null || die "python3 is required"
+PYV=$(python3 -c 'import sys;print("%d.%d"%sys.version_info[:2])')
+python3 -c 'import sys;raise SystemExit(0 if sys.version_info>=(3,11) else 1)' \
+  || die "Python 3.11+ required (found $PYV)"
+ok "python $PYV"
+
+MISSING=()
+command -v pw-record >/dev/null || command -v parecord >/dev/null \
+  || command -v arecord >/dev/null || MISSING+=("pipewire-utils")
+command -v wl-copy >/dev/null || command -v xclip >/dev/null || MISSING+=("wl-clipboard")
+command -v notify-send >/dev/null || MISSING+=("libnotify")
+if [ ${#MISSING[@]} -gt 0 ]; then
+  warn "missing: ${MISSING[*]}"
+  echo "      install with: sudo dnf install -y ${MISSING[*]}"
+  echo
+  read -rp "  Install them now with dnf? [y/N] " a
+  [[ "${a,,}" == y* ]] && sudo dnf install -y "${MISSING[@]}"
+else
+  ok "recording, clipboard and notification tools present"
+fi
+
+say "Installing into $VENV"
+mkdir -p "$PREFIX"
+[ -d "$VENV" ] || python3 -m venv "$VENV"
+"$VENV/bin/python" -m pip -q install --upgrade pip
+"$VENV/bin/python" -m pip -q install -e "$REPO"
+ok "tacheles $("$VENV/bin/tacheles" --version | awk '{print $2}') installed"
+
+mkdir -p "$BIN"
+ln -sf "$VENV/bin/tacheles" "$BIN/tacheles"
+ok "linked $BIN/tacheles"
+case ":$PATH:" in
+  *":$BIN:"*) ;;
+  *) warn "$BIN is not on your PATH — add it to your shell profile" ;;
 esac
 
-say "Installing tacheles ($asset)"
-mkdir -p "$dir"
-
-# A running copy keeps the file busy; stop it so it can be replaced. Setup starts it again.
-pkill -x tacheles 2>/dev/null || true
-sleep 0.5
-
-new="$exe.new"
-if [[ -n "${TACHELES_BIN:-}" ]]; then
-  cp -f "$TACHELES_BIN" "$new"
-  say "  using $TACHELES_BIN"
+say "API key"
+if "$VENV/bin/tacheles" auth status >/dev/null 2>&1; then
+  ok "already configured"
 else
-  url="https://github.com/$repo/releases/latest/download/$asset"
-  curl -fsSL "$url" -o "$new" || die "could not download $url
-  If no release has $asset yet, download one from a build and set TACHELES_BIN, see the top of this script."
+  echo "  Get one at https://platform.openai.com/api-keys (API billing is separate"
+  echo "  from a ChatGPT subscription)."
+  read -rp "  Store a key now? [Y/n] " a
+  [[ "${a,,}" != n* ]] && "$VENV/bin/tacheles" auth login || warn "skipped — run 'tacheles auth login' later"
 fi
 
-# A downloaded file carries a "came from the internet" mark, and Gatekeeper refuses to open an
-# unsigned one at all. Clearing that mark is said out loud rather than done quietly: it is the
-# one macOS check this installer skips, and on a managed machine it is a thing worth knowing
-# you have done. Nothing else about the binary is changed, and you can check it yourself with
-# `shasum -a 256` against the release.
-say "  clearing the download's quarantine flag (the binary is not notarised)"
-xattr -d com.apple.quarantine "$new" 2>/dev/null || true
-chmod +x "$new"
-mv -f "$new" "$exe"
-say "  installed $exe"
-
-if ! printf '%s' ":$PATH:" | grep -q ":$dir:"; then
-  for profile in "$HOME/.zshrc" "$HOME/.bash_profile"; do
-    [[ -e "$profile" || "$profile" == "$HOME/.zshrc" ]] || continue
-    if ! grep -qs 'tacheles installer' "$profile"; then
-      printf '\n# added by the tacheles installer\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$profile"
-      say "  added $dir to your PATH in $profile (for new terminals)"
-    fi
-  done
-  export PATH="$dir:$PATH"
+say "Keyboard shortcuts"
+if [[ "${XDG_CURRENT_DESKTOP:-}" == *GNOME* ]]; then
+  echo "  Super+Space dictates. GNOME currently uses that for switching input source,"
+  echo "  so it will be moved to Shift+Alt (restored on uninstall)."
+  read -rp "  Install shortcuts? [Y/n] " a
+  [[ "${a,,}" != n* ]] && "$VENV/bin/tacheles" install-hotkeys \
+    || warn "skipped — run 'tacheles install-hotkeys' later"
+else
+  warn "not GNOME — bind the commands yourself, see docs/HOTKEYS.md"
 fi
 
-say ""
-"$exe" setup || {
-  say ""
-  say "Setup did not finish. Run it again any time with: tacheles setup"
-}
+echo
+"$VENV/bin/tacheles" doctor || true

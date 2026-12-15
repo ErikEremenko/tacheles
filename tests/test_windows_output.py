@@ -13,7 +13,7 @@ import pytest
 
 from tacheles import output
 from tacheles.config import WINDOWS_DEFAULTS, load_config
-from tacheles.windows import clipboard
+from tacheles.windows import clipboard, hotkeys
 from tacheles.windows import notify as win_notify
 
 
@@ -196,3 +196,81 @@ def test_a_failure_with_saved_audio_is_offered_again(cfg, tmp_path):
     n.failed("Could not reach api.openai.com", tmp_path / "x.wav")
     assert n.failed_path == tmp_path / "x.wav"
     assert tray.state == "error" and "recording saved" in tray.toasts[-1][0]
+
+
+# --------------------------------------------------------------------------- the real chord path
+
+
+class FakeUser32:
+    """Enough user32 for send_chord: it records what SendInput was handed."""
+
+    def __init__(self):
+        self.sent: list[tuple[int, bool]] = []
+
+    def MapVirtualKeyW(self, vk, _kind):  # noqa: N802 - the Win32 name
+        return vk
+
+    def SendInput(self, count, array, _size):  # noqa: N802
+        for i in range(count):
+            event = array[i]
+            self.sent.append((event.ki.wVk, bool(event.ki.dwFlags & clipboard.KEYEVENTF_KEYUP)))
+        return count
+
+
+@pytest.fixture
+def win32(monkeypatch, on_windows):
+    """send_chord against a fake SendInput, with the real parser and the real key building.
+
+    Every other test in this file stubs `send_chord` itself, which is why a rename of Chord.vk to
+    Chord.code went unnoticed until it reached a real Windows machine: the stub never built a key
+    event, so nothing read the field. This one does.
+    """
+    from types import SimpleNamespace
+
+    user32 = FakeUser32()
+    monkeypatch.setattr(
+        clipboard, "_api", lambda: SimpleNamespace(user32=user32, kernel32=SimpleNamespace())
+    )
+    return user32
+
+
+def test_send_chord_builds_real_key_events_for_the_default_paste(win32):
+    assert clipboard.send_chord("ctrl+v") is True
+    ctrl, v = 0x11, hotkeys.KEYS["v"]
+    # Down in order, then up in reverse, so nothing is left held.
+    assert win32.sent == [(ctrl, False), (v, False), (v, True), (ctrl, True)]
+
+
+def test_send_chord_handles_every_modifier_the_parser_accepts(win32):
+    assert clipboard.send_chord("ctrl+shift+alt+win+insert") is True
+    pressed = [vk for vk, up in win32.sent if not up]
+    assert pressed[-1] == hotkeys.KEYS["insert"]
+    assert set(pressed[:-1]) == {0x11, 0x10, 0x12, 0x5B}
+
+
+def test_send_chord_refuses_a_chord_it_cannot_parse(win32):
+    assert clipboard.send_chord("ctrl+banana") is False
+    assert win32.sent == []
+
+
+def test_deliver_pastes_through_the_real_chord_builder(win32, monkeypatch):
+    """The end of the delivery path, with only the clipboard faked.
+
+    Had this existed, the Chord.vk rename would have failed here rather than on the first
+    dictation someone tried on Windows.
+    """
+    from tacheles.config import load_config
+
+    held = {"text": "something else"}
+    monkeypatch.setattr(clipboard, "snapshot", lambda: None)
+    monkeypatch.setattr(clipboard, "set_text", lambda t: held.__setitem__("text", t) or True)
+    monkeypatch.setattr(clipboard, "get_text", lambda: held["text"])
+    monkeypatch.setattr(clipboard, "wait_for_modifiers", lambda timeout=2.0: True)
+    monkeypatch.setattr(clipboard, "sequence", lambda: 1)
+
+    cfg = load_config()
+    cfg.data["general"] = {**cfg.general, "output_mode": "paste"}
+    result = clipboard.deliver("hello", cfg)
+    assert result.injected is True, result.detail
+    assert win32.sent, "no key events reached SendInput"
+    assert win32.sent[0][0] == 0x11  # Ctrl down first
