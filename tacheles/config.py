@@ -69,6 +69,11 @@ DEFAULTS: dict[str, Any] = {
         "ca_bundle": "",
         # Last resort, and a bad one: it makes the connection unauthenticated. Prefer ca_bundle.
         "verify_tls": True,
+        # Only for a self-hosted endpoint that asks for one (see relay/). Sent as the
+        # X-Relay-Token header, alongside — not instead of — your OpenAI key. TACHELES_RELAY_TOKEN
+        # overrides it. It opens your own relay and nothing else, so it is a far weaker credential
+        # than the API key, but the config file is still written 0600.
+        "relay_token": "",
     },
     "local": {
         # Where your local transcription server listens. whisper.cpp's `whisper-server`
@@ -490,5 +495,7 @@ def set_value(section: str, key: str, value, path: Path | None = None) -> Path:
     else:
         text = text.rstrip("\n") + f"\n\n[{section}]\n{key} = {rendered}\n"
 
-    p.write_text(text, encoding="utf-8")
+    # write_private, not write_text: [network] relay_token is a credential, and a file that is
+    # briefly world-readable is a real leak rather than a theoretical one.
+    write_private(p, text)
     return p

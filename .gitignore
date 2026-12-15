@@ -14,3 +14,8 @@ venv/
 .env
 env
 secrets/
+
+# relay/ is a Cloudflare Worker; these are its build and local-secret artefacts.
+relay/node_modules/
+relay/.wrangler/
+relay/.dev.vars

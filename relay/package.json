@@ -1,0 +1,17 @@
+{
+  "name": "tacheles-relay",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A small personal relay so Tacheles dictation clients can reach OpenAI's transcription API with a key that never sits on a laptop.",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test",
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev",
+    "tail": "wrangler tail"
+  },
+  "devDependencies": {
+    "wrangler": "^4.42.0"
+  }
+}
