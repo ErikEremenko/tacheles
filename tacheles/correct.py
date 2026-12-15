@@ -316,6 +316,40 @@ def spoken_addresses(text: str) -> tuple[str, list[Correction]]:
 # --------------------------------------------------------------------------- aliases
 
 
+#: When an alias is allowed to fire.
+ALWAYS, CAREFUL = "always", "careful"
+
+
+@dataclass(frozen=True)
+class Alias:
+    """A learned correction, and how freely it may be applied.
+
+    Aliases exist because the model hears something phonetically distant from the right word, and
+    they are applied before every other tier with no spell check in front of them. That is right
+    for "coobernetties" and wrong for "air france", and the difference is not something the code
+    could tell until it was asked to.
+
+    `always`   the misheard form is not ordinary language, so correcting it cannot destroy
+               anything. "coobernetties", "P and PM", "takhiless".
+    `careful`  the misheard form is also real text, so it is corrected only where the surrounding
+               words show it was a mistranscription — at least one word of the match unrecognised
+               by the spell checker. This is what stops "we flew Air France to Berlin" becoming
+               "we flew Erfurt to Berlin", which it did.
+
+    The shipped `default_aliases.toml` states this as rule 1 in a comment: "The misheard form must
+    not be ordinary English." Nothing enforced it, and `tacheles fix` applied no such test to what
+    a user taught, which is how the rule the project wrote for itself was broken only by the path
+    that writes most of the aliases.
+    """
+
+    to: str
+    when: str = ALWAYS
+
+    @property
+    def careful(self) -> bool:
+        return self.when == CAREFUL
+
+
 def alias_path() -> Path:
     return data_dir() / "aliases.json"
 
@@ -343,25 +377,163 @@ def default_aliases() -> dict[str, str]:
 
 
 def load_aliases(include_defaults: bool = True) -> dict[str, str]:
-    """Learned aliases, layered over the shipped ones so the user's always win."""
-    merged: dict[str, str] = dict(default_aliases()) if include_defaults else {}
+    """Learned aliases as plain text, layered over the shipped ones so the user's always win.
+
+    Kept returning `{wrong: right}` because that is what every listing and count wants. The tier
+    lives in alias_rules().
+    """
+    return {wrong: rule.to for wrong, rule in alias_rules(include_defaults).items()}
+
+
+def alias_rules(include_defaults: bool = True) -> dict[str, Alias]:
+    """Learned aliases with their tier.
+
+    A stored value may be a bare string, which is every alias taught before tiers existed. Those
+    keep their old behaviour — `always` — rather than being reinterpreted: changing what somebody's
+    existing corrections do without being asked would be worse than the problem.
+    """
+    merged: dict[str, Alias] = (
+        {wrong: Alias(right, ALWAYS) for wrong, right in default_aliases().items()}
+        if include_defaults
+        else {}
+    )
     try:
         raw = json.loads(alias_path().read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return merged
-    merged.update({str(k).lower(): str(v) for k, v in raw.items() if k and v})
+    for key, value in raw.items():
+        if not key:
+            continue
+        if isinstance(value, dict):
+            to = str(value.get("to") or "")
+            when = str(value.get("when") or ALWAYS)
+            if to:
+                merged[str(key).lower()] = Alias(to, CAREFUL if when == CAREFUL else ALWAYS)
+        elif value:
+            merged[str(key).lower()] = Alias(str(value), ALWAYS)
     return merged
 
 
-def save_alias(wrong: str, right: str) -> Path:
+@dataclass(frozen=True)
+class AliasReview:
+    """What is worth knowing before an alias is stored."""
+
+    when: str
+    reasons: tuple[str, ...] = ()
+    target_hint: str | None = None
+    #: True when the misheard form is ordinary language, whether or not the tier was changed.
+    #: Reported rather than acted on: see review_alias for why that is not sufficient grounds.
+    ordinary: bool = False
+
+    @property
+    def careful(self) -> bool:
+        return self.when == CAREFUL
+
+
+def _unrecognised(words: list[str], dicts: list[str]) -> frozenset[str] | None:
+    """Words no dictionary knows, in any capitalisation.
+
+    An alias key is stored lower-cased, and hunspell knows "France" but not "france". Asking only
+    about the stored form makes every proper noun look like a mistranscription — which let
+    `air france` and `vladimir putin`, the two aliases that started this, escape the careful tier
+    entirely. Both forms are asked, and a word counts as unknown only if neither is recognised.
+    """
+    if not words:
+        return frozenset()
+    # Asked about the title-case form only. spell_unknown lower-cases what it returns, so asking
+    # about "france" and "France" in one call collapses both answers into the same key and the
+    # recognised one is lost. Title case is the generous question: a word hunspell knows in any
+    # capitalisation is known in that one, and a genuine mistranscription is unknown either way.
+    unknown = spell_unknown([w.title() for w in words], dicts)
+    if unknown is None:
+        return None
+    # Lower-cased, like everything spell_unknown returns, so every caller can compare one way.
+    return frozenset(w.lower() for w in words if w.title().lower() in unknown)
+
+
+def review_alias(
+    wrong: str, right: str, vocab: tuple[str, ...] = (), languages: tuple[str, ...] = ("en",)
+) -> AliasReview:
+    """Decide how freely an alias may be applied, and what to warn about.
+
+    This is the check that was missing. The shipped alias file states the rule in a comment —
+    "The misheard form must not be ordinary English" — and lists what was rejected under it, but
+    `tacheles fix` applied no such test, so the rule bound the file the project maintains and not
+    the path that writes most of the aliases. That is how `air france -> Erfurt` and
+    `VX -> Vexley` came to exist.
+
+    Nothing here refuses. The user heard what they heard, and a tool that argues with a correction
+    somebody is certain of is a tool they stop using. It picks the tier and says why.
+    """
+    wrong, right = wrong.strip(), right.strip()
+    reasons: list[str] = []
+    when = ALWAYS
+
+    dicts, _missing = resolve_dictionaries(languages or ("en",))
+    known = frozenset(term.strip().lower() for term in vocab if term.strip())
+
+    # 1. Is the misheard form ordinary text? Then correcting it everywhere destroys real writing.
+    source_words = [w for w in TOKEN_RE.findall(wrong) if w]
+    unknown = _unrecognised(source_words, dicts)
+    if wrong.lower() in known:
+        # The only automatic downgrade. A vocabulary entry is an explicit statement that this is
+        # a word you say on purpose, which no heuristic needs to second-guess.
+        when = CAREFUL
+        reasons.append(
+            f"{wrong!r} is already in your vocabulary, so it will be corrected only where the "
+            "surrounding words show a mistranscription"
+        )
+    elif unknown is not None and source_words and not unknown:
+        # Warned about, not downgraded. Being ordinary language is not sufficient grounds: the
+        # shipped aliases include "cloud code" for "Claude Code", which is made entirely of
+        # ordinary words and is nonetheless always a mishearing. Downgrading that would stop it
+        # firing at all, and nobody would notice until the corrections quietly stopped working.
+        # Whether a phrase is "wrong in every context" is judgement, and judgement belongs to the
+        # person, so this says what it sees and leaves the decision to them.
+        reasons.append(
+            f"{wrong!r} is ordinary language, so this will also change it where you meant it"
+        )
+    elif unknown is None:
+        reasons.append("no spell checker here, so this could not be checked against a dictionary")
+
+    # 2. Is the correction itself right? A target nobody recognises is usually a typo, and a typo
+    #    in a target corrupts every future transcript silently.
+    target_hint = None
+    target_words = [w for w in TOKEN_RE.findall(right) if w]
+    if target_words and known:
+        close = difflib.get_close_matches(right.lower(), sorted(known), n=1, cutoff=0.82)
+        if close and close[0] != right.lower():
+            match = next((t for t in vocab if t.strip().lower() == close[0]), close[0])
+            if match != right:
+                target_hint = match
+    if target_hint is None and target_words:
+        unknown_target = _unrecognised(target_words, dicts)
+        if (
+            unknown_target
+            and right.lower() not in known
+            and all(w.lower() in unknown_target for w in target_words)
+        ):
+            reasons.append(
+                f"{right!r} is in neither your vocabulary nor a dictionary — check the spelling"
+            )
+
+    ordinary = bool(unknown is not None and source_words and not unknown)
+    return AliasReview(when, tuple(reasons), target_hint, ordinary)
+
+
+def save_alias(wrong: str, right: str, when: str = ALWAYS) -> Path:
     wrong = wrong.strip()
     right = right.strip()
     if not wrong or not right:
         raise ValueError("both the misheard text and the correction are required")
-    aliases = load_aliases(include_defaults=False)
-    aliases[wrong.lower()] = right
+    raw: dict = {}
+    with contextlib.suppress(OSError, json.JSONDecodeError):
+        raw = json.loads(alias_path().read_text(encoding="utf-8"))
+    # Stored as an object only when it needs to be. An always-alias stays a bare string, so the
+    # file keeps reading the way it always has for anyone who opens it.
+    raw[wrong.lower()] = {"to": right, "when": CAREFUL} if when == CAREFUL else right
     return write_private(
-        alias_path(), json.dumps(dict(sorted(aliases.items())), indent=1, ensure_ascii=False)
+        alias_path(), json.dumps(dict(sorted(raw.items())), indent=1, ensure_ascii=False)
     )
 
 
@@ -445,6 +617,34 @@ def _is_inflection(token: str, target: str) -> bool:
     """
     t, g = token.lower(), target.lower()
     return t.startswith(g) and len(t) > len(g) and len(t) - len(g) <= 4
+
+
+def _is_ordinary(
+    text: str, unknown: frozenset[str], unverified: bool, vocab: frozenset[str] = frozenset()
+) -> bool:
+    """Whether this looks like something somebody meant to say.
+
+    Two ways for it to count, because a dictionary alone is not enough:
+
+    * Every word is recognised by the spell checker. That covers "air france" and "Vladimir
+      Putin" — real text an alias must not quietly rewrite.
+    * It is in the vocabulary. No dictionary contains "VX", "pnpm" or "Dokploy", so the spell
+      check cannot defend them; the profile is the list of words this person says on purpose, and
+      correcting one of those away is wrong whatever tier the alias is.
+
+    Unverifiable counts as ordinary: without a dictionary for a declared language there is no
+    evidence the text was wrong, and needing evidence is the whole point of the careful tier. That
+    makes a careful alias inert where there is no spell checker, which is the safe direction — the
+    text survives and the correction is offered for review instead.
+    """
+    if text.strip().lower() in vocab:
+        return True
+    if unverified:
+        return True
+    words = [w for w in re.findall(r"[^\W\d_][\w'-]*", text) if w]
+    if not words:
+        return False
+    return all(w.lower() not in unknown for w in words)
 
 
 def _classify(
@@ -583,14 +783,25 @@ def _inside_address(text: str, start: int, end: int) -> bool:
 def correct(
     text: str,
     vocab: tuple[str, ...],
-    aliases: dict[str, str] | None = None,
+    aliases: dict[str, str] | dict[str, Alias] | None = None,
     languages: tuple[str, ...] = ("en",),
     cfg_spoken: bool = True,
 ) -> CorrectionResult:
-    """Correct a transcript against the vocabulary. Never raises on odd input."""
+    """Correct a transcript against the vocabulary. Never raises on odd input.
+
+    `aliases` accepts either shape: a plain mapping, where every entry is treated as `always`,
+    which is what a caller passing its own corrections means; or the tiered mapping from
+    alias_rules(), which is what a dictation uses.
+    """
     if not text.strip():
         return CorrectionResult(text)
-    aliases = load_aliases() if aliases is None else aliases
+    if aliases is None:
+        rules = alias_rules()
+    else:
+        rules = {
+            wrong: value if isinstance(value, Alias) else Alias(str(value), ALWAYS)
+            for wrong, value in aliases.items()
+        }
     langs = languages or ("en",)
     dicts, missing = resolve_dictionaries(langs)
     tokens = TOKEN_RE.findall(text)
@@ -604,6 +815,8 @@ def correct(
     else:
         unverified = bool(missing)
     canon, singles, multi, despaced = _index(vocab)
+    # The words this person says on purpose. An alias must not correct one of them away.
+    known = frozenset(term.strip().lower() for term in vocab if term.strip())
     applied: list[Correction] = []
     suggested: list[Correction] = []
     out = text
@@ -617,16 +830,23 @@ def correct(
     # replacement as a template, so a vocabulary term or alias containing \1 or \g<0> would be
     # read as a backreference instead of literal text. A callable is never parsed.
     # 1. Learned aliases, longest first so multi-word aliases win over their parts.
-    for wrong in sorted(aliases, key=len, reverse=True):
-        right = aliases[wrong]
+    for wrong in sorted(rules, key=len, reverse=True):
+        rule = rules[wrong]
+        right = rule.to
         pattern = re.compile(rf"(?<!\w){re.escape(wrong)}(?!\w)", re.I)
         changed = 0
+        held_back = 0
 
-        def _apply(match, _right=right):
-            nonlocal changed
+        def _apply(match, _right=right, _rule=rule):
+            nonlocal changed, held_back
             # Text that is already the replacement is not a correction. Without this, a
             # case-only alias ("PNPM" -> "pnpm") matched correct text and reported pnpm -> pnpm.
             if match.group(0) == _right:
+                return match.group(0)
+            # A careful alias fires only where the match is not ordinary language. "air france"
+            # is a real thing to say, and correcting it unconditionally destroyed the sentence.
+            if _rule.careful and _is_ordinary(match.group(0), unknown, unverified, known):
+                held_back += 1
                 return match.group(0)
             changed += 1
             return _right
@@ -634,6 +854,10 @@ def correct(
         out = pattern.sub(_apply, out)
         if changed:
             applied.append(Correction(wrong, right, 1.0, "alias"))
+        if held_back and not changed:
+            # Offered rather than applied, so a correction that was right this time is one
+            # `tacheles review` away instead of lost.
+            suggested.append(Correction(wrong, right, 1.0, "suggested"))
 
     # 2. Compound terms that the model split into separate words.
     if despaced:

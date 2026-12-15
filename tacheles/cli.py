@@ -365,16 +365,35 @@ def cmd_retry(args, cfg: Config) -> int:
 
 def cmd_fix(args, cfg: Config) -> int:
     """Teach a correction. This is how the tool learns what fuzzy matching cannot reach."""
+    profile = resolve_profile(cfg, args.profile)
+    review = correct.review_alias(args.wrong, args.right, profile.keywords, profile.languages)
+    when = correct.ALWAYS if args.always else (correct.CAREFUL if args.careful else review.when)
     try:
-        path = correct.save_alias(args.wrong, args.right)
+        path = correct.save_alias(args.wrong, args.right, when)
     except ValueError as exc:
         return _err(str(exc))
+
     print(f'"{args.wrong}" will now be corrected to "{args.right}"')
+    if when == correct.CAREFUL:
+        print("  only where the words around it show it was a mistranscription, because:")
+    for reason in review.reasons:
+        print(f"    {reason}")
+    if when == correct.CAREFUL:
+        print(
+            "  Apply it everywhere instead with: tacheles fix --always "
+            f'"{args.wrong}" "{args.right}"'
+        )
+    if review.target_hint:
+        print("")
+        print(f'  Did you mean "{review.target_hint}"? Your vocabulary spells it that way.')
+        print(f'  If so: tacheles fix "{args.wrong}" "{review.target_hint}"')
     print(f"stored in {path}")
     return 0
 
 
 def cmd_aliases(args, cfg: Config) -> int:
+    if args.check:
+        return _check_aliases(cfg)
     if args.forget:
         if correct.forget_alias(args.forget):
             print(f"forgot {args.forget!r}")
@@ -397,6 +416,48 @@ def cmd_aliases(args, cfg: Config) -> int:
                 continue
             print(f"  {wrong:28s} -> {right}")
     print(f"\n{len(learned)} learned, {len(shipped) - len(overridden)} built in", file=sys.stderr)
+    return 0
+
+
+def _check_aliases(cfg: Config) -> int:
+    """Audit the aliases already stored, and change nothing.
+
+    Deliberately read-only. These are corrections somebody taught on purpose, and rewriting them
+    because a heuristic disagrees would be a worse betrayal than the bug it is trying to fix. It
+    reports, and every suggestion comes with the command that would apply it.
+    """
+    profile = resolve_profile(cfg, None)
+    rules = correct.alias_rules(include_defaults=False)
+    if not rules:
+        print("nothing learned yet")
+        return 0
+
+    suspects: list[tuple[str, correct.Alias, correct.AliasReview]] = []
+    for wrong, rule in sorted(rules.items()):
+        review = correct.review_alias(wrong, rule.to, profile.keywords, profile.languages)
+        # Only worth reporting where it disagrees with how the alias is actually stored, or where
+        # the target itself looks wrong.
+        if review.target_hint or (review.ordinary and not rule.careful):
+            suspects.append((wrong, rule, review))
+
+    print(f"{len(rules)} learned correction(s), {len(suspects)} worth a look\n")
+    if not suspects:
+        print("Nothing looks risky. A correction is flagged when the misheard form is ordinary")
+        print("language, when it is a word already in your vocabulary, or when the replacement")
+        print("itself looks misspelled.")
+        return 0
+
+    for wrong, rule, review in suspects:
+        print(f'  "{wrong}" -> "{rule.to}"')
+        for reason in review.reasons:
+            print(f"      {reason}")
+        if review.target_hint:
+            print(f'      your vocabulary spells it "{review.target_hint}"')
+            print(f'      fix it with:  tacheles fix "{wrong}" "{review.target_hint}"')
+        elif review.ordinary and not rule.careful:
+            print(f'      restrict it with:  tacheles fix --careful "{wrong}" "{rule.to}"')
+        print("")
+    print("Nothing has been changed. Each line above says the command that would change it.")
     return 0
 
 
@@ -572,6 +633,18 @@ def cmd_last(args, cfg: Config) -> int:
     rows = history.tail(max(1, args.n))
     if not rows:
         return _err("no transcripts yet")
+    if args.timings:
+        # One line, meant to be copied into a message. "That took ten seconds" is impossible to
+        # act on; "api 9.8s of 10.4s total" says which half of the world to look at.
+        from . import timing
+
+        row = rows[-1]
+        line = timing.describe(row.get("timings"), row.get("audio_seconds"))
+        if not line:
+            print("that dictation was recorded before timings existed; the next one will have them")
+            return 0
+        print(f"{line}  [{row.get('model') or 'unknown model'}]")
+        return 0
     if args.n > 1 and not args.copy:
         for r in rows:
             ts = time.strftime("%H:%M", time.localtime(r.get("ts", 0)))
@@ -1392,10 +1465,26 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("fix", cmd_fix, "teach a correction (tacheles fix Bosham Beauchamp)")
     sp.add_argument("wrong", help="what it heard")
     sp.add_argument("right", help="what you actually said")
+    sp.add_argument(
+        "--always",
+        action="store_true",
+        help="apply it everywhere, even where the misheard form is ordinary language",
+    )
+    sp.add_argument(
+        "--careful",
+        action="store_true",
+        help="apply it only where the surrounding words show a mistranscription",
+    )
+    sp.add_argument("-p", "--profile", help="check it against this profile's vocabulary")
 
     sp = add("aliases", cmd_aliases, "list corrections, learned and built in")
     sp.add_argument("--forget", metavar="WRONG", help="remove one")
     sp.add_argument("--learned-only", action="store_true", help="hide the built-in ones")
+    sp.add_argument(
+        "--check",
+        action="store_true",
+        help="look for corrections that could corrupt ordinary text, and change nothing",
+    )
 
     add("review", cmd_review, "confirm suggested corrections from the last dictation")
 
@@ -1407,6 +1496,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("last", cmd_last, "print or re-copy the most recent transcript")
     sp.add_argument("-n", type=int, default=1, help="how many to show")
     sp.add_argument("-c", "--copy", action="store_true", help="copy it to the clipboard")
+    sp.add_argument(
+        "--timings",
+        action="store_true",
+        help="one line saying where the time went, for sending to somebody",
+    )
 
     sp = add(
         "install-indicator", cmd_install_indicator, "install the GNOME top-bar recording indicator"
