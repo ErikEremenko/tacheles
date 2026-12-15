@@ -207,3 +207,40 @@ def test_every_win32_call_has_its_signature_declared(function):
         "it guesses a 32-bit int and truncates every handle"
     )
     assert f"{function}.restype" in source, f"{function} has no declared restype"
+
+
+# --------------------------------------------------------------------------- both questions
+
+
+def test_an_admin_reaching_it_through_the_group_is_private():
+    """The case that broke the first rule. The Windows runner signs in as the built-in
+    Administrator (RID 500), whose access to its own profile arrives through S-1-5-32-544 rather
+    than an ACE naming the account."""
+    ok, detail = acl.verdict([SYSTEM, ADMINISTRATORS], me=ME, reachable=True)
+    assert ok, detail
+
+
+def test_a_file_the_user_cannot_read_is_not_private_either():
+    """A DACL nobody but SYSTEM can use is exclusive and still wrong; the name of this check is
+    `only_the_user_can_reach`, and it should verify both halves of its own name."""
+    ok, detail = acl.verdict([SYSTEM], me=ME, reachable=False)
+    assert not ok
+    assert "cannot read it" in detail
+
+
+def test_every_problem_is_reported_not_just_the_first():
+    """A message naming one problem when there are two sends somebody to fix half of it."""
+    ok, detail = acl.verdict([EVERYONE, SOMEBODY_ELSE], me=ME, reachable=False)
+    assert not ok
+    assert EVERYONE in detail
+    assert SOMEBODY_ELSE in detail
+    assert "cannot read it" in detail
+
+
+def test_reachability_is_measured_by_opening_the_file(tmp_path):
+    """Not derived from the DACL, and not from token groups: opening the file is the thing group
+    membership would grant, so it cannot be wrong about it."""
+    readable = tmp_path / "readable"
+    readable.write_text("x", encoding="utf-8")
+    assert acl._can_read(readable) is True
+    assert acl._can_read(tmp_path / "not-there") is False

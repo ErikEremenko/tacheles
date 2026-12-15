@@ -96,27 +96,52 @@ def _kernel32():
     return lib
 
 
-def verdict(grantees: list[str], me: str) -> tuple[bool, str]:
-    """Whether a DACL granting exactly these SIDs is acceptable for a private file.
+def verdict(grantees: list[str], me: str, reachable: bool = True) -> tuple[bool, str]:
+    """Whether a DACL granting these SIDs describes a file only this user can reach.
 
-    The question is **exclusivity**: can any account other than this one reach the file. It is not
-    whether this user can -- that is already proven by having read the file, and requiring the
-    user's own SID in the DACL was wrong. Access can arrive through a group: the Windows runner
-    signs in as the built-in Administrator, whose access to its own profile comes via
-    S-1-5-32-544 and not through an ACE naming the account, so the stricter rule failed a file that
-    was perfectly private. A legitimate case, and the rule did not survive contact with it.
+    Two questions, and the answer names every way either one fails rather than stopping at the
+    first. A message that reports one problem when there are two sends somebody to fix half of it.
 
-    Separated from every Win32 call so the decision -- the part with judgement in it -- can be
-    tested on any machine, and so a reader can check the rule without reading ctypes.
+    **Exclusivity.** Nothing outside {this user, SYSTEM, Administrators} may be granted anything.
+    Administrators stays acceptable because an administrator can take ownership of any file on the
+    machine whatever its DACL says; excluding the group would fail every file in every profile and
+    teach the user to ignore the answer.
+
+    **Reachability.** The user must be able to read it. This is *not* answered by looking for their
+    SID in the DACL: the Windows runner signs in as the built-in Administrator, whose access to its
+    own profile arrives through S-1-5-32-544 and not through an ACE naming the account. A rule
+    requiring the account's own SID rejected a perfectly private file. So reachability is measured
+    by opening the file, which is the thing group membership would grant and therefore cannot be
+    wrong about it -- no token-group enumeration required, and nothing to get subtly wrong in
+    ctypes.
     """
+    problems: list[str] = []
     if not grantees:
         # An empty DACL denies everyone, but a DACL that could not be read arrives here the same
         # way, and "I could not tell" must never be reported as "it is safe".
-        return False, "the file has no access-control entries, so nothing could be verified"
+        problems.append("the file has no access-control entries, so nothing could be verified")
     strangers = sorted(set(grantees) - {me} - ALWAYS_ALLOWED)
     if strangers:
-        return False, "these can also reach it: " + ", ".join(strangers)
+        problems.append("these can also reach it: " + ", ".join(strangers))
+    if not reachable:
+        problems.append("this user cannot read it, so the permissions are wrong in both directions")
+    if problems:
+        return False, "; ".join(problems)
     return True, f"only this user, SYSTEM and Administrators ({len(grantees)} entries)"
+
+
+def _can_read(path: Path) -> bool:
+    """Whether this process can actually read the file.
+
+    Measured rather than derived. Access may come through any group in the user's token, and asking
+    Windows to enumerate those is a second ctypes surface to get wrong when opening the file settles
+    it directly.
+    """
+    try:
+        with open(path, "rb"):
+            return True
+    except OSError:
+        return False
 
 
 def current_user_sid() -> str:
@@ -221,7 +246,9 @@ def only_the_user_can_reach(path: Path) -> tuple[bool, str]:
     if not Path(path).exists():
         return False, f"{path} does not exist, so its permissions could not be read"
     try:
-        return verdict(file_grantees(Path(path)), me=current_user_sid())
+        return verdict(
+            file_grantees(Path(path)), me=current_user_sid(), reachable=_can_read(Path(path))
+        )
     except OSError as exc:
         log.debug("the ACL of %s could not be read: %s", path, exc)
         return False, f"the permissions could not be read: {exc}"
