@@ -67,6 +67,12 @@ def _forcing_names(*sources: str) -> set[str]:
 def _forces_a_platform(source: str, args: set[str], forcing: set[str]) -> bool:
     if args & forcing:
         return True
+    # `@pytest.mark.usefixtures("on_linux")` is the ordinary way to take a fixture a test does not
+    # need the value of, and it counts exactly as much as naming it in the signature. Missing this
+    # made the guard reject a test that was already pinned, which teaches people to work around
+    # the guard rather than fix the test -- the worst thing a guard like this can do.
+    if any(re.search(rf'usefixtures\([^)]*["\']{name}["\']', source) for name in forcing):
+        return True
     tree = ast.parse(source) if source.strip().startswith("def ") else None
     if tree is not None:
         called = {
