@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-import fcntl
 import json
 import os
 import subprocess
@@ -22,10 +21,15 @@ import wave
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import audio, history, keep
+from . import audio, history, keep, windows
 from . import correct as correct_mod
 from .config import Config, resolve_profile, runtime_dir
 from .notify import Notifier
+
+try:
+    import fcntl
+except ImportError:  # Windows: msvcrt's byte-range lock does the same job, see _windows_lock
+    fcntl = None
 
 IDLE, RECORDING, TRANSCRIBING = "idle", "recording", "transcribing"
 
@@ -67,6 +71,10 @@ def exclusive_lock(timeout: float = 10.0):
     """
     p = lock_path()
     p.parent.mkdir(parents=True, exist_ok=True)
+    if fcntl is None:
+        with _windows_lock(p, timeout):
+            yield
+        return
     fh = p.open("w")
     deadline = time.monotonic() + timeout
     try:
@@ -82,6 +90,40 @@ def exclusive_lock(timeout: float = 10.0):
     finally:
         with contextlib.suppress(OSError):
             fcntl.flock(fh, fcntl.LOCK_UN)
+        fh.close()
+
+
+@contextlib.contextmanager
+def _windows_lock(p: Path, timeout: float):
+    """exclusive_lock on Windows, where there is no flock.
+
+    On Windows the recordings are started and stopped by threads of one process, `tacheles run`,
+    rather than by separate processes, but each thread opens its own handle and a byte-range lock
+    excludes other handles whatever process holds them, so the guarantee is the same. Opened
+    for append because truncating a file another handle has locked can fail.
+    """
+    import msvcrt
+
+    fh = p.open("a+")
+    deadline = time.monotonic() + timeout
+    locked = False
+    try:
+        while True:
+            fh.seek(0)
+            try:
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                locked = True
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise SessionError("Timed out waiting for the tacheles lock") from None
+                time.sleep(0.02)
+        yield
+    finally:
+        if locked:
+            with contextlib.suppress(OSError):
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
         fh.close()
 
 
@@ -199,6 +241,10 @@ class Session:
 
     def _spawn_reaper(self, pid: int) -> None:
         """Detached watchdog so a forgotten recording cannot run forever."""
+        if windows.ACTIVE:
+            # The recording lives inside `tacheles run`, which a second process cannot stop, so
+            # the agent runs this watchdog itself (windows/agent.py, _arm_autostop).
+            return
         limit = int(self.cfg.audio.get("max_seconds", 600) or 0)
         if limit <= 0:
             return
