@@ -29,7 +29,7 @@ from pathlib import Path
 from .. import config as cfg_module
 from .. import history, historyui, keep, network, output, session, transcribe, windows
 from ..config import Config, data_dir, secure_dir
-from ..desktop import instance, startup
+from ..desktop import control, instance, startup
 from . import hotkeys, notify, tray
 
 log = logging.getLogger("tacheles.agent")
@@ -217,6 +217,7 @@ class Agent:
         self.notifier = notify.TrayNotifier(cfg, self.tray, hint=self.hint)
         self.listener = None
         self._actions: queue.Queue[str | None] = queue.Queue()
+        self.control = control.Server(self.control_action)
 
     # ------------------------------------------------------------------ the hook
 
@@ -429,9 +430,26 @@ class Agent:
         self.tray.stop()
 
     def _stop_hook(self) -> None:
+        with contextlib.suppress(Exception):
+            self.control.stop()
         if self.listener is not None:
             with contextlib.suppress(Exception):
                 self.listener.stop()
+
+    # ------------------------------------------------------------------ control channel
+
+    def control_action(self, action: str, profile: str | None) -> control.Reply:
+        """An instruction from `tacheles toggle` and friends in another process.
+
+        Routed through the same Session the hotkey uses, and arming the same auto-stop, so a
+        recording started this way is not a different kind of recording.
+        """
+        return control.perform(
+            action,
+            profile,
+            self._session,
+            on_recording=lambda: self._arm_autostop(session.read_state().started_at),
+        )
 
     # ------------------------------------------------------------------ main loop
 
@@ -447,6 +465,8 @@ class Agent:
             self.notifier.error(f"The keyboard hook could not be installed: {exc}")
             return 1
         threading.Thread(target=self._dispatch, name="tacheles-dispatch", daemon=True).start()
+        if not self.control.start():
+            log.warning("`tacheles toggle` from another terminal will not reach this app")
 
         for name, problem in self.matcher.errors.items():
             self.notifier.info(f"Hotkey {name} ignored", problem)
