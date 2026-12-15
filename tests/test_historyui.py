@@ -67,7 +67,9 @@ def test_dates_read_the_way_people_say_them(log):
 def test_a_long_transcript_is_shortened_for_the_list_but_not_for_the_clipboard(log, monkeypatch):
     long_text = "word " * 200
     monkeypatch.setattr(
-        history, "search", lambda term="", limit=0: [{"ts": 0, "text": long_text, "audio_seconds": 1}]
+        history,
+        "search",
+        lambda term="", limit=0: [{"ts": 0, "text": long_text, "audio_seconds": 1}],
     )
     row = historyui.rows()[0]
     assert len(row.preview) <= historyui.PREVIEW
@@ -79,7 +81,9 @@ def test_a_multiline_transcript_is_one_line_in_the_list(log, monkeypatch):
     monkeypatch.setattr(
         history,
         "search",
-        lambda term="", limit=0: [{"ts": 0, "text": "first line\n\nsecond line", "audio_seconds": 1}],
+        lambda term="", limit=0: [
+            {"ts": 0, "text": "first line\n\nsecond line", "audio_seconds": 1}
+        ],
     )
     assert "\n" not in historyui.rows()[0].preview
 
