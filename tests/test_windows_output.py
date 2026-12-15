@@ -1,0 +1,198 @@
+"""Delivery on Windows: clipboard first and read back, then Ctrl+V, then the old clipboard back.
+
+The Win32 calls are replaced by recorders here; the tests marked for Windows use the real ones.
+"""
+
+import ctypes
+import io
+import sys
+import types
+import wave
+
+import pytest
+
+from tacheles import output
+from tacheles.config import WINDOWS_DEFAULTS, load_config
+from tacheles.windows import clipboard
+from tacheles.windows import notify as win_notify
+
+
+@pytest.fixture
+def cfg():
+    c = load_config()
+    for section, values in WINDOWS_DEFAULTS.items():
+        c.data.setdefault(section, {}).update(values)
+    return c
+
+
+@pytest.fixture
+def desk(monkeypatch, on_windows):
+    """A Windows desktop as the clipboard module sees it."""
+    state = types.SimpleNamespace(
+        clipboard="what you copied earlier",
+        seq=41,
+        chords=[],
+        typed=[],
+        restores=[],
+        modifiers_released=True,
+    )
+
+    def set_text(text):
+        state.clipboard = text
+        state.seq += 1
+        return True
+
+    monkeypatch.setattr(clipboard, "snapshot", lambda: [(13, state.clipboard.encode())])
+    monkeypatch.setattr(clipboard, "set_text", set_text)
+    monkeypatch.setattr(clipboard, "get_text", lambda: state.clipboard)
+    monkeypatch.setattr(clipboard, "sequence", lambda: state.seq)
+    monkeypatch.setattr(clipboard, "wait_for_modifiers", lambda: state.modifiers_released)
+    monkeypatch.setattr(clipboard, "send_chord", lambda c: state.chords.append(c) or True)
+    monkeypatch.setattr(clipboard, "type_text", lambda t, d: state.typed.append(t) or True)
+    monkeypatch.setattr(
+        clipboard,
+        "_schedule_restore",
+        lambda saved, seq, delay: state.restores.append((seq, delay)),
+    )
+    return state
+
+
+def test_paste_writes_the_clipboard_sends_ctrl_v_and_schedules_the_restore(cfg, desk):
+    r = output.deliver("hello", cfg)
+    assert (r.mode, r.injected) == ("paste", True)
+    assert desk.clipboard == "hello "  # trailing space, as on Linux
+    assert desk.chords == ["ctrl+v"]
+    assert desk.restores == [(42, 1.0)]  # only if nothing is copied after the transcript
+
+
+def test_restore_can_be_switched_off(cfg, desk):
+    cfg.output["restore_clipboard"] = False
+    output.deliver("hello", cfg)
+    assert desk.restores == []
+
+
+def test_clipboard_mode_never_sends_keys(cfg, desk):
+    cfg.general["output_mode"] = "clipboard"
+    r = output.deliver("hello", cfg)
+    assert r.mode == "clipboard" and desk.chords == [] and desk.restores == []
+
+
+def test_type_mode_types_after_writing_the_clipboard(cfg, desk):
+    cfg.general["output_mode"] = "type"
+    r = output.deliver("grüße, привет", cfg)
+    assert r.mode == "type" and desk.typed == ["grüße, привет "]
+    assert desk.clipboard == "grüße, привет "  # written first, so typing cannot lose it
+
+
+def test_nothing_is_pasted_while_the_hotkey_is_still_held(cfg, desk):
+    """Ctrl+Alt still down would turn Ctrl+V into Ctrl+Alt+V, Paste Special in Word."""
+    desk.modifiers_released = False
+    r = output.deliver("hello", cfg)
+    assert r.mode == "clipboard" and r.injected is False and desk.chords == []
+
+
+def test_a_clipboard_that_did_not_take_it_is_reported(cfg, desk, monkeypatch):
+    monkeypatch.setattr(clipboard, "get_text", lambda: "the previous transcript")
+    r = output.deliver("hello", cfg)
+    assert r.mode == "none" and "tacheles last -c" in r.detail and desk.chords == []
+
+
+def test_restore_only_when_nothing_new_was_copied(monkeypatch):
+    restored = []
+    monkeypatch.setattr(clipboard, "restore", lambda saved: restored.append(saved) or True)
+    monkeypatch.setattr(clipboard, "sequence", lambda: 7)
+    assert clipboard._restore_if_unchanged([(13, b"x")], 7) is True
+    assert clipboard._restore_if_unchanged([(13, b"y")], 6) is False
+    assert restored == [[(13, b"x")]]
+
+
+def test_last_copy_uses_the_windows_clipboard(cfg, desk):
+    assert output.copy_to_clipboard("again") and output.copy_to_clipboard("again", primary=True)
+    assert desk.clipboard == "again"
+    assert output.clipboard_contains("again")
+
+
+def test_sendinput_structures_have_the_windows_x64_size():
+    if ctypes.sizeof(ctypes.c_void_p) != 8:
+        pytest.skip("64-bit layout")
+    assert ctypes.sizeof(clipboard.INPUT) == 40
+    assert ctypes.sizeof(clipboard.KEYBDINPUT) == 24
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the real Windows clipboard")
+def test_real_clipboard_round_trip_and_restore():
+    before = clipboard.snapshot()
+    try:
+        assert clipboard.set_text("tacheles ✓ grüße привет")
+        assert clipboard.get_text() == "tacheles ✓ grüße привет"
+        saved = clipboard.snapshot()
+        assert clipboard.set_text("something else")
+        seq = clipboard.sequence()
+        assert clipboard._restore_if_unchanged(saved, seq)
+        assert clipboard.get_text() == "tacheles ✓ grüße привет"
+    finally:
+        if before:
+            clipboard.restore(before)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the real GetAsyncKeyState")
+def test_modifier_state_can_be_read():
+    assert clipboard.modifiers_held() in (True, False)
+
+
+# --------------------------------------------------------------------------- sounds
+
+
+def test_tones_are_valid_wavs():
+    for name in win_notify.TONES:
+        with wave.open(io.BytesIO(win_notify.tone_wav(name))) as w:
+            assert w.getframerate() == win_notify.RATE and w.getnframes() > 1000
+
+
+def test_cues_map_to_tones_files_and_aliases(monkeypatch):
+    calls = []
+    fake = types.ModuleType("winsound")
+    fake.SND_MEMORY, fake.SND_NODEFAULT, fake.SND_ASYNC = 4, 2, 1
+    fake.SND_FILENAME, fake.SND_ALIAS = 0x20000, 0x10000
+    fake.PlaySound = lambda sound, flags: calls.append((sound, flags))
+    monkeypatch.setitem(sys.modules, "winsound", fake)
+
+    win_notify.play("complete", wait=True)  # the [notify] default for "done"
+    assert calls[-1][0] == win_notify.tone_wav("done") and calls[-1][1] & fake.SND_MEMORY
+    win_notify.play(r"C:\Windows\Media\chimes.wav", wait=True)
+    assert calls[-1][1] & fake.SND_FILENAME
+    win_notify.play("SystemAsterisk", wait=True)
+    assert calls[-1][1] & fake.SND_ALIAS
+    n = len(calls)
+    win_notify.play("", wait=True)
+    assert len(calls) == n
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the real winsound")
+def test_playing_a_tone_never_raises_even_without_a_sound_card():
+    win_notify.play("complete", wait=True)
+
+
+def test_tray_notifier_follows_a_dictation(cfg):
+    from winfakes import RecordingTray
+
+    tray = RecordingTray()
+    n = win_notify.TrayNotifier(cfg, tray, hint="Ctrl+Alt+Space")
+    n.sound = False
+    n.recording("coding")
+    n.transcribing(3.2)
+    n.done("hello world", 3.2, "paste")
+    assert [s for s, _ in tray.states] == ["recording", "transcribing", "done"]
+    assert "Pasted: hello world" in tray.states[-1][1]
+    assert tray.toasts == []  # a normal dictation leaves nothing in the notification centre
+
+
+def test_a_failure_with_saved_audio_is_offered_again(cfg, tmp_path):
+    from winfakes import RecordingTray
+
+    tray = RecordingTray()
+    n = win_notify.TrayNotifier(cfg, tray)
+    n.sound = False
+    n.failed("Could not reach api.openai.com", tmp_path / "x.wav")
+    assert n.failed_path == tmp_path / "x.wav"
+    assert tray.state == "error" and "recording saved" in tray.toasts[-1][0]
