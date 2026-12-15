@@ -319,6 +319,9 @@ class Agent:
 
     def _menu(self):
         return [
+            # First, as on macOS: when a hotkey is taken by another application this is the way in.
+            (self._dictate_label, lambda: self.handle("toggle"), None),
+            ("-", None, None),
             ("Cancel recording", lambda: self.handle("cancel"), self._recording),
             ("Copy last transcript", self.copy_last, None),
             ("Recent transcripts", tray.submenu(self._recent_items), None),
@@ -327,10 +330,16 @@ class Agent:
             ("-", None, None),
             ("Open saved recordings", self.open_recordings, None),
             ("Edit settings", self.edit_settings, None),
+            ("Network setup…", self.network_setup, None),
             ("Reload settings", self.reload, None),
             ("-", None, None),
             ("Quit tacheles", self.quit, None),
         ]
+
+    def _dictate_label(self) -> str:
+        """Whichever half of the toggle comes next, so the menu reads as an instruction rather
+        than as a state to decode."""
+        return "Stop and transcribe" if self._recording() else "Start dictation"
 
     def _recent_items(self):
         """The last ten transcripts, rebuilt each time the menu opens so it is never stale."""
@@ -410,6 +419,26 @@ class Agent:
             path.write_text(_default_config_toml(), encoding="utf-8")
         with contextlib.suppress(OSError):
             subprocess.Popen(["notepad.exe", str(path)])
+
+    def network_setup(self) -> None:
+        """Show the network guide.
+
+        Written to a text file and opened with whatever handles plain text, rather than spawning a
+        terminal. The commands are still there to copy, it needs no shell, and on a managed machine
+        a dictation tool opening a terminal window is one more thing somebody has to explain.
+        """
+        path = secure_dir(data_dir()) / "network-setup.txt"
+        try:
+            lines = network.guide_lines(self.cfg)
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        except Exception as exc:  # noqa: BLE001
+            self.tray.show("error", f"Could not write the guide: {exc}")
+            return
+        self._open_text(path)
+
+    def _open_text(self, path) -> None:
+        with contextlib.suppress(Exception):
+            os.startfile(str(path))  # noqa: S606 - a text file this process just wrote
 
     def reload(self) -> None:
         """Start a fresh agent with the edited settings, then leave."""

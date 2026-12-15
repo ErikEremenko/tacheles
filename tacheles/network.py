@@ -264,6 +264,65 @@ def http_client(cfg: Config, timeout: float):
     return httpx.Client(**kwargs)
 
 
+def guide_lines(cfg: Config, brief: bool = False) -> list[str]:
+    """What can be set, what each one is for, and what is set right now.
+
+    Three settings that sound alike and are not, which is why somebody who configured this once
+    cannot remember which they need the second time. Each one leads with the symptom it answers,
+    because that is what the user actually has: not "I need a CA bundle" but "it says certificate
+    verify failed".
+
+    Never prints the relay token. Whether one is stored is useful; the value is not, and a token on
+    a terminal ends up in a scrollback buffer and a screen recording.
+    """
+    resolved = settings(cfg)
+    base_url = str(cfg.data.get("openai", {}).get("base_url") or "").strip()
+    out: list[str] = ["How tacheles reaches the transcription API", ""]
+
+    out.append("  A company proxy - everything goes through a proxy server on this network.")
+    out.append("      tacheles network --set-proxy http://proxy.example.com:8080")
+    if resolved.proxy:
+        out.append(f"      now: {resolved.proxy} (from {resolved.proxy_origin})")
+    else:
+        out.append("      now: not set")
+    out.append("")
+
+    out.append("  A proxy that inspects HTTPS - it signs connections with its own certificate, so")
+    out.append("  every request fails with a certificate error until tacheles is told to trust it.")
+    out.append("      tacheles network --set-ca /path/to/corporate-root.pem")
+    if resolved.ca_bundle:
+        out.append(f"      now: {resolved.ca_bundle} (from {resolved.ca_origin})")
+    else:
+        out.append("      now: not set")
+    out.append("")
+
+    out.append("  A relay - api.openai.com is blocked outright and no proxy will reach it. A relay")
+    out.append("  is a small endpoint you control that forwards to OpenAI. It holds no key of its")
+    out.append("  own: yours is sent through it, so the account and the billing stay yours.")
+    out.append("      tacheles network --set-relay https://relay.example.com/v1")
+    if base_url:
+        token = "a token is stored" if resolved.relay_token else "no token stored"
+        out.append(f"      now: {base_url} ({token})")
+    else:
+        out.append("      now: not set - talking to api.openai.com directly")
+
+    if not brief:
+        out += [
+            "",
+            "  Which one you need is usually decided by the error:",
+            "    name does not resolve        -> DNS, often a VPN not using the VPN's DNS",
+            "    connection refused/timed out -> a proxy is needed, or the API is blocked",
+            "    certificate verify failed    -> the inspecting proxy's certificate: --set-ca",
+            "    403 from something that is   -> a filter is intercepting, not OpenAI;",
+            "      not OpenAI                    a relay is the usual answer",
+            "",
+            "  `tacheles network` with no options runs the checks and says which it found.",
+            "  Full write-up, including how to run a relay: docs/NETWORK.md",
+        ]
+    out.append("")
+    return out
+
+
 def export(cfg: Config) -> dict[str, str]:
     """The settings as environment variables, for the subprocesses that are not the SDK.
 
