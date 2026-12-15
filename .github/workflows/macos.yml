@@ -99,7 +99,11 @@ jobs:
           packaging/entry.py
       - name: Smoke-test the binary
         run: |
-          set -uo pipefail
+          # +e explicitly. GitHub runs a `run:` step under `bash -e`, and `set -uo pipefail` does
+          # not clear that, so the first command returning non-zero ended the whole script with no
+          # output at all. `tacheles doctor` exits 1 on a runner with no API key, which is every
+          # runner, so this smoke test aborted at the one step that checks the most.
+          set +e -uo pipefail
           exe=./dist/tacheles
           fail=0
           run() {
@@ -116,14 +120,14 @@ jobs:
           }
           need() {
             if printf '%s' "$LAST_OUTPUT" | grep -Eq "$1"; then
-              echo "ok: $2"
+              echo "ok: matched /$1/"
             else
               echo "::error::$2"; fail=1
             fi
           }
           note() {
             if printf '%s' "$LAST_OUTPUT" | grep -Eq "$1"; then
-              echo "ok: $2"
+              echo "ok: matched /$1/"
             else
               echo "::warning::$2 — needs a real desktop session, not checked here"
             fi
