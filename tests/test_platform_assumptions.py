@@ -64,7 +64,16 @@ def _forcing_names(*sources: str) -> set[str]:
     return forcing
 
 
+#: Declared exemption. A test may name a platform while testing something that has no platform
+#: behaviour at all -- writing a Windows-shaped *path string* into TOML is pure string handling and
+#: identical everywhere. Renaming such a test to dodge this check would cost the name its meaning,
+#: so the exemption is declared instead, where a reader can see it and disagree with it.
+AGNOSTIC = "platform_agnostic"
+
+
 def _forces_a_platform(source: str, args: set[str], forcing: set[str]) -> bool:
+    if AGNOSTIC in source:
+        return True
     if args & forcing:
         return True
     # `@pytest.mark.usefixtures("on_linux")` is the ordinary way to take a fixture a test does not
@@ -98,6 +107,9 @@ def _tests_naming_a_platform() -> list[tuple[str, str]]:
         if path.name == Path(__file__).name or path.name.startswith(SINGLE_PLATFORM):
             continue
         text = path.read_text(encoding="utf-8")
+        # A whole-module exemption, which is how a file of pure string handling declares itself.
+        if f"pytestmark = pytest.mark.{AGNOSTIC}" in text:
+            continue
         forcing = _forcing_names(conftest, text)
         tree = ast.parse(text)
         for node in ast.walk(tree):
@@ -118,7 +130,8 @@ def _tests_naming_a_platform() -> list[tuple[str, str]]:
 def test_a_test_that_names_a_platform_forces_that_platform():
     offenders = _tests_naming_a_platform()
     assert not offenders, "these name a platform but run wherever the suite runs:\n" + "\n".join(
-        f"  {name}::{test} — take on_windows/on_macos, set ACTIVE, or skip by sys.platform"
+        f"  {name}::{test} — take on_windows/on_macos/on_linux, set ACTIVE, skip by sys.platform, "
+        f"or declare pytest.mark.{AGNOSTIC} if it has no platform behaviour at all"
         for name, test in offenders
     )
 
