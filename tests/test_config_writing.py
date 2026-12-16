@@ -17,6 +17,7 @@ previous code:
 
 from __future__ import annotations
 
+import stat
 import sys
 import tomllib
 
@@ -122,14 +123,24 @@ def test_config_updates_without_tomlkit_preserve_toml_values(tmp_path, monkeypat
 
 @pytest.mark.skipif(sys.platform == "win32", reason="requires permission to create symlinks")
 def test_config_updates_keep_the_config_symlink(tmp_path):
-    target = tmp_path / "settings.toml"
+    shared = tmp_path / "dotfiles"
+    shared.mkdir()
+    shared.chmod(0o755)
+    target = shared / "settings.toml"
     target.write_text('[transcription]\nbackend = "openai"\n', encoding="utf-8")
-    path = tmp_path / "config.toml"
-    path.symlink_to(target.name)
+    target.chmod(0o644)
+    settings = tmp_path / "settings"
+    settings.mkdir()
+    settings.chmod(0o755)
+    path = settings / "config.toml"
+    path.symlink_to("../dotfiles/settings.toml")
 
     assert set_value("transcription", "backend", "local", path) == path
     assert path.is_symlink()
     assert load_config(target).get("transcription", "backend") == "local"
+    assert stat.S_IMODE(shared.stat().st_mode) == 0o755
+    assert stat.S_IMODE(settings.stat().st_mode) == 0o700
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
 
 
 def test_failed_config_replacement_leaves_the_previous_settings(tmp_path, monkeypatch):

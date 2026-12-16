@@ -598,7 +598,9 @@ def set_values(values: dict[tuple[str, str], Any], path: Path | None = None) -> 
     except (OSError, ValueError, TypeError) as exc:
         raise ConfigError(f"Could not update TOML config {p}") from exc
 
-    secure_dir(target.parent)
+    secure_dir(p.parent)
+    if target.parent != p.parent:
+        target.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     fd, name = tempfile.mkstemp(dir=target.parent)
     draft = Path(name)
     try:
