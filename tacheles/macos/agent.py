@@ -318,6 +318,10 @@ class Agent:
             res.latency_s,
             delivery.detail,
         )
+        # The history has a new entry, which is an outside event as far as the menu is concerned.
+        # A callable submenu is not enough on its own: pystray's documentation says a platform need
+        # not regenerate a menu when it is shown, and macOS is such a platform.
+        self.tray.refresh_menu()
 
     def _failed(self, exc: BaseException) -> None:
         message = str(exc) or type(exc).__name__
@@ -508,12 +512,15 @@ class Agent:
         Routed through the same Session the hotkey uses, and arming the same auto-stop, so a
         recording started this way is not a different kind of recording.
         """
-        return control.perform(
+        reply = control.perform(
             action,
             profile,
             self._session,
             on_recording=lambda: self._arm_autostop(session.read_state().started_at),
         )
+        if reply.text:
+            self.tray.refresh_menu()  # a transcript arrived this way too
+        return reply
 
     # ------------------------------------------------------------------ hotkeys
 
