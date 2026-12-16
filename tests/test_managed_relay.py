@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from tacheles import cli, doctor, macos, network, transcribe, windows
+from tacheles import cli, doctor, host, macos, network, transcribe, windows
 from tacheles.config import ConfigError, load_config
 from tacheles.desktop import doctor as desktop_doctor
 from tacheles.desktop import setup
@@ -131,6 +131,7 @@ def test_clearing_relay_restores_byok(monkeypatch):
 def _mock_models(monkeypatch, *, models=("whisper-1",)):
     import httpx2 as httpx
 
+    monkeypatch.setattr(transcribe, "_CLIENT_CACHE", {})
     requests = []
 
     def respond(request):
@@ -273,6 +274,7 @@ def test_setup_does_not_prompt_or_verify_a_personal_key(managed_cfg, monkeypatch
             None,
             ask=unexpected,
             verify=unexpected,
+            replace=True,
             start=False,
         )
         == 0
@@ -281,8 +283,34 @@ def test_setup_does_not_prompt_or_verify_a_personal_key(managed_cfg, monkeypatch
     assert MODE_NOTICE in capsys.readouterr().out
 
 
-def test_desktop_doctor_checks_managed_models_without_a_personal_key(managed_cfg, monkeypatch):
+@pytest.mark.parametrize("platform_fixture", ["on_linux", "fake_keyring", "fake_keychain"])
+def test_managed_login_preserves_personal_key_for_byok(
+    platform_fixture, request, monkeypatch, capsys
+):
+    request.getfixturevalue(platform_fixture)
+    if credentials := host.module("credentials"):
+        credentials.store_key("fixture-original")
+    else:
+        transcribe.store_key_in_file("fixture-original")
+    monkeypatch.setattr("getpass.getpass", lambda prompt: "")
+    monkeypatch.setattr(network, "relay_token_from_keyring", lambda **kwargs: None)
     requests = _mock_models(monkeypatch)
+
+    assert cli.main(["network", "--set-relay", RELAY, "--managed"]) == 0
+    assert cli.main(["auth", "login", "--key", "fixture-replacement"]) == 1
+    assert "Select BYOK mode before logging in" in capsys.readouterr().err
+    assert requests == []
+
+    assert cli.main(["network", "--set-relay", f"{RELAY}/v1"]) == 0
+    client = transcribe.get_client(load_config())
+    transcribe.transcription_models(client)
+    (sent,) = requests
+    assert sent.headers["authorization"] == "Bearer fixture-original"
+
+
+def test_desktop_doctor_checks_managed_models_without_a_personal_key(managed_cfg, monkeypatch):
+    managed_cfg.openai.update(model="unavailable", fallback_models=["custom-fallback"])
+    requests = _mock_models(monkeypatch, models=("custom-fallback", "whisper-1"))
     credentials, problems, _, key = desktop_doctor.credentials_section(
         managed_cfg, SimpleNamespace(available=lambda: True), "keychain"
     )
@@ -290,13 +318,15 @@ def test_desktop_doctor_checks_managed_models_without_a_personal_key(managed_cfg
     assert problems == api_problems == 0
     assert MODE_NOTICE in "\n".join(credentials)
     assert "1 transcription models visible" in "\n".join(transcription)
-    assert requests
+    assert "will use custom-fallback" in "\n".join(transcription)
+    assert len(requests) == 1
 
 
 def test_linux_doctor_checks_managed_models_without_a_personal_key(
     managed_cfg, monkeypatch, capsys
 ):
-    requests = _mock_models(monkeypatch)
+    managed_cfg.openai.update(model="unavailable", fallback_models=["custom-fallback"])
+    requests = _mock_models(monkeypatch, models=("custom-fallback", "whisper-1"))
     monkeypatch.setattr(macos, "ACTIVE", False)
     monkeypatch.setattr(windows, "ACTIVE", False)
     monkeypatch.setattr(doctor.audio, "resolve_sources", lambda source: [])
@@ -304,5 +334,6 @@ def test_linux_doctor_checks_managed_models_without_a_personal_key(
     output = capsys.readouterr().out
     assert MODE_NOTICE in output
     assert "1 transcription models visible" in output
+    assert "will use custom-fallback" in output
     assert "no API key" not in output
-    assert requests
+    assert len(requests) == 1

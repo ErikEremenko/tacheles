@@ -113,9 +113,10 @@ def transcription_section(cfg: Config, key: str) -> Section:
         out.append(_line(OK, "OpenAI", "audio is uploaded to api.openai.com"))
         try:
             client = transcribe.get_client(cfg)
-            models = transcribe.transcription_models(client)
-            chosen = transcribe.resolve_model(
-                client, cfg.openai.get("model"), list(cfg.openai.get("fallback_models", []))
+            available = transcribe.list_available_models(client)
+            models = transcribe.filter_transcription_models(available)
+            chosen = transcribe.choose_model(
+                available, cfg.openai.get("model"), list(cfg.openai.get("fallback_models", []))
             )
             endpoint = "managed relay" if network.using_managed_relay(cfg) else "api.openai.com"
             out.append(_line(OK, f"{endpoint} reachable", f"will use {chosen}"))

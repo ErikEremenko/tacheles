@@ -172,9 +172,10 @@ def run(cfg: Config) -> int:
     if key or network.using_managed_relay(cfg):
         try:
             client = transcribe.get_client(cfg)
-            models = transcribe.transcription_models(client)
-            chosen = transcribe.resolve_model(
-                client, cfg.openai.get("model"), list(cfg.openai.get("fallback_models", []))
+            available = transcribe.list_available_models(client)
+            models = transcribe.filter_transcription_models(available)
+            chosen = transcribe.choose_model(
+                available, cfg.openai.get("model"), list(cfg.openai.get("fallback_models", []))
             )
             out.append(_line(OK, f"will use {chosen}"))
             caps = sorted(transcribe.caps_for(chosen))

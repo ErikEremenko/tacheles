@@ -943,6 +943,8 @@ def cmd_history(args, cfg: Config) -> int:
 
 
 def cmd_auth(args, cfg: Config) -> int:
+    if args.action == "login" and network.using_managed_relay(cfg):
+        return _err("Select BYOK mode before logging in with a personal OpenAI key.")
     if args.action == "status":
         key, origin = transcribe.find_api_key(cfg)
         if not key:

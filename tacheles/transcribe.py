@@ -393,8 +393,12 @@ def list_available_models(client) -> list[str]:
 
 def transcription_models(client) -> list[str]:
     """Model ids that look like transcription models and are visible to this key."""
+    return filter_transcription_models(list_available_models(client))
+
+
+def filter_transcription_models(models: list[str]) -> list[str]:
     pat = re.compile(r"(transcribe|whisper)", re.I)
-    return [m for m in list_available_models(client) if pat.search(m)]
+    return [m for m in models if pat.search(m)]
 
 
 #: Errors that mean "this key cannot use that model", as opposed to anything else being wrong.
@@ -420,11 +424,15 @@ def resolve_model(client, preferred: str, fallbacks: list[str]) -> str:
     optimistically trying the preferred model gives a better error than refusing to start.
     """
     try:
-        visible = set(list_available_models(client))
+        models = list_available_models(client)
     except TranscribeError:
         return preferred
-    if not visible:
-        return preferred
+    return choose_model(models, preferred, fallbacks)
+
+
+def choose_model(models: list[str], preferred: str, fallbacks: list[str]) -> str:
+    """Choose from a model list that has already been fetched."""
+    visible = set(models)
     for cand in [preferred, *fallbacks, *MODEL_PREFERENCE]:
         if cand in visible:
             return cand
