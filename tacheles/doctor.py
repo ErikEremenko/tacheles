@@ -32,6 +32,17 @@ def _line(mark: str, label: str, detail: str = "") -> str:
     return f"  {mark} {label}" + (f" — {detail}" if detail else "")
 
 
+def _api_failure_lines(cfg: Config, exc: BaseException, client) -> list[str]:
+    endpoint, _ = network.api_host(cfg)
+    if detail := network.http_error(exc, cfg, client):
+        return [_line(BAD, endpoint, detail)]
+    target = "the API" if endpoint == network.OPENAI_HOST else endpoint
+    return [
+        _line(BAD, f"could not reach {target}", str(exc)[:120]),
+        _line(BAD, "next step", network.diagnose(exc, cfg)),
+    ]
+
+
 def run(cfg: Config) -> int:
     if (plat := host.module("doctor")) is not None:
         return plat.run(cfg)
@@ -139,6 +150,7 @@ def run(cfg: Config) -> int:
 
     out.append("")
     out.append("Transcription backend")
+    endpoint, _ = network.api_host(cfg)
     if transcribe.using_local(cfg):
         url = cfg.data.get("local", {}).get("base_url", "")
         out.append(_line(OK, "local", f"{url} — audio never leaves this machine"))
@@ -149,7 +161,7 @@ def run(cfg: Config) -> int:
             problems += 1
             out.append(_line(BAD, "server unreachable", why))
     else:
-        out.append(_line(OK, "OpenAI", "audio is uploaded to api.openai.com"))
+        out.append(_line(OK, "OpenAI", f"audio is uploaded to {endpoint}"))
 
     out.append("")
     out.append("Credentials")
@@ -167,6 +179,7 @@ def run(cfg: Config) -> int:
     out.append("")
     out.append("Model")
     if key:
+        client = None
         try:
             client = transcribe.get_client(cfg)
             models = transcribe.transcription_models(client)
@@ -182,8 +195,7 @@ def run(cfg: Config) -> int:
                 )
         except Exception as exc:  # noqa: BLE001
             problems += 1
-            out.append(_line(BAD, "could not reach the API", str(exc)[:120]))
-            out.append(_line(BAD, "next step", network.diagnose(exc, cfg)))
+            out.extend(_api_failure_lines(cfg, exc, client))
     else:
         out.append(_line(WARN, "skipped", "no API key to check with"))
 

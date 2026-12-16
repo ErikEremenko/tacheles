@@ -21,8 +21,11 @@ outright rather than proxied, no setting here changes that: see docs/NETWORK.md.
 from __future__ import annotations
 
 import os
+import re
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 from .config import Config
 
@@ -39,6 +42,8 @@ ALWAYS_DIRECT = ("localhost", "127.0.0.1", "::1", "0.0.0.0")
 #: The header a self-hosted relay uses to gate access. Deliberately not Authorization, which
 #: carries the user's own OpenAI key and is forwarded upstream untouched.
 RELAY_HEADER = "X-Relay-Token"
+OPENAI_HOST = "api.openai.com"
+_PROXY_DEFAULT_PORTS = {"http": 80, "https": 443, "socks5": 1080, "socks5h": 1080}
 
 
 @dataclass(frozen=True)
@@ -93,6 +98,21 @@ def redact_url(url: str) -> str:
         return url  # a username with no password is not a secret
     masked = f"{name}:***@{host}"
     return f"{scheme}://{masked}" if separator else masked
+
+
+def _endpoint_address(url: str) -> str:
+    """Display the endpoint address without any URL credentials."""
+    try:
+        parsed = urlparse(url)
+        host, port = parsed.hostname, parsed.port
+    except ValueError:
+        return "invalid endpoint address"
+    if not parsed.scheme or not host:
+        return "invalid endpoint address"
+    if ":" in host:
+        host = f"[{host}]"
+    address = f"{parsed.scheme}://{host}"
+    return address if port is None else f"{address}:{port}"
 
 
 #: Settings whose value is a credential, matched by shape rather than by a list. A list has to be
@@ -323,13 +343,27 @@ def guide_lines(cfg: Config, brief: bool = False) -> list[str]:
     a terminal ends up in a scrollback buffer and a screen recording.
     """
     resolved = settings(cfg)
-    base_url = str(cfg.data.get("openai", {}).get("base_url") or "").strip()
+    base_url = _openai_base_url(cfg)
     out: list[str] = ["How tacheles reaches the transcription API", ""]
 
     out.append("  A company proxy - everything goes through a proxy server on this network.")
     out.append("      tacheles network --set-proxy http://proxy.example.com:8080")
     if resolved.proxy:
         out.append(f"      now: {redact_url(resolved.proxy)} (from {resolved.proxy_origin})")
+        if resolved.proxy_origin == "[network] proxy":
+            with suppress(ValueError):
+                relay, proxy = urlparse(base_url), urlparse(resolved.proxy)
+                if relay.hostname not in (None, OPENAI_HOST) and proxy.hostname == relay.hostname:
+                    relay_port = relay.port or (80 if relay.scheme == "http" else 443)
+                    proxy_port = proxy.port or _PROXY_DEFAULT_PORTS.get(proxy.scheme)
+                    if proxy_port == relay_port:
+                        out.append(
+                            "      Warning: possible misconfiguration. Proxy and relay share a host and port."
+                        )
+                        out.append(
+                            "      If you used the relay address as the proxy, clear it with:"
+                        )
+                        out.append('      tacheles network --set-proxy ""')
     else:
         out.append("      now: not set")
     out.append("")
@@ -352,7 +386,7 @@ def guide_lines(cfg: Config, brief: bool = False) -> list[str]:
     out.append("      tacheles network --set-relay https://relay.example.com/v1")
     if base_url:
         token = "a token is stored" if resolved.relay_token else "no token stored"
-        out.append(f"      now: {base_url} ({token})")
+        out.append(f"      now: {_endpoint_address(base_url)} ({token})")
     else:
         out.append("      now: not set - talking to api.openai.com directly")
 
@@ -451,15 +485,20 @@ def apply(cfg: Config) -> dict[str, str]:
 
 def using_relay(cfg: Config) -> bool:
     """Whether requests go somewhere other than OpenAI's own API."""
-    base = str(cfg.openai.get("base_url") or "").strip()
-    return bool(base) and "api.openai.com" not in base
+    return urlparse(_openai_base_url(cfg)).hostname not in (None, OPENAI_HOST)
+
+
+def _openai_base_url(cfg: Config) -> str:
+    return str(cfg.get("openai", "base_url") or os.environ.get("OPENAI_BASE_URL") or "").strip()
 
 
 def endpoint_line(cfg: Config) -> str:
     """One line naming where requests go, for `doctor`."""
     host, port = api_host(cfg)
-    if not using_relay(cfg):
+    if host == OPENAI_HOST:
         return f"{host} (OpenAI directly)"
+    if str(cfg.get("transcription", "backend")).lower() == "local":
+        return f"{host}:{port} (local backend)"
     resolved = settings(cfg)
     gate = "with an access token" if resolved.relay_token else "with no access token set"
     return f"{host}:{port} (self-hosted endpoint, {gate})"
@@ -472,8 +511,9 @@ def diagnose(exc: BaseException, cfg: Config) -> str:
     machine behind a corporate proxy is a dead end and "a proxy is configured but refused the
     connection" is not.
     """
-    text = f"{exc}".lower()
+    text = f"{exc} {exc.__cause__ or ''}".lower()
     resolved = settings(cfg)
+    host, _ = api_host(cfg)
     # A 401 means two different things depending on who answered it, and the difference is the
     # whole of the fix: a relay rejects its own access token, OpenAI rejects your API key.
     if using_relay(cfg) and ("401" in text or "unauthorized" in text or "relay token" in text):
@@ -504,8 +544,9 @@ def diagnose(exc: BaseException, cfg: Config) -> str:
             f"(set in {resolved.proxy_origin}); check the address, and whether it needs "
             "credentials."
         )
+    endpoint = "the API" if host == OPENAI_HOST else host
     return (
-        "could not reach the API. If this network uses a proxy, set [network] proxy with "
+        f"could not reach {endpoint}. If this network uses a proxy, set [network] proxy with "
         "`tacheles config edit` — exporting HTTPS_PROXY in a shell does not reach the background "
         "app. See docs/NETWORK.md."
     )
@@ -516,15 +557,99 @@ def diagnose(exc: BaseException, cfg: Config) -> str:
 
 def api_host(cfg: Config) -> tuple[str, int]:
     """The host and port tacheles will actually talk to, following base_url if one is set."""
-    from urllib.parse import urlparse
-
-    if cfg.data.get("local", {}) and str(cfg.general.get("backend", "")).lower() == "local":
-        url = str(cfg.data.get("local", {}).get("base_url") or "")
+    if str(cfg.get("transcription", "backend")).lower() == "local":
+        url = str(cfg.get("local", "base_url") or "http://127.0.0.1:8080/v1")
     else:
-        url = str(cfg.openai.get("base_url") or "") or "https://api.openai.com/v1"
+        url = _openai_base_url(cfg)
     parsed = urlparse(url)
     port = parsed.port or (80 if parsed.scheme == "http" else 443)
-    return parsed.hostname or "api.openai.com", port
+    return parsed.hostname or OPENAI_HOST, port
+
+
+def redact_request_values(
+    text: str, request, client=None, *, resolved: Settings | None = None
+) -> str:
+    """Keep credentials echoed by the server out of displayed errors."""
+    headers = getattr(request, "headers", {})
+    authorization = headers.get("Authorization", "")
+    _, _, key = authorization.partition(" ")
+    # The SDK can strip Authorization from the failed response's request.
+    credentials = (authorization, key, headers.get(RELAY_HEADER), getattr(client, "api_key", None))
+    if resolved is not None:
+        password = urlparse(resolved.proxy).password or ""
+        credentials += (resolved.relay_token, password, unquote(password))
+    for secret in sorted(
+        {s for s in credentials if isinstance(s, str) and s}, key=len, reverse=True
+    ):
+        text = text.replace(secret, "***")
+    return "".join(char for char in text if char.isprintable() or char in "\n\t")
+
+
+_OPENAI_REQUEST_ID = re.compile(r"req_[0-9a-f]{32}", re.I)
+
+
+def _http_error_message(body: dict, error, response) -> str:
+    detail = body.get("detail")
+    if isinstance(detail, list):
+        detail = "; ".join(
+            item["msg"]
+            for item in detail
+            if isinstance(item, dict) and isinstance(item.get("msg"), str)
+        )
+    message = error.get("message") if isinstance(error, dict) else error
+    for candidate in (message, body.get("message"), detail):
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate
+    return response.text
+
+
+def http_error(exc: BaseException, cfg: Config, client=None) -> str | None:
+    """Describe the origin indicated by the API error envelope and response headers."""
+    response = getattr(exc, "response", None)
+    if response is None and exc.__cause__ is not None:
+        response = getattr(exc.__cause__, "response", None)
+    if response is None:
+        return None
+
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    fields = body if isinstance(body, dict) else {}
+    error = fields.get("error")
+    error_type = error.get("type") if isinstance(error, dict) else None
+
+    headers = response.headers
+    detail = f"HTTP {response.status_code}"
+    if error_type == "relay_error":
+        detail += " from your relay"
+    elif (
+        isinstance(error_type, str)
+        and error_type
+        and isinstance(error.get("message"), str)
+        and (
+            _OPENAI_REQUEST_ID.fullmatch(headers.get("x-request-id", ""))
+            or any(name.lower().startswith("openai-") and value for name, value in headers.items())
+        )
+    ):
+        detail += " from OpenAI"
+    else:
+        host, _ = api_host(cfg)
+        detail += (
+            f" — something between this machine and {host} answered "
+            "(could be a company proxy or filter, or the endpoint itself)."
+        )
+    resolved = settings(cfg)
+    message = _http_error_message(fields, error, response)
+    safe_message = redact_request_values(message, response.request, client, resolved=resolved)
+    safe_message = " ".join(safe_message.split())
+    if safe_message:
+        excerpt = safe_message[:240] + ("…" if len(safe_message) > 240 else "")
+        detail = f'{detail.rstrip(".")}. Response said "{excerpt}".'
+    if server := headers.get("server"):
+        safe_server = redact_request_values(server, response.request, client, resolved=resolved)
+        detail += f' (server "{safe_server}")'
+    return detail
 
 
 def resolve_host(host: str) -> tuple[bool, str]:
