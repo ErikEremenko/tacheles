@@ -436,8 +436,14 @@ def _uninstall(root: Path, yes: bool) -> int:
     return 0
 
 
-def _configured_port(cfg: Config, identity: Path | None) -> int | None:
-    port = local_server.installed_port(identity) if identity else local_server.installed_port()
+def _configured_port(
+    cfg: Config, identity: Path | None, *, allow_legacy: bool = False
+) -> int | None:
+    port = (
+        local_server.installed_port(identity, allow_legacy=allow_legacy)
+        if identity
+        else local_server.installed_port()
+    )
     if (
         identity
         and port is not None
@@ -456,7 +462,7 @@ def _manage(args, cfg: Config, root: Path, path: Path) -> int:
     root = identity or root
     if action == "uninstall":
         return _uninstall(root, args.yes)
-    port = _configured_port(cfg, identity)
+    port = _configured_port(cfg, identity, allow_legacy=action in ("status", "stop"))
     names = installed_models(root)
     if action == "status":
         loaded, pid = local_server.job_state()

@@ -579,6 +579,20 @@ def test_uninstall_refuses_a_loaded_agent_with_no_plist(managed, monkeypatch, ca
     assert venv.is_dir()
 
 
+def test_legacy_managed_server_can_be_stopped_before_reinstall(managed, monkeypatch):
+    local._save_activation(managed, config.config_path(), "qwen3", 8001)
+    plist = local_server.plist_path()
+    plist.parent.mkdir()
+    job = local_server.plist(managed, 8001)
+    job["ProgramArguments"][1:3] = ["-m", "mlx_audio.server"]
+    plist.write_bytes(plistlib.dumps(job))
+    stop = Mock()
+    monkeypatch.setattr(local_server, "stop", stop)
+
+    assert cli.main(["local", "stop"]) == 0
+    stop.assert_called_once()
+
+
 def test_download_environment_honors_network_configuration(managed, tmp_path, monkeypatch):
     proxy = "https://user:example-proxy-password@proxy.example.org"
     bundle = tmp_path / "roots.pem"
