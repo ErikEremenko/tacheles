@@ -3,33 +3,24 @@
 Entirely optional, and most people should ignore it. tacheles talks to OpenAI directly by default,
 which is the right setup almost always.
 
-This is a small Cloudflare Worker that forwards transcription requests to OpenAI. **Every user
-brings their own OpenAI key, and the relay stores no key at all** — your key is sent in the
-`Authorization` header as usual and passed straight through. What the relay provides is an
-address: one hostname of yours that your machines can reach, rather than OpenAI's.
+This Cloudflare Worker forwards transcription requests to OpenAI. In the default bring-your-own-key
+(BYOK) mode, the relay forwards the caller's `Authorization` header. In optional managed mode, it
+uses the operator's OpenAI key for devices the operator invites.
 
-It serves exactly `POST /v1/audio/transcriptions` and `GET /v1/models`. Anything else gets a 404,
-including the rest of the OpenAI API. **You deploy and run your own** — there is no relay to sign
-up for, and no hostname in this directory.
+The API routes are `POST /v1/audio/transcriptions` and `GET /v1/models` for BYOK, with matching
+`/v2` routes for managed mode. **You deploy and run your own relay.**
 
-> **No warranty, and no data kept.** A relay forwards transcription requests to OpenAI using the
-> caller's own API key. It does not store audio, transcripts or keys; only status, size and timing
-> are logged. Provided as is, without warranty — the operator is not responsible for content
-> passed through it, or for the caller's use of OpenAI. Users are responsible for complying with
-> OpenAI's terms and with the rules of the network and device they use.
+> The relay is provided as is, without warranty. Audio and transcripts stream through the Worker
+> without being stored. The operator is not responsible for content passed through it or for the
+> caller's use of OpenAI. All users, including managed invitees, are responsible for complying
+> with OpenAI's terms and with the rules of the network and device they use.
 
 ## What it is, and what it is not
 
-It holds no credential, so there is nothing on a deployed relay worth stealing — that is the
-point of the pass-through design, and the reason there is no setting for a shared key. Access is
-gated by a separate `X-Relay-Token` header, one revocable token per machine, so your hostname is
-not an open path to OpenAI for whoever finds it.
+Access is gated by a separate `X-Relay-Token` header with one revocable token per machine.
 
-Be clear about the one thing it does not give you: **a relay can see the OpenAI key of anyone who
-uses it, in transit.** This one does not read, store or log it, and you can read the hundred lines
-that do the forwarding. But that is a promise made by code, and trusting someone else's relay
-means trusting whoever runs it with your key. Run your own. That is why there is no shared one and
-no default hostname.
+In BYOK mode, the OpenAI key passes through the relay in transit. Use a relay whose operator you
+trust with that key.
 
 It also does not change where your audio goes: it still reaches OpenAI, exactly as it would
 without the relay. If that is the concern, the answer is [docs/LOCAL.md](../docs/LOCAL.md), where
@@ -53,7 +44,7 @@ transcription label=macbook status=200 size=91234B 812ms
 Endpoint, device label, status, byte count, latency. Enough to see that it works, and nothing
 else. No key, no audio, no text, no caller IP — `cf-connecting-ip` and the `x-forwarded-*` headers
 are stripped before the request goes upstream, as is `X-Relay-Token`, which means nothing to
-OpenAI.
+OpenAI. Managed request logs also include `mode=managed`.
 
 ## Deploying your own
 
@@ -71,8 +62,7 @@ npx wrangler kv namespace create DEVICE_TOKENS
 npx wrangler deploy
 ```
 
-There is no step for a key. `wrangler secret list` should stay empty; if it is not, something is
-holding a credential that this design says it should not.
+For a BYOK-only deployment, leave `OPENAI_API_KEY` unset.
 
 If your Cloudflare API token cannot create zone routes, use the `custom_domain` form of the route
 rather than `zone_name`; both are shown in `wrangler.toml`.
@@ -105,6 +95,49 @@ keyring are unchanged. The relay token is a second, much weaker credential: it o
 and nothing else. `tacheles doctor` and `tacheles network` both work against a relay as they do
 against OpenAI directly.
 
+## Managed mode
+
+The relay owner pays for every managed user's OpenAI usage. The Worker uses the owner's key for
+`POST /v2/audio/transcriptions` and `GET /v2/models`. Both require an enabled managed token.
+A BYOK token gets a 403 on these routes. A Worker without the managed secret returns 503.
+
+Deploy the Worker using the steps above. Keep the existing `DEVICE_TOKENS` namespace if you
+already run a relay. The Wrangler configuration deploys a SQLite Durable Object that reserves
+managed request allowances before forwarding them. Put the key in a Worker secret, then issue
+one invitation token per device.
+
+```bash
+npx wrangler secret put OPENAI_API_KEY
+./scripts/relay-keys add --managed invited-laptop
+```
+
+The issuing command prints the token once and stores its SHA-256 hash in KV with
+`"managed": true`. Give the token to the invitee, who runs this command and pastes it when
+prompted.
+
+```bash
+tacheles network --set-relay https://<your-relay-host>/v2 --managed
+tacheles network
+```
+
+Run `./scripts/relay-keys list` to see the mode and status. Revoke a device with
+`./scripts/relay-keys disable invited-laptop` or remove its record with
+`./scripts/relay-keys delete invited-laptop`. Revocation follows Cloudflare KV propagation.
+
+Managed requests have four ceilings. The defaults are 60 per device each UTC hour, 200 per
+device each UTC day, 500 total each UTC day, and 1,500 per device each UTC calendar month. Both
+API routes count, including requests OpenAI rejects. A request over a ceiling gets a 429 with
+`Retry-After` in seconds. BYOK requests count against the existing v1 limits.
+
+To override the managed daily total or per-device monthly ceiling, set these Wrangler variables
+and redeploy. A value of `0` pauses managed forwarding.
+
+```toml
+[vars]
+MANAGED_DAILY_MAX = "500"
+MANAGED_MONTHLY_MAX = "1500"
+```
+
 ## Checking it
 
 ```bash
@@ -126,31 +159,27 @@ the relay cannot reach OpenAI.
 ## Managing the tokens
 
 ```bash
-./scripts/relay-keys list               # label, created, last used, requests today, status
+./scripts/relay-keys list              # mode, status, timestamps and v1 requests today
 ./scripts/relay-keys disable my-laptop  # stop it, keep the record
 ./scripts/relay-keys enable my-laptop
 ./scripts/relay-keys delete my-laptop   # remove it entirely
 ```
 
-`list` can never show a token, because only the hash was ever stored. Disabling takes effect from
-the next request.
+`list` displays token metadata. Disabling takes effect once the KV update propagates.
 
-Note what revoking does and does not do: it stops that machine using your relay. It does not touch
-the OpenAI key on it, because the relay never had it. If a machine is lost, rotate the key at
-OpenAI as well.
+Revoking the relay token stops that device from using the relay. If a lost device also carried
+its own OpenAI key for BYOK, rotate that key at OpenAI.
 
 ## Rate limits
 
-60 requests an hour and 200 a day per device token. Since the relay holds no key, this is not
-protecting your bill — it is what stops a deployed relay being used as a free path to OpenAI by
-anyone who gets hold of a token.
+BYOK allows 60 requests an hour and 200 a day per device token. The caller pays for OpenAI usage.
 
 KV is eventually consistent, so the counters can run slightly low under a burst. That is an
 accepted trade: the limit is an abuse guard, not a billing boundary.
 
 ## Leaving it open
 
-`ALLOW_OPEN=true` removes the access gate. Requests then need only an OpenAI key, which is the
+`ALLOW_OPEN=true` removes the v1 access gate. Requests then need only an OpenAI key, which is the
 caller's own, so it costs you nothing directly — but your hostname becomes a public proxy to
 OpenAI's transcription endpoint, which is a thing people will find and use, and the traffic is
 attributable to you. Open mode still applies the rate limit, keyed on a digest of whichever key
@@ -162,17 +191,15 @@ was presented, so it is bounded rather than unlimited. Leave it off.
 cd relay && npm test
 ```
 
-30 tests, no dependencies beyond Node's own test runner, and they run in tacheles's CI. They
-cover the refusals in particular: an unknown or disabled token never reaches OpenAI, a request
-with no OpenAI key of its own is refused rather than forwarded, a path outside the two is rejected
-before the token is even read, the relay token is never passed upstream, an oversize upload is
-refused before any bytes move, and an unreachable upstream becomes a 502 rather than a crash.
+CI runs the tests with Node 22. Upstream requests are stubbed. Tests cover token checks, forwarding,
+header handling and quota enforcement for both modes.
 
 ## Layout
 
 ```
 src/relay.js    routing, tokens, limits, headers — plain functions, all tested
 src/index.js    the request handler: checks the gate and moves bytes
-wrangler.toml   KV binding and your hostname; no account id, no secrets, no default host
+src/managed.js  v2 request handling and the managed quota Durable Object
+wrangler.toml   KV and Durable Object bindings, managed ceilings and your hostname
 scripts/        relay-keys (add, list, disable, enable, delete), smoke
 ```

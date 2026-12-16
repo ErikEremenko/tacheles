@@ -103,6 +103,8 @@ def run(
     print("tacheles setup\n")
     if transcribe.using_local(cfg):
         print(f"  {OK} the local backend is configured, so no OpenAI key is needed")
+    elif network.using_managed_relay(cfg):
+        print(f"  {OK} {network.MANAGED_RELAY_NOTICE}")
     elif env := os.environ.get("OPENAI_API_KEY"):
         print(f"  {OK} OPENAI_API_KEY is set in your environment and is used before any stored")
         print(f"    key, so nothing is stored. Unset it to use {env_hint} instead.")

@@ -1,6 +1,5 @@
 """Proxy and certificate settings: where they come from, and what they say when they fail."""
 
-from argparse import Namespace
 from contextlib import contextmanager
 
 import httpx2
@@ -163,7 +162,7 @@ def test_the_host_comes_from_base_url_when_one_is_set():
 def test_a_name_that_does_not_resolve_is_reported_not_raised(monkeypatch):
     import socket
 
-    def missing(*_args):
+    def missing(*_args, **_kwargs):
         raise socket.gaierror(socket.EAI_NONAME, "name does not resolve")
 
     monkeypatch.setattr(socket, "getaddrinfo", missing)
@@ -191,9 +190,7 @@ def relay_check(clean_env, no_keyring, monkeypatch):
     monkeypatch.delenv("TACHELES_RELAY_TOKEN", raising=False)
     monkeypatch.setattr(network, "resolve_host", lambda host: (True, "192.0.2.1"))
     monkeypatch.setattr(network, "connect", lambda host, port: (True, "1 ms"))
-    return cfg, Namespace(
-        set_proxy=None, set_ca=None, set_relay=None, set_relay_token=None, guide=False
-    )
+    return cfg, cli.build_parser().parse_args(["network"])
 
 
 @contextmanager

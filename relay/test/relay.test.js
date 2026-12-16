@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { afterEach, describe, it } from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, beforeEach, describe, it } from 'node:test';
 
-import worker from '../src/index.js';
+import worker, * as entrypoint from '../src/index.js';
 import {
   LIMITS,
   MAX_BODY_BYTES,
@@ -36,6 +37,9 @@ describe('routing', () => {
       ['POST', '/v1/models'],
       ['POST', '/'],
       ['GET', '/v1/audio/transcriptions/../chat/completions'],
+      ['POST', '/v2/responses'],
+      ['GET', '/v2/audio/transcriptions'],
+      ['POST', '/v2/models'],
     ]) {
       assert.equal(route(method, path), null, `${method} ${path}`);
     }
@@ -205,6 +209,10 @@ function fakeEnv({ tokens = {}, counters = {} } = {}) {
 const upstreamCalls = [];
 const realFetch = globalThis.fetch;
 
+beforeEach(() => {
+  globalThis.fetch = async () => { throw new Error('Unexpected upstream fetch'); };
+});
+
 function stubUpstream(response = new Response('{"data":[]}', { status: 200 })) {
   globalThis.fetch = async (url, init) => {
     upstreamCalls.push({ url: String(url), init });
@@ -337,6 +345,19 @@ describe('the handler', () => {
     assert.match(await res.text(), /gpt-transcribe/);
   });
 
+  it('never attaches the managed key on v1, even for a managed token', async () => {
+    stubUpstream();
+    const hash = await tokenHash('invited-device');
+    const env = fakeEnv({ tokens: { [hash]: { label: 'macbook', managed: true } } });
+    env.OPENAI_API_KEY = 'test-owner-credential';
+    const refused = await call(env, { token: 'invited-device', key: null });
+    assert.equal(refused.status, 401);
+    assert.equal(upstreamCalls.length, 0);
+    const accepted = await call(env, { token: 'invited-device' });
+    assert.equal(accepted.status, 200);
+    assert.equal(upstreamCalls[0].init.headers.get('authorization'), `Bearer ${CALLER_KEY}`);
+  });
+
   it('refuses an upload over the limit before sending any of it', async () => {
     stubUpstream();
     const hash = await tokenHash('good-token');
@@ -395,5 +416,244 @@ describe('the handler', () => {
     });
     assert.equal(res.status, 401);
     assert.match(await res.text(), /bad key/);
+  });
+});
+
+async function managedEnv(t, devices = { 'invited-device': { label: 'laptop', managed: true } }) {
+  const tokens = {};
+  for (const [token, record] of Object.entries(devices)) tokens[await tokenHash(token)] = record;
+  const env = fakeEnv({ tokens });
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const storage = {
+    sql: {
+      exec(query, ...args) {
+        const statement = db.prepare(query);
+        if (statement.columns().length) {
+          return { toArray: () => statement.all(...args) };
+        }
+        statement.run(...args);
+      },
+    },
+    transactionSync(callback) {
+      db.exec('BEGIN');
+      try {
+        const result = callback();
+        db.exec('COMMIT');
+        return result;
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    },
+  };
+  let limiter;
+  env.MANAGED_LIMITS = {
+    getByName() {
+      limiter ??= new entrypoint.ManagedLimits({ storage }, env);
+      return { fetch: (url, init) => limiter.fetch(new Request(url, init)) };
+    },
+  };
+  env.OPENAI_API_KEY = 'test-owner-credential';
+  return env;
+}
+
+function managedCall(env, options = {}) {
+  return call(env, { path: '/v2/models', token: 'invited-device', key: null, ...options });
+}
+
+describe('managed mode', () => {
+  it('uses the expiry index for cleanup on an existing counter table', (t) => {
+    const db = new DatabaseSync(':memory:');
+    t.after(() => db.close());
+    db.exec(`
+      CREATE TABLE counters (key TEXT PRIMARY KEY, used INTEGER NOT NULL, expires INTEGER NOT NULL);
+      INSERT INTO counters VALUES ('expired', 1, 100), ('active', 2, 200);
+    `);
+    const ctx = { storage: { sql: db } };
+    new entrypoint.ManagedLimits(ctx, {});
+    new entrypoint.ManagedLimits(ctx, {});
+    const cleanup = 'DELETE FROM counters WHERE expires <= ?';
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${cleanup}`).all(100);
+    assert.ok(plan.some(({ detail }) => detail.includes('USING INDEX counters_expires')));
+    assert.equal(db.prepare(cleanup).run(100).changes, 1);
+    assert.deepEqual(db.prepare('SELECT key FROM counters').all().map(({ key }) => key), ['active']);
+  });
+
+  it('uses the owner key on both v2 endpoints and never forwards caller credentials', async (t) => {
+    const env = await managedEnv(t);
+    const logs = t.mock.method(console, 'log', () => {});
+    stubUpstream(new Response('{"data":[]}', {
+      headers: { 'openai-organization': 'private-org', 'openai-project': 'private-project' },
+    }));
+    const models = await managedCall(env);
+    const audio = await managedCall(env, {
+      method: 'POST',
+      path: '/v2/audio/transcriptions?test=1',
+      key: CALLER_KEY,
+      headers: {
+        'content-type': 'multipart/form-data; boundary=example',
+        'content-length': '14',
+        'openai-project': 'caller-project',
+        'openai-organization': 'caller-org',
+      },
+      body: 'test-recording',
+    });
+    for (const res of [models, audio]) {
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('openai-organization'), null);
+      assert.equal(res.headers.get('openai-project'), null);
+    }
+    assert.deepEqual(upstreamCalls.map(({ url }) => url), [
+      'https://api.openai.com/v1/models',
+      'https://api.openai.com/v1/audio/transcriptions?test=1',
+    ]);
+    for (const { init } of upstreamCalls) {
+      assert.equal(init.headers.get('authorization'), `Bearer ${env.OPENAI_API_KEY}`);
+      assert.equal(init.headers.get('x-relay-token'), null);
+      assert.equal(init.headers.get('openai-organization'), null);
+      assert.equal(init.headers.get('openai-project'), null);
+      assert.equal(init.redirect, 'manual');
+    }
+    assert.equal(await new Response(upstreamCalls[1].init.body).text(), 'test-recording');
+    const line = logs.mock.calls[1].arguments[0];
+    assert.match(line, /transcription label=laptop status=200 size=14B \d+ms mode=managed/);
+    for (const secret of [env.OPENAI_API_KEY, CALLER_KEY, 'invited-device', 'test-recording']) {
+      assert.ok(!line.includes(secret));
+    }
+  });
+
+  it('requires a valid managed token even when v1 is open', async (t) => {
+    const env = await managedEnv(t, {
+      'byok-device': { label: 'byok' },
+      'disabled-device': { managed: true, disabled: true },
+    });
+    env.ALLOW_OPEN = 'true';
+    stubUpstream();
+    const byok = await managedCall(env, { token: 'byok-device' });
+    assert.equal(byok.status, 403);
+    const { error } = await byok.json();
+    assert.equal(error.type, 'relay_error');
+    assert.match(error.message, /token is not enabled for managed mode/i);
+    for (const token of [null, 'unknown', 'disabled-device']) {
+      assert.equal((await managedCall(env, { token })).status, 401);
+    }
+    assert.equal(upstreamCalls.length, 0);
+  });
+
+  it('is unavailable when the owner has not configured a key', async (t) => {
+    const env = await managedEnv(t);
+    delete env.OPENAI_API_KEY;
+    stubUpstream();
+    const res = await managedCall(env);
+    assert.equal(res.status, 503);
+    assert.match(await res.text(), /this relay has no managed key/i);
+    assert.equal(upstreamCalls.length, 0);
+  });
+
+  it('refuses to forward when managed request limits cannot be checked', async (t) => {
+    const env = await managedEnv(t);
+    delete env.MANAGED_LIMITS;
+    stubUpstream();
+    const res = await managedCall(env);
+    assert.equal(res.status, 503);
+    assert.match(await res.text(), /could not check its request limits/i);
+    assert.equal(upstreamCalls.length, 0);
+  });
+
+  it('enforces the relay-wide daily ceiling across concurrent devices', async (t) => {
+    const env = await managedEnv(t, {
+      first: { managed: true },
+      second: { managed: true },
+    });
+    env.MANAGED_DAILY_MAX = '1';
+    t.mock.method(Date, 'now', () => Date.UTC(2026, 11, 16, 23, 59, 59));
+    stubUpstream();
+    const results = await Promise.all(['first', 'second'].map((token) => managedCall(env, { token })));
+    assert.deepEqual(results.map((res) => res.status).sort(), [200, 429]);
+    const refused = results.find((res) => res.status === 429);
+    assert.equal(refused.headers.get('retry-after'), '1');
+    assert.match(await refused.text(), /relay.*daily allowance/i);
+    assert.equal(upstreamCalls.length, 1);
+  });
+
+  it('tracks monthly usage per device and resets at the UTC month boundary', async (t) => {
+    const env = await managedEnv(t, {
+      first: { managed: true },
+      second: { managed: true },
+    });
+    env.MANAGED_MONTHLY_MAX = '1';
+    let now = Date.UTC(2026, 11, 30, 23);
+    t.mock.method(Date, 'now', () => now);
+    stubUpstream();
+    assert.equal((await managedCall(env, { token: 'first' })).status, 200);
+    now = Date.UTC(2026, 11, 31, 23);
+    const refused = await managedCall(env, { token: 'first' });
+    assert.equal(refused.status, 429);
+    assert.equal(refused.headers.get('retry-after'), '3600');
+    assert.match(await refused.text(), /device.*monthly allowance/i);
+    assert.equal((await managedCall(env, { token: 'second' })).status, 200);
+    now = Date.UTC(2027, 0, 1);
+    assert.equal((await managedCall(env, { token: 'first' })).status, 200);
+    assert.equal(upstreamCalls.length, 3);
+  });
+
+  it('applies the existing per-device hourly and daily caps to managed calls', async (t) => {
+    const env = await managedEnv(t);
+    t.mock.method(console, 'log', () => {});
+    let hour = 0;
+    t.mock.method(Date, 'now', () => Date.UTC(2026, 11, 16, hour));
+    stubUpstream();
+    for (let i = 0; i < 200; i++) {
+      if (i === 60) {
+        const refused = await managedCall(env);
+        assert.equal(refused.status, 429);
+        assert.match(await refused.text(), /hourly allowance/i);
+      }
+      hour = Math.floor(i / 60);
+      assert.equal((await managedCall(env)).status, 200);
+    }
+    const refused = await managedCall(env);
+    assert.equal(refused.status, 429);
+    assert.match(await refused.text(), /daily allowance/i);
+    assert.equal(upstreamCalls.length, 200);
+  });
+
+  it('keeps upstream authentication details private', async (t) => {
+    const env = await managedEnv(t);
+    stubUpstream(new Response('Private authentication detail', { status: 401 }));
+    const res = await managedCall(env);
+    assert.equal(res.status, 401);
+    assert.match(await res.text(), /OpenAI rejected the managed key/i);
+  });
+
+  it('preserves model-access refusals without exposing upstream details', async (t) => {
+    const env = await managedEnv(t);
+    const transcription = { method: 'POST', path: '/v2/audio/transcriptions', body: 'test-recording' };
+    for (const [error, expected] of [
+      [{ code: 'model_not_found', message: 'Private authentication detail' },
+        'The requested model does not exist or you do not have access to it.'],
+      [{ message: 'You do not have access to the model. Private authentication detail' },
+        'The requested model does not exist or you do not have access to it.'],
+      [{ message: 'You do not have access to this project. Private authentication detail' },
+        'OpenAI rejected the managed key. Contact the relay operator.'],
+    ]) {
+      stubUpstream(Response.json({ error }, { status: 403 }));
+      const res = await managedCall(env, transcription);
+      assert.equal(res.status, 403);
+      assert.deepEqual(await res.json(), { error: { message: expected, type: 'relay_error' } });
+    }
+  });
+
+  it('refuses upstream redirects without sending the managed key to a new URL', async (t) => {
+    const env = await managedEnv(t);
+    stubUpstream(new Response(null, {
+      status: 302,
+      headers: { location: 'https://other.example.com' },
+    }));
+    const res = await managedCall(env);
+    assert.equal(res.status, 502);
+    assert.equal(res.headers.get('location'), null);
+    assert.equal(upstreamCalls.length, 1);
   });
 });

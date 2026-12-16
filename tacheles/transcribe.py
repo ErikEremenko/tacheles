@@ -18,6 +18,7 @@ import re
 import subprocess
 import time
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from . import host, network
@@ -231,8 +232,21 @@ def using_local(cfg: Config) -> bool:
     return str(cfg.data.get("transcription", {}).get("backend", "openai")).lower() == "local"
 
 
+def needs_openai_key(cfg: Config) -> bool:
+    return not using_local(cfg) and not network.using_managed_relay(cfg)
+
+
 def local_model(cfg: Config) -> str:
     return str(cfg.data.get("local", {}).get("model") or "whisper-1")
+
+
+def _authorize_managed_request(request, *, origin: str, token: str) -> None:
+    if str(request.url.copy_with(raw_path=b"", fragment=None)) != origin:
+        raise TranscribeError("The managed relay request must stay on the configured origin.")
+    # The SDK requires an API key to build the request. HTTPX can drop it before sending.
+    for header in ("authorization", "openai-organization", "openai-project"):
+        request.headers.pop(header, None)
+    request.headers[network.RELAY_HEADER] = token
 
 
 def _transport(cfg: Config, timeout: float) -> dict:
@@ -241,12 +255,25 @@ def _transport(cfg: Config, timeout: float) -> dict:
     Passing no `http_client` leaves the SDK's own in place, which is what nearly every machine
     wants; see network.py for why the two that do not cannot simply export HTTPS_PROXY.
     """
+    managed = network.using_managed_relay(cfg) and not using_local(cfg)
+    headers = network.relay_headers(cfg)
+    if managed and not headers:
+        raise MissingCredentials(
+            "No managed relay token found. Set the token with `tacheles network --set-relay-token`."
+        )
     out: dict = {}
-    if (client := network.http_client(cfg, timeout)) is not None:
+    client = network.http_client(cfg, timeout)
+    if managed:
+        if client is None:
+            raise TranscribeError("Could not initialise the managed relay transport.")
+        origin = network.managed_relay_origin(str(cfg.openai.get("base_url") or ""))
+        client.event_hooks["request"].append(
+            partial(_authorize_managed_request, origin=origin, token=headers[network.RELAY_HEADER])
+        )
+        client.follow_redirects = False
+    if client is not None:
         out["http_client"] = client
-    # A self-hosted relay gates access on its own header. The API key still goes where it always
-    # went, in Authorization, because such a relay holds no key and forwards the user's own.
-    if headers := network.relay_headers(cfg):
+    if headers and not managed:
         out["default_headers"] = headers
     return out
 
@@ -257,14 +284,15 @@ _CLIENT_CACHE: dict[tuple, object] = {}
 
 def _client_identity(cfg: Config) -> tuple:
     """Everything that would make a different client. The key itself is hashed, never stored."""
-    from . import network
-
     net = network.settings(cfg)
-    key, _origin = find_api_key(cfg) if not using_local(cfg) else (None, "")
+    local_backend = using_local(cfg)
+    managed = network.using_managed_relay(cfg)
+    key = find_api_key(cfg)[0] if needs_openai_key(cfg) else None
     local = cfg.data.get("local", {})
     return (
-        using_local(cfg),
-        str(cfg.openai.get("base_url") or os.environ.get("OPENAI_BASE_URL") or ""),
+        local_backend,
+        managed,
+        network.openai_base_url(cfg),
         str(local.get("base_url") or ""),
         float(cfg.openai.get("timeout", 120)),
         float(local.get("timeout", 300)),
@@ -328,12 +356,19 @@ def _build_client(cfg: Config):
         client._voxkey_key_origin = "local backend (no key needed)"  # noqa: SLF001
         return client
 
-    key, origin = find_api_key(cfg)
-    if not key:
-        store = "tacheles setup" if host.active() else "tacheles auth login"
-        raise MissingCredentials(
-            f"No OpenAI API key found. Run `{store}` to store one, or set OPENAI_API_KEY."
+    base = cfg.openai.get("base_url")
+    if network.using_managed_relay(cfg):
+        base = network.managed_base_url(
+            str(base or ""), verify_tls=cfg.get("network", "verify_tls", True)
         )
+        key, origin = "managed-relay", network.MANAGED_RELAY_NOTICE
+    else:
+        key, origin = find_api_key(cfg)
+        if not key:
+            store = "tacheles setup" if host.active() else "tacheles auth login"
+            raise MissingCredentials(
+                f"No OpenAI API key found. Run `{store}` to store one, or set OPENAI_API_KEY."
+            )
     timeout = float(cfg.openai.get("timeout", 120))
     kwargs = {
         "api_key": key,
@@ -341,7 +376,7 @@ def _build_client(cfg: Config):
         "max_retries": int(cfg.openai.get("max_retries", 3)),
         **_transport(cfg, timeout),
     }
-    if base := cfg.openai.get("base_url"):
+    if base:
         kwargs["base_url"] = base
     client = OpenAI(**kwargs)
     client._tacheles_key_origin = origin  # noqa: SLF001  (surfaced by `tacheles doctor`)
@@ -368,8 +403,12 @@ def list_available_models(client) -> list[str]:
 
 def transcription_models(client) -> list[str]:
     """Model ids that look like transcription models and are visible to this key."""
+    return filter_transcription_models(list_available_models(client))
+
+
+def filter_transcription_models(models: list[str]) -> list[str]:
     pat = re.compile(r"(transcribe|whisper)", re.I)
-    return [m for m in list_available_models(client) if pat.search(m)]
+    return [m for m in models if pat.search(m)]
 
 
 #: Errors that mean "this key cannot use that model", as opposed to anything else being wrong.
@@ -395,11 +434,15 @@ def resolve_model(client, preferred: str, fallbacks: list[str]) -> str:
     optimistically trying the preferred model gives a better error than refusing to start.
     """
     try:
-        visible = set(list_available_models(client))
+        models = list_available_models(client)
     except TranscribeError:
         return preferred
-    if not visible:
-        return preferred
+    return choose_model(models, preferred, fallbacks)
+
+
+def choose_model(models: list[str], preferred: str, fallbacks: list[str]) -> str:
+    """Choose from a model list that has already been fetched."""
+    visible = set(models)
     for cand in [preferred, *fallbacks, *MODEL_PREFERENCE]:
         if cand in visible:
             return cand
@@ -501,7 +544,11 @@ def transcribe_file(
                 chosen, params, resolved_once = _fall_back(client, cfg, profile, chosen, dropped)
                 last_exc = exc
                 continue
-            detail = network.redact_request_values(msg, exc.request, client)
+            if network.using_managed_relay(cfg) and not using_local(cfg):
+                raise TranscribeError(_friendly_error(exc, cfg, client)) from exc
+            detail = network.redact_request_values(
+                msg, exc.request, client, resolved=network.settings(cfg)
+            )
             host, _ = network.api_host(cfg)
             endpoint = "OpenAI" if host == network.OPENAI_HOST else host
             raise TranscribeError(f"{endpoint} rejected the request: {detail}") from exc
@@ -526,7 +573,7 @@ def transcribe_file(
         )
 
     detail = network.redact_request_values(
-        str(last_exc), getattr(last_exc, "request", None), client
+        str(last_exc), getattr(last_exc, "request", None), client, resolved=network.settings(cfg)
     )
     raise TranscribeError(f"Transcription failed after dropping {dropped}: {detail}")
 
@@ -550,6 +597,12 @@ def _connection_message(host: str) -> str:
 def _friendly_error(exc: Exception, cfg: Config, client) -> str:
     import openai
 
+    if (
+        network.using_managed_relay(cfg)
+        and not using_local(cfg)
+        and (detail := network.http_error(exc, cfg, client))
+    ):
+        return detail
     if isinstance(exc, openai.AuthenticationError):
         return "OpenAI rejected the API key. Check `tacheles auth status`."
     if isinstance(exc, openai.PermissionDeniedError):
@@ -559,7 +612,9 @@ def _friendly_error(exc: Exception, cfg: Config, client) -> str:
     if isinstance(exc, openai.APIConnectionError):
         host, _ = network.api_host(cfg)
         return _connection_message(host)
-    detail = network.redact_request_values(str(exc), getattr(exc, "request", None), client)
+    detail = network.redact_request_values(
+        str(exc), getattr(exc, "request", None), client, resolved=network.settings(cfg)
+    )
     return f"{type(exc).__name__}: {detail}"
 
 

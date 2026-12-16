@@ -1,15 +1,14 @@
 #!/bin/bash
 # Manage the access tokens for your own relay.
 #
-#   ./scripts/relay-keys add <label>        mint a token and register it (printed once)
-#   ./scripts/relay-keys list               labels, when created, when last used, requests today
+#   ./scripts/relay-keys add [--managed] <label>  mint a token (printed once)
+#   ./scripts/relay-keys list               labels, mode, created, last used, v1 requests today
 #   ./scripts/relay-keys disable <label>    stop a device, keeping its record
 #   ./scripts/relay-keys enable <label>     let it back in
 #   ./scripts/relay-keys delete <label>     remove it entirely
 #
 # Tokens are stored only as SHA-256 hashes, so `list` can never show one and `add` is the only
-# time you will see it. These are access tokens for your relay, not OpenAI keys: the relay holds
-# no OpenAI key and each client keeps using its own.
+# time you will see it. Managed tokens also allow the device to use the relay owner's OpenAI key.
 
 set -euo pipefail
 
@@ -56,39 +55,53 @@ set_flag() {  # label, true|false
   found="$(record_for_label "$1")" || die "no device called '$1' (see: relay-keys list)"
   hash="${found%%$'\t'*}"
   value="${found#*$'\t'}"
-  value="$(printf '%s' "$value" | python3 -c "
+  value="$(printf '%s' "$value" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
-d['disabled'] = $2
+d["disabled"] = sys.argv[1] == "true"
 print(json.dumps(d))
-")"
+' "$2")"
   write_record "$hash" "$value"
 }
 
 cmd="${1:-}"
 case "$cmd" in
   add)
-    label="${2:-}"
-    [[ -n "$label" ]] || die "usage: relay-keys add <label>"
+    shift
+    mode=byok
+    if [[ "${1:-}" == --managed ]]; then
+      mode=managed
+      shift
+    fi
+    [[ "$#" == 1 && -n "$1" ]] || die "usage: relay-keys add [--managed] <label>"
+    label="$1"
     [[ "$label" =~ ^[a-zA-Z0-9_-]+$ ]] || die "label: letters, digits, - and _ only"
     record_for_label "$label" >/dev/null 2>&1 && die "'$label' already exists"
     # 32 random bytes, URL-safe. Long enough that guessing is not a threat model.
     token="tacheles_$(openssl rand -base64 32 | tr -d '=+/' | cut -c1-43)"
     hash="$(sha256 "$token")"
-    write_record "$hash" "$(printf '{"label":"%s","disabled":false,"created":"%s"}' \
-      "$label" "$(date -u +%Y-%m-%dT%H:%M:%SZ)")"
+    managed_flag=""
+    if [[ "$mode" == managed ]]; then
+      managed_flag=',"managed":true'
+    fi
+    write_record "$hash" "$(printf '{"label":"%s","disabled":false,"created":"%s"%s}' \
+      "$label" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$managed_flag")"
     echo ""
     echo "Device:  $label"
     echo "Token:   $token"
     echo ""
     echo "This is the only time the token is shown; only its SHA-256 is stored."
     echo "On that machine:"
-    echo "    tacheles network --set-relay https://<your-relay-host>/v1"
-    echo "  then paste the token when it asks. Its OpenAI key is unchanged."
+    if [[ "$mode" == managed ]]; then
+      echo "    tacheles network --set-relay https://<your-relay-host>/v2 --managed"
+    else
+      echo "    tacheles network --set-relay https://<your-relay-host>/v1"
+    fi
+    echo "  then paste the token when it asks."
     ;;
 
   list)
-    printf '%-20s %-12s %-12s %-9s %s\n' LABEL CREATED "LAST USED" TODAY STATUS
+    printf '%-20s %-9s %-12s %-12s %-9s %s\n' LABEL MODE CREATED "LAST USED" "V1 TODAY" STATUS
     while read -r hash; do
       [[ -n "$hash" ]] || continue
       value="$(kv get "token:$hash" 2>/dev/null || true)"
@@ -96,17 +109,18 @@ case "$cmd" in
       seen="$(kv get "seen:$hash" 2>/dev/null || true)"
       day_bucket=$(( $(date -u +%s) / 86400 ))
       today="$(kv get "rate:$hash:day:$day_bucket" 2>/dev/null || echo 0)"
-      printf '%s' "$value" | python3 -c "
+      printf '%s' "$value" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
-print('%-20s %-12s %-12s %-9s %s' % (
-    d.get('label', '?')[:20],
-    (d.get('created') or '-')[:10],
-    ('${seen:--}' or '-')[:10],
-    '${today:-0}' or '0',
-    'disabled' if d.get('disabled') else 'active',
+print("%-20s %-9s %-12s %-12s %-9s %s" % (
+    d.get("label", "?")[:20],
+    "managed" if d.get("managed") is True else "byok",
+    (d.get("created") or "-")[:10],
+    (sys.argv[1] or "-")[:10],
+    sys.argv[2] or "0",
+    "disabled" if d.get("disabled") else "active",
 ))
-" 2>/dev/null || true
+' "$seen" "$today" 2>/dev/null || true
     done < <(records)
     ;;
 
@@ -124,7 +138,7 @@ print('%-20s %-12s %-12s %-9s %s' % (
     ;;
 
   *)
-    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
     exit 1
     ;;
 esac

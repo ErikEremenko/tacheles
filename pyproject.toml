@@ -38,6 +38,7 @@ dependencies = [
 
 [project.optional-dependencies]
 indicator = ["PyGObject>=3.46"]
+toml = ["tomlkit>=0.13"]
 dev = ["pytest>=8", "ruff>=0.6"]
 
 [project.scripts]

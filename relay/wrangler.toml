@@ -2,9 +2,7 @@ name = "tacheles-relay"
 main = "src/index.js"
 compatibility_date = "2026-11-01"
 
-# The hostname your own clients will talk to. There is deliberately no default: this is one
-# person's relay holding one person's API key, and nobody should be able to deploy it by accident
-# pointing at someone else's domain.
+# The hostname your own clients will talk to. There is deliberately no default.
 #
 # Two ways, depending on what your Cloudflare API token may do:
 #
@@ -23,11 +21,22 @@ routes = [{ pattern = "RELAY_HOSTNAME_GOES_HERE", custom_domain = true }]
 binding = "DEVICE_TOKENS"
 id = "REPLACE_WITH_THE_KV_NAMESPACE_ID"
 
-# There is no OPENAI_API_KEY, here or as a Worker secret. The relay holds no key: every client
-# sends its own in the Authorization header and it is forwarded untouched. So a deployed relay
-# has no credential on it to leak, and `wrangler secret list` should stay empty.
+# The managed allowance is reserved atomically before an upload reaches OpenAI.
+[[durable_objects.bindings]]
+name = "MANAGED_LIMITS"
+class_name = "ManagedLimits"
+
+[[migrations]]
+tag = "managed-limits-v1"
+new_sqlite_classes = ["ManagedLimits"]
+
+# Managed v2 is opt-in. Set OPENAI_API_KEY as a Worker secret to enable it.
+# Uncomment these settings to override the managed request ceilings.
+# [vars]
+# MANAGED_DAILY_MAX = "500"
+# MANAGED_MONTHLY_MAX = "1500"
 #
-# ALLOW_OPEN=true removes the access gate. Almost never what you want; see README.md.
+# ALLOW_OPEN=true removes the v1 access gate. See README.md.
 
 [observability]
 enabled = true

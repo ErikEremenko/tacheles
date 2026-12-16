@@ -149,14 +149,18 @@ def test_retry_from_the_tray_only_copies(agent, monkeypatch):
     assert agent.cfg.general["output_mode"] == "auto"  # the agent's own config is untouched
 
 
-def test_serve_installs_the_hook_and_stops_cleanly(agent, monkeypatch):
+@pytest.mark.parametrize("managed", [False, True])
+def test_serve_installs_the_hook_and_stops_cleanly(agent, monkeypatch, managed):
     from winfakes import pynput_modules
 
     for name, module in pynput_modules().items():
         monkeypatch.setitem(sys.modules, name, module)
+    if managed:
+        agent.cfg.data["network"]["relay_mode"] = "managed"
     assert agent.serve() == 0
     assert agent.listener.running is False
-    assert ("No OpenAI API key", "Run `tacheles setup` in a terminal.") in agent.tray.toasts
+    missing_key = ("No OpenAI API key", "Run `tacheles setup` in a terminal.")
+    assert (missing_key in agent.tray.toasts) is not managed
 
 
 # --------------------------------------------------------------------------- CLI
