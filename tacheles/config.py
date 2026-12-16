@@ -538,13 +538,17 @@ def set_value(section: str, key: str, value, path: Path | None = None) -> Path:
 
 
 def set_values(values: dict[tuple[str, str], Any], path: Path | None = None) -> Path:
-    """Write related settings together, preserving comments and layout."""
+    """Write related settings together, removing keys whose value is None."""
     import tomlkit
 
     p = path or config_path()
     try:
         doc = tomlkit.parse(p.read_text(encoding="utf-8")) if p.exists() else tomlkit.document()
         for (section, key), value in values.items():
+            if value is None:
+                if section in doc:
+                    doc[section].pop(key, None)
+                continue
             if section not in doc:
                 doc[section] = tomlkit.table()
             doc[section][key] = tomlkit.value(render_toml_value(value))

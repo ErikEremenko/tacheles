@@ -244,7 +244,7 @@ def test_managed_file_token_is_bound_to_origin_and_can_be_cleared(monkeypatch):
     assert cli.main([*cli_args, "--set-relay-token", "fixture-managed"]) == 0
     cfg = load_config()
     assert network.relay_headers(cfg) == {network.RELAY_HEADER: "fixture-managed"}
-    assert network.redact_config(cfg.data)["network"]["managed_relay_token"] == "***"
+    assert network.redact_config(cfg.data)["managed_relay_tokens"] == "***"
 
     for other in ("https://another.example.com", f"{RELAY}:8080"):
         assert cli.main([*cli_args, "--set-relay", other, "--managed"]) == 0
@@ -253,6 +253,38 @@ def test_managed_file_token_is_bound_to_origin_and_can_be_cleared(monkeypatch):
     assert network.relay_headers(load_config()) == {network.RELAY_HEADER: "fixture-managed"}
     assert cli.main([*cli_args, "--set-relay-token", ""]) == 0
     assert network.relay_headers(load_config()) == {}
+
+
+def test_file_tokens_and_clear_markers_survive_switching_managed_relays(monkeypatch, tmp_path):
+    other = "https://another.example.com"
+    monkeypatch.setattr(network, "store_relay_token", lambda *args, **kwargs: False)
+    monkeypatch.setattr(
+        network,
+        "relay_token_from_keyring",
+        lambda *, origin: "fixture-stale" if origin == other else None,
+    )
+    answers = iter(("fixture-second", "", "", "", ""))
+    monkeypatch.setattr("getpass.getpass", lambda prompt: next(answers))
+    path = tmp_path / "relay.toml"
+    path.write_text(
+        f'[openai]\nbase_url = "{RELAY}/v2"\n[network]\nrelay_mode = "managed"\n'
+        f'managed_relay_token_origin = "{RELAY}"\nmanaged_relay_token = "fixture-legacy"\n',
+        encoding="utf-8",
+    )
+    args = ["--config", str(path), "network"]
+
+    def use(url, expected):
+        assert cli.main([*args, "--set-relay", url, "--managed"]) == 0
+        assert network.settings(load_config(path)).relay_token == expected
+
+    use(other, "fixture-second")
+    use(RELAY, "fixture-legacy")
+    assert cli.main([*args, "--set-relay-token", "fixture-first"]) == 0
+    assert "managed_relay_token" not in load_config(path).data["network"]
+    use(other, "fixture-second")
+    assert cli.main([*args, "--set-relay", ""]) == 0
+    use(RELAY, "fixture-first")
+    use(other, "")
 
 
 def test_managed_token_cannot_be_sent_to_an_absolute_url_on_another_origin(

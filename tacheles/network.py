@@ -40,6 +40,7 @@ ALWAYS_DIRECT = ("localhost", "127.0.0.1", "::1", "0.0.0.0")
 #: The header a self-hosted relay uses to gate access in either mode.
 RELAY_HEADER = "X-Relay-Token"
 MANAGED_RELAY_NOTICE = "managed relay: the relay owner's key is used"
+MANAGED_TOKEN_SECTION = "managed_relay_tokens"
 
 
 @dataclass(frozen=True)
@@ -116,7 +117,9 @@ def redact_config(data: dict) -> dict:
     """
     out: dict = {}
     for key, value in data.items():
-        if isinstance(value, dict):
+        if key == MANAGED_TOKEN_SECTION and value:
+            out[key] = "***"
+        elif isinstance(value, dict):
             out[key] = redact_config(value)
         elif isinstance(value, str) and value and looks_secret(str(key)):
             out[key] = "***"
@@ -186,9 +189,14 @@ def _managed_token(cfg: Config) -> tuple[str, str]:
         origin = managed_relay_origin(str(cfg.openai.get("base_url") or ""))
     except ConfigError:
         return "", ""
+    tokens = cfg.data.get(MANAGED_TOKEN_SECTION, {})
+    if origin in tokens:
+        # An empty entry masks an inaccessible keychain token after a clear.
+        token = str(tokens[origin] or "").strip()
+        return (token, f"[{MANAGED_TOKEN_SECTION}]") if token else ("", "")
     section = cfg.data["network"]
     if section.get("managed_relay_token_origin") == origin:
-        # A file entry also takes precedence when replacing or clearing an inaccessible keychain.
+        # Older configs stored a single origin alongside its token or clear marker.
         token = str(section.get("managed_relay_token") or "").strip()
         return (token, "[network] managed_relay_token") if token else ("", "")
     token = relay_token_from_keyring(origin=origin)
