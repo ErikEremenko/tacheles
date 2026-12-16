@@ -357,17 +357,17 @@ def _build_client(cfg: Config):
     from openai import OpenAI
 
     if using_local(cfg):
-        from .local import managed_root
-        from .macos.local_server import ServerError
-
         local = cfg.data.get("local", {})
         timeout = float(local.get("timeout", 300))
         base_url = str(local.get("base_url") or "http://127.0.0.1:8080/v1")
-        try:
-            root = managed_root(cfg)
-        except ServerError as exc:
-            raise TranscribeError(str(exc)) from exc
-        if root is not None:
+        if managed_local(cfg):
+            from .local import managed_root
+            from .macos.local_server import ServerError
+
+            try:
+                root = managed_root(cfg)
+            except ServerError as exc:
+                raise TranscribeError(str(exc)) from exc
             return loopback_client(
                 base_url,
                 timeout,

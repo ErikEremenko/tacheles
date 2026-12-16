@@ -771,7 +771,7 @@ def cmd_models(args, cfg: Config) -> int:
             chosen = transcribe.local_model(cfg)
             models = transcribe.list_available_models(client)
             # mlx-audio reports loaded models. Include downloaded models on a cold server.
-            if (root := local.managed_root(cfg)) is not None:
+            if transcribe.managed_local(cfg) and (root := local.managed_root(cfg)) is not None:
                 installed = (
                     str(local.model_path(root, name)) for name in local.installed_models(root)
                 )
