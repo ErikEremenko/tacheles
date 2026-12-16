@@ -365,16 +365,16 @@ def _unpack_bundle(archive: Path, dest: Path) -> None:
                 path.chmod(member.mode & 0o755)
 
 
-def _replace_bundle(staged: Path, app: Path, previous: Path) -> None:
-    os.replace(app, previous)
-    try:
-        os.replace(staged, app)
-    except BaseException:
-        try:
-            os.replace(previous, app)
-        except OSError as exc:
-            raise OSError(f"could not restore the build from {previous}: {exc}") from exc
-        raise
+def _replace_bundle(staged: Path, app: Path) -> None:
+    import ctypes
+
+    rename_swap = 0x00000002  # RENAME_SWAP from the macOS SDK's sys/stdio.h
+    rename = ctypes.CDLL(None, use_errno=True).renamex_np
+    rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(os.fsencode(staged), os.fsencode(app), rename_swap) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
 
 
 def _installer_app(install: Install) -> Path:
@@ -421,16 +421,11 @@ def _install_frozen(install: Install, system: str, release: Release, cfg) -> Non
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         staging = Path(tempfile.mkdtemp(prefix=".tacheles-update-", dir=parent))
-        previous = staging / "previous"
         try:
             candidate = _stage_frozen(asset, staging, release, cfg)
             _installer_app(install)
-            _replace_bundle(candidate, app, previous)
-        except BaseException:
-            if not previous.exists():
-                shutil.rmtree(staging, ignore_errors=True)
-            raise
-        else:
+            _replace_bundle(candidate, app)
+        finally:
             shutil.rmtree(staging, ignore_errors=True)
     finally:
         os.close(lock)

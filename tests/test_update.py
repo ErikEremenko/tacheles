@@ -8,8 +8,11 @@ endpoint a corporate NAT will have already exhausted.
 
 from __future__ import annotations
 
+import ctypes
+import errno
 import gzip
 import io
+import os
 import platform
 import ssl
 import subprocess
@@ -311,6 +314,14 @@ def test_a_frozen_build_is_replaced_and_restarted(frozen_update, monkeypatch, ca
     monkeypatch.setattr(ssl, "create_default_context", verified_context)
     monkeypatch.setattr(update.urllib.request, "build_opener", opener)
     monkeypatch.setattr(update, "_run", run_binary)
+    if sys.platform != "darwin":
+
+        def fake_swap(staged, installed):
+            previous = installed.rename(staged.with_name("previous"))
+            staged.rename(installed)
+            previous.rename(staged)
+
+        monkeypatch.setattr(update, "_replace_bundle", fake_swap)
     assert update.run(cfg=cfg) == 0
     asset = f"https://github.com/{update.REPO}/releases/download/99.0.0/tacheles-macos-arm64"
     expected_downloads = [f"{asset}.tar.gz"]
@@ -388,7 +399,7 @@ def test_frozen_update_preserves_files_in_an_unrecognised_bundle(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="exercises POSIX bundle replacement")
-def test_a_failed_frozen_replacement_restores_the_build_and_prints_the_installer(
+def test_a_failed_atomic_exchange_keeps_the_launcher_live_and_prints_the_installer(
     frozen_update, frozen_release, monkeypatch, capsys
 ):
     app, archive = frozen_update
@@ -399,14 +410,23 @@ def test_a_failed_frozen_replacement_restores_the_build_and_prints_the_installer
             "Opener", (), {"open": staticmethod(lambda *_a, **_kw: archive.open("rb"))}
         )(),
     )
-    replace = update.os.replace
+    launcher = Path.home() / ".local/bin/tacheles"
+    swaps = []
 
-    def fail_install(src, dst):
-        if dst == app and src.name != "previous":
-            raise PermissionError("test location is read-only")
-        replace(src, dst)
+    def fail_exchange(src, dst, flags):
+        assert Path(os.fsdecode(src)).parent.parent == app.parent
+        assert Path(os.fsdecode(dst)) == app
+        assert flags == 0x00000002
+        assert launcher.read_text() == "old executable"
+        swaps.append(dst)
+        ctypes.set_errno(errno.EROFS)
+        return -1
 
-    monkeypatch.setattr(update.os, "replace", fail_install)
+    def load_libc(name, *, use_errno):
+        assert name is None and use_errno
+        return SimpleNamespace(renamex_np=fail_exchange)
+
+    monkeypatch.setattr(ctypes, "CDLL", load_libc)
 
     def version(argv, **kwargs):
         assert argv[1:] == ["--version"]
@@ -414,9 +434,11 @@ def test_a_failed_frozen_replacement_restores_the_build_and_prints_the_installer
 
     monkeypatch.setattr(update, "_run", version)
     assert update.run() == 0
-    assert (app / "tacheles").read_text() == "old executable"
+    assert swaps == [os.fsencode(app)]
+    assert launcher.read_text() == "old executable"
+    assert not list(app.parent.glob(".tacheles-update-*"))
     out = capsys.readouterr().out
-    assert "test location is read-only" in out
+    assert os.strerror(errno.EROFS) in out
     assert (
         f"curl -fsSL https://raw.githubusercontent.com/{update.REPO}/main/install.sh | bash" in out
     )
