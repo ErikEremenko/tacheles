@@ -499,6 +499,13 @@ def _download_modelscope(model: Model, staging: Path, env: dict[str, str]) -> No
         ) as client:
             for path, pin in model.files.items():
                 _modelscope_file(client, _modelscope_url(model.repo, path), staging / path, pin)
+    except ImportError as exc:
+        if "socksio" not in str(exc):
+            raise
+        raise LocalError(
+            "ModelScope requires the optional socksio package to use a SOCKS proxy. "
+            "Install socksio in the Python environment that runs tacheles and try again."
+        ) from None
     except httpx2.HTTPStatusError as exc:
         status = exc.response.status_code
         raise _model_failure(

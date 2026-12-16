@@ -125,6 +125,14 @@ def test_modelscope_applies_proxy_exclusion_to_redirect(snapshot, tmp_path, monk
         assert (snapshot.folder / path).read_bytes() == data
 
 
+def test_modelscope_names_missing_socks_package(snapshot, tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "socksio", None)
+    env = {"HTTPS_PROXY": "socks5://proxy.example:1080"}
+    with pytest.raises(local.LocalError, match=r"optional socksio package.*SOCKS proxy"):
+        local._download_model(tmp_path, "qwen3", env, "modelscope")
+    assert not snapshot.folder.exists()
+
+
 @pytest.mark.parametrize("source", ["auto", "modelscope"])
 @pytest.mark.parametrize(
     ("bad_data", "message"),
