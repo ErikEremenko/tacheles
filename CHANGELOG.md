@@ -1,6 +1,57 @@
 # Changelog
 
-## 0.3.11 (2026-12-16)
+## 0.3.12 (2026-12-16)
+
+- **The control token's privacy on Windows is now measured rather than inferred.** The claim that
+  only the user could read it rested on reasoning — `%TEMP%` is `%LOCALAPPDATA%\Temp`, inside the
+  profile, whose inherited ACL is correct — which is almost certainly true and was not checked. The
+  POSIX mode bits Python reports on Windows are fiction (`stat()` says 0666 for a file no other
+  account can touch), so nothing was being verified at all. The file's DACL is now read through
+  `GetNamedSecurityInfo` and must grant nobody but this user, SYSTEM and Administrators.
+- Through the Win32 API rather than by parsing `icacls`, whose output is localised: on a German
+  Windows the account names come back in German, and a grep for "Everyone" finds nothing while
+  everyone has access. SIDs are the same in every language.
+- **A measurement that cannot be taken is reported as a failure, never as a pass** — an unreadable
+  ACL, a missing file and an empty DACL all answer "not verified" rather than "fine".
+
+- **Fixed: the Recent transcripts submenu showed nothing on macOS.** "Copy last" worked and the
+  History window showed everything, because both read the history file when clicked. The submenu was
+  built **once, while the menu was being constructed** — at startup, when a new install has no
+  transcripts — and never rebuilt. Its own docstring said the contents were "built each time the menu
+  opens"; that described the intention and was never true of the code.
+- The submenu is now a callable, so the backend regenerates it when the menu is shown, **and** the
+  agents tell the tray when a transcript arrives. Both are needed: pystray's documentation is
+  explicit that where a dynamic value changes because of an outside event, `update_menu()` must be
+  called, because not every platform regenerates a menu when it is displayed — and macOS is such a
+  platform. A transcript finishing is exactly that kind of event, whether it came from the hotkey,
+  the menu or `tacheles stop` in a terminal.
+- Linux never had this: the GNOME extension rebuilds its lists on `open-state-changed`. A test now
+  holds that true rather than lucky.
+- The parity test asks a harder question about this item. "Recent transcripts exists" was true on
+  all three platforms while it was broken on one, so it now checks that the entry is declared as a
+  rebuilt submenu and that something tells the tray when the history changes.
+
+- **Fixed: `tacheles config show` printed credentials stored in the config file, in every release
+  up to 0.3.10.** It dumped the configuration verbatim, so anything kept there appeared in full.
+  `docs/NETWORK.md` promises a proxy password is never printed back; this printed it.
+  - **A proxy password is affected in every version.** `[network] proxy` has no keychain path —
+    credentials live in the URL in `config.toml` — so `http://user:password@proxy:8080` has always
+    been shown complete.
+  - **A relay token is affected only where it is in the config file**, which happens when the OS
+    keychain was unavailable. `tacheles network --set-relay-token` says which of the two it did at
+    the time: "stored the relay token in the OS keychain" means it was never in the file and was
+    never printed. Where it fell back to the file, `config show` printed it.
+  - **If you have shared `config show` output, rotate whatever appeared in it** — the proxy
+    credentials with whoever issued them, and the relay token by setting a new one.
+- The network guide (`tacheles network --guide`) had the same defect, but it was written for 0.3.11
+  and **0.3.11 was never released**, so no published version printed the proxy there.
+- There is now one `redact_url`, called by every display path, and `redact_config` for whole-config
+  output. Credentials are matched **by the shape of their name** rather than by a list, so a
+  setting added later is covered by default. The host and port survive, because "proxy \*\*\*" tells
+  nobody whether the address is the one their IT department gave them.
+- A test walks every display path with a proxy that has a password and a token that looks like one
+  and fails if either appears, including in the file the **Network setup** menu item writes to disk.
+## 0.3.11 (never released; its changes ship in 0.3.12)
 
 - **Fixed: setting a Windows certificate path destroyed the config file.**
   `tacheles config --set-ca-bundle C:\Users\erik\certs\corp-root.pem` is the documented remedy for
