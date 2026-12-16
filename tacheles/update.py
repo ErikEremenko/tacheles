@@ -448,7 +448,7 @@ def _update_frozen(install: Install, version: str, restart_after: bool, cfg) -> 
     if restart_after:
         argv = [install.executable]
         if cfg is not None and cfg.source_path:
-            argv += ["--config", str(cfg.source_path)]
+            argv += ["--config", str(cfg.source_path.resolve())]
         # Start from the new runtime instead of importing from a bundle that just moved.
         env = {**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"}
         worked, detail = _run([*argv, "restart"], timeout=30, env=env)

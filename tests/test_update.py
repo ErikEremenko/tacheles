@@ -277,6 +277,29 @@ def test_executable_download_rejects_an_http_redirect():
         redirects.redirect_request(request, None, 302, "Found", {}, "http://example.com/asset")
 
 
+def test_frozen_restart_resolves_the_config_path(monkeypatch, tmp_path):
+    work = tmp_path.resolve() / "project"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    config_path = work / "work.toml"
+    config_path.touch()
+    cfg = Config({}, Path("work.toml"))
+    install = update.Install(update.FROZEN, "tacheles")
+    monkeypatch.setattr(update, "detect", lambda: install)
+    monkeypatch.setattr(update, "latest_version", lambda **_: "99.0.0")
+    monkeypatch.setattr(update, "_install_frozen", lambda *a: None)
+    restarted = []
+
+    def restart(argv, **kwargs):
+        restarted.append(argv)
+        return True, "restarted"
+
+    monkeypatch.setattr(update, "_run", restart)
+
+    assert update.run(cfg=cfg) == 0
+    assert restarted == [[install.executable, "--config", str(config_path), "restart"]]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="exercises POSIX bundle detection")
 @pytest.mark.parametrize("location", ["shared", "expected", "symlinked"])
 def test_frozen_update_preserves_files_in_an_unrecognised_bundle(
