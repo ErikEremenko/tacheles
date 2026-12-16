@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.3.14 (2026-12-16)
+
+### Added
+
+- `tacheles local install` sets up on-device transcription on Apple silicon: it installs mlx-audio,
+  downloads only the model you choose (`--model qwen3` = Qwen3-ASR 1.7B 8-bit, the default;
+  `--model parakeet` = NVIDIA Parakeet TDT 0.6B v3; `--model both`), runs it as a login service on
+  127.0.0.1 and switches Tacheles to local. Nothing is downloaded unless you ask. `--dry-run` shows
+  the plan first; `tacheles local use <model>` switches; `tacheles local uninstall` removes it.
+- `tacheles local bench` runs your own past recordings and a few silent clips through each installed
+  model and reports error rate, speed, memory, wrong-language output and text invented on silence.
+
+### Fixed
+
+- Local mode uses the model set under `[local]` instead of the one under `[openai]`; older
+  generated configs keep their model.
+- The local server's default port matches mlx-audio (8000).
+- Recordings the local server writes stay private (umask 077, private temp directory), and requests
+  from other origins are refused before they reach the model.
+
 ## 0.3.13 (2026-12-16)
 
 ### Added
