@@ -1,4 +1,6 @@
 import hashlib
+import os
+import subprocess
 import sys
 from dataclasses import replace
 from types import ModuleType, SimpleNamespace
@@ -31,15 +33,27 @@ def mock_modelscope(monkeypatch):
     def install_handler(handler):
         requests = Mock(side_effect=handler)
         monkeypatch.setattr(
-            local.httpx2,
+            httpx2,
             "Client",
             lambda **kwargs: client(
-                **{**kwargs, "transport": httpx2.MockTransport(requests)}, trust_env=False
+                **{**kwargs, "transport": httpx2.MockTransport(requests), "trust_env": False}
             ),
         )
         return requests
 
     return install_handler
+
+
+def test_cli_import_and_parser_leave_http_client_unloaded():
+    code = """\
+import sys
+from tacheles import cli
+
+cli.build_parser()
+assert 'httpx' not in sys.modules
+assert 'httpx2' not in sys.modules
+"""
+    subprocess.run([sys.executable, "-c", code], check=True)
 
 
 def test_modelscope_url_uses_encoded_file_path():
@@ -101,36 +115,58 @@ def test_modelscope_resumes_a_partial_file(snapshot, tmp_path, mock_modelscope, 
         assert (snapshot.folder / path).read_bytes() == data
 
 
-@pytest.mark.parametrize("no_proxy", ["NO_PROXY", "no_proxy"])
-def test_modelscope_applies_proxy_exclusion_to_redirect(snapshot, tmp_path, monkeypatch, no_proxy):
+@pytest.mark.parametrize("proxy", ["proxy.example:8080", "http://proxy.example:8080"])
+def test_modelscope_uses_httpx_environment_mounts_on_redirect(
+    snapshot, tmp_path, monkeypatch, proxy
+):
     cdn = "cdn-lfs-cn-1.modelscope.cn"
-    proxy = "http://proxy.example:8080"
+    monkeypatch.delenv("https_proxy", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", proxy)
+    monkeypatch.setenv("NO_PROXY", "*.modelscope.cn")
+    proxied = Mock()
+    direct = Mock()
 
     def redirect(request):
         assert request.url.host == "modelscope.cn"
+        proxied(request)
         path = request.url.params["FilePath"]
         return httpx2.Response(302, headers={"Location": f"https://{cdn}/{path}"})
 
     def download(request):
         assert request.url.host == cdn
+        direct(request)
         data = snapshot.files[request.url.path.lstrip("/")]
         return httpx2.Response(200, stream=httpx2.ByteStream(data))
 
-    transports = {None: httpx2.MockTransport(download), proxy: httpx2.MockTransport(redirect)}
+    def proxy_transport(self, proxy, **kwargs):
+        if proxy.url.host == "proxy.example":
+            assert proxy.url == "http://proxy.example:8080"
+            return httpx2.MockTransport(redirect)
+        return httpx2.MockTransport(Mock(side_effect=AssertionError("unexpected proxy")))
+
+    # Keep HTTPX's client, proxy mounts and redirect handling while replacing network I/O.
+    monkeypatch.setattr(httpx2.Client, "_init_proxy_transport", proxy_transport)
     monkeypatch.setattr(
-        local.httpx2, "HTTPTransport", lambda *, verify, proxy=None: transports[proxy]
+        httpx2.Client, "_init_transport", lambda *a, **k: httpx2.MockTransport(download)
     )
-    env = {"HTTPS_PROXY": proxy, no_proxy: cdn}
-    assert local._download_model(tmp_path, "qwen3", env, "modelscope") == "modelscope"
+    assert local._download_model(tmp_path, "qwen3", {}, "modelscope") == "modelscope"
+    assert proxied.call_count == direct.call_count == len(snapshot.files)
     for path, data in snapshot.files.items():
         assert (snapshot.folder / path).read_bytes() == data
 
 
 def test_modelscope_names_missing_socks_package(snapshot, tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "socksio", None)
-    env = {"HTTPS_PROXY": "socks5://proxy.example:1080"}
+    monkeypatch.setenv("https_proxy", "http://existing.example:8080")
+    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+    monkeypatch.setattr(local, "_modelscope_file", Mock(side_effect=AssertionError))
+    proxy = "socks5://proxy.example:1080"
+    env = {"HTTPS_PROXY": proxy, "https_proxy": proxy, "NO_PROXY": "", "no_proxy": ""}
     with pytest.raises(local.LocalError, match=r"optional socksio package.*SOCKS proxy"):
         local._download_model(tmp_path, "qwen3", env, "modelscope")
+    assert os.environ["https_proxy"] == "http://existing.example:8080"
+    assert "HTTPS_PROXY" not in os.environ
     assert not snapshot.folder.exists()
 
 

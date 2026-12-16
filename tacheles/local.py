@@ -19,9 +19,6 @@ from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit
-from urllib.request import proxy_bypass_environment
-
-import httpx2
 
 from . import network, transcribe, update
 from .config import Config, Profile, config_path, data_dir, load_config, secure_dir, set_values
@@ -445,7 +442,7 @@ def _modelscope_url(model: Model, path: str) -> str:
     return f"https://{SOURCE_HOSTS['modelscope']}/api/v1/models/{quote(model.repo)}/repo?{query}"
 
 
-def _modelscope_file(client: httpx2.Client, url: str, target: Path, pin: ModelFile) -> None:
+def _modelscope_file(client, url: str, target: Path, pin: ModelFile) -> None:
     if target.is_file():
         return
     partial = target.parent / ".cache" / "modelscope" / target.name
@@ -478,51 +475,42 @@ def _modelscope_file(client: httpx2.Client, url: str, target: Path, pin: ModelFi
     partial.replace(target)
 
 
-class _ModelScopeProxyTransport(httpx2.BaseTransport):
-    def __init__(self, proxy: str, no_proxy: str, verify: ssl.SSLContext | bool) -> None:
-        self.proxy = proxy
-        self.exclusions = {"no": no_proxy}
-        self.bypass_all = "*" in {host.strip() for host in no_proxy.split(",")}
-        self.verify = verify
-        self.direct = httpx2.HTTPTransport(verify=verify)
-        self.proxied: httpx2.HTTPTransport | None = None
-
-    def handle_request(self, request: httpx2.Request) -> httpx2.Response:
-        # HTTPX calls the transport for each redirect as well as the original request.
-        if self.bypass_all or proxy_bypass_environment(
-            request.url.netloc.decode(), self.exclusions
-        ):
-            return self.direct.handle_request(request)
-        if self.proxied is None:
-            self.proxied = httpx2.HTTPTransport(proxy=self.proxy, verify=self.verify)
-        return self.proxied.handle_request(request)
-
-    def close(self) -> None:
-        self.direct.close()
-        if self.proxied is not None:
-            self.proxied.close()
-
-
 def _download_modelscope(model: Model, staging: Path, env: dict[str, str]) -> None:
-    proxy = next((env[key] for key in network.PROXY_VARS if env.get(key)), None)
-    bundle = next((env[key] for key in network.CA_VARS if env.get(key)), None)
+    try:
+        import httpx2
+    except ImportError:
+        raise LocalError(
+            "ModelScope downloads require HTTPX2. Reinstall tacheles and try again."
+        ) from None
 
     def require_https(request: httpx2.Request) -> None:
         if request.url.scheme != "https":
             raise LocalError("ModelScope redirected a model file download away from HTTPS.")
 
+    bundle = next((env[key] for key in network.CA_VARS if env.get(key)), None)
     try:
         verify = ssl.create_default_context(cafile=bundle) if bundle else True
-        no_proxy = env.get("no_proxy", env.get("NO_PROXY", ""))
-        transport = _ModelScopeProxyTransport(proxy, no_proxy, verify) if proxy else None
-        with httpx2.Client(
-            timeout=30,
-            follow_redirects=True,
-            event_hooks={"request": [require_https]},
-            headers={"Accept-Encoding": "identity"},
-            transport=transport,
-            verify=verify,
-        ) as client:
+        # HTTPX reads process environment settings when it creates its client and mounts.
+        previous = {
+            key: os.environ.get(key) for key, value in env.items() if os.environ.get(key) != value
+        }
+        try:
+            os.environ.update({key: env[key] for key in previous})
+            client = httpx2.Client(
+                timeout=30,
+                trust_env=True,
+                follow_redirects=True,
+                event_hooks={"request": [require_https]},
+                headers={"Accept-Encoding": "identity"},
+                verify=verify,
+            )
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        with client:
             for path, pin in model.files.items():
                 _modelscope_file(client, _modelscope_url(model, path), staging / path, pin)
     except ImportError as exc:
@@ -541,7 +529,7 @@ def _download_modelscope(model: Model, staging: Path, env: dict[str, str]) -> No
         ) from None
     except (httpx2.TransportError, ssl.SSLError):
         raise _model_failure("modelscope", connection=True) from None
-    except (httpx2.RequestError, httpx2.InvalidURL):
+    except (httpx2.RequestError, httpx2.InvalidURL, ValueError):
         raise _model_failure("modelscope", connection=False) from None
 
 
