@@ -477,6 +477,10 @@ def managed_base_url(url: str) -> str:
         or port == 0
     ):
         raise ConfigError(hint)
+    if parts.scheme == "http" and parts.hostname not in ("localhost", "127.0.0.1"):
+        raise ConfigError(
+            "Managed relays require HTTPS. HTTP is allowed for localhost and 127.0.0.1."
+        )
     path = parts.path.rstrip("/")
     if path.endswith(("/v1", "/v2")):
         path = path[:-3]

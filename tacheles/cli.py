@@ -1054,7 +1054,7 @@ def cmd_network(args, cfg: Config) -> int:
         print("Restart the background app for it to take effect: tacheles run")
         return 0
     if args.set_relay is not None:
-        return _set_relay(args.set_relay.strip(), args.config, managed=args.managed)
+        return _set_relay(args.set_relay, args.config, managed=args.managed)
     if args.set_relay_token is not None:
         value = args.set_relay_token.strip()
         if value and network.store_relay_token(value):
@@ -1156,8 +1156,9 @@ def _network_guide(cfg: Config, brief: bool = False) -> int:
 def _set_relay(url: str, config_file: Path | None, *, managed: bool = False) -> int:
     """Configure the relay endpoint and prompt for its access token."""
     import getpass
+    from urllib.parse import urlsplit
 
-    if not url:
+    if not url.strip():
         if managed:
             return _err("--managed requires a relay URL")
         cfg_module.set_values(
@@ -1172,19 +1173,28 @@ def _set_relay(url: str, config_file: Path | None, *, managed: bool = False) -> 
         print("cleared the relay; tacheles will talk to api.openai.com directly")
         return 0
     if managed:
-        url = network.managed_base_url(url)
+        url = network.managed_base_url(url.strip())
     elif not url.startswith(("http://", "https://")):
-        return _err(f"{url!r} is not a URL; it should look like https://relay.example.com/v1")
-    elif url.rstrip("/").endswith("/v2"):
-        url = f"{url.rstrip('/')[:-3]}/v1"
-    elif not url.rstrip("/").endswith("/v1"):
-        print(f"note: most BYOK endpoints live under /v1, and {url!r} does not end in it")
+        return _err("expected a URL such as https://relay.example.com/v1")
+    else:
+        try:
+            path = urlsplit(url).path.rstrip("/")
+        except ValueError:
+            return _err("expected a URL such as https://relay.example.com/v1")
+        if path.endswith("/v2"):
+            print(
+                "warning: keeping the supplied /v2 URL in BYOK mode. On a Tacheles relay, "
+                "use --managed for /v2 or supply its /v1 URL for BYOK.",
+                file=sys.stderr,
+            )
+        elif not path.endswith("/v1"):
+            print("note: most BYOK endpoints live under /v1")
 
     mode = "managed" if managed else "byok"
     cfg_module.set_values(
         {("openai", "base_url"): url, ("network", "relay_mode"): mode}, config_file
     )
-    print(f"base_url set to {url}")
+    print("relay URL saved")
     try:
         token = getpass.getpass("Relay access token (input hidden, blank to skip): ").strip()
     except (EOFError, KeyboardInterrupt):

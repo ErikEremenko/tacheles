@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import pytest
 
 from tacheles import cli, doctor, macos, network, transcribe, windows
-from tacheles.config import load_config
+from tacheles.config import ConfigError, load_config
 from tacheles.desktop import doctor as desktop_doctor
 from tacheles.desktop import setup
 
@@ -69,10 +69,51 @@ def test_network_command_sets_managed_mode_and_can_restore_byok(
     assert cfg.data["network"]["relay_mode"] == "managed"
     assert MODE_NOTICE in capsys.readouterr().out
 
-    assert cli.main([*flags, "network", "--set-relay", f"{RELAY}/v2"]) == 0
+    assert cli.main([*flags, "network", "--set-relay", f"{RELAY}/v1"]) == 0
     cfg = load_config(path)
     assert cfg.openai["base_url"] == f"{RELAY}/v1"
     assert cfg.data["network"]["relay_mode"] == "byok"
+
+
+@pytest.mark.parametrize("path", ["/api/", "/v1/", "/custom/v2/"])
+def test_set_relay_preserves_the_exact_byok_url(path, monkeypatch, capsys):
+    monkeypatch.setattr("getpass.getpass", lambda prompt: "")
+    url = RELAY + path
+
+    assert cli.main(["network", "--set-relay", url]) == 0
+
+    assert load_config().openai["base_url"] == url
+    warning = capsys.readouterr().err
+    if path == "/custom/v2/":
+        assert "keeping the supplied /v2 URL in BYOK mode" in warning
+        assert "--managed" in warning
+    else:
+        assert not warning
+
+
+@pytest.mark.parametrize(
+    "host", ["relay.example.com", "127.0.0.2", "localhost.example.com", "[::1]"]
+)
+def test_remote_managed_http_is_refused_before_saving_or_connecting(
+    host, monkeypatch, managed_cfg, capsys
+):
+    unexpected = Mock(side_effect=AssertionError("tried to prompt or connect"))
+    monkeypatch.setattr("getpass.getpass", unexpected)
+    monkeypatch.setattr(network, "http_client", unexpected)
+    url = f"http://{host}/v2"
+    assert cli.main(["network", "--set-relay", url, "--managed"]) == 1
+    assert "Managed relays require HTTPS" in capsys.readouterr().err
+    assert load_config().source_path is None
+
+    managed_cfg.data["openai"]["base_url"] = url
+    with pytest.raises(ConfigError, match="Managed relays require HTTPS"):
+        transcribe.get_client(managed_cfg)
+    unexpected.assert_not_called()
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1"])
+def test_managed_http_is_allowed_on_local_development_hosts(host):
+    assert network.managed_base_url(f"http://{host}:8080/v1") == f"http://{host}:8080/v2"
 
 
 def test_clearing_relay_restores_byok(monkeypatch):
