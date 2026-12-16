@@ -2,171 +2,63 @@
 
 ## 0.3.12 (2026-12-16)
 
-- **The control token's privacy on Windows is now measured rather than inferred.** The claim that
-  only the user could read it rested on reasoning — `%TEMP%` is `%LOCALAPPDATA%\Temp`, inside the
-  profile, whose inherited ACL is correct — which is almost certainly true and was not checked. The
-  POSIX mode bits Python reports on Windows are fiction (`stat()` says 0666 for a file no other
-  account can touch), so nothing was being verified at all. The file's DACL is now read through
-  `GetNamedSecurityInfo` and must grant nobody but this user, SYSTEM and Administrators.
-- Through the Win32 API rather than by parsing `icacls`, whose output is localised: on a German
-  Windows the account names come back in German, and a grep for "Everyone" finds nothing while
-  everyone has access. SIDs are the same in every language.
-- **A measurement that cannot be taken is reported as a failure, never as a pass** — an unreadable
-  ACL, a missing file and an empty DACL all answer "not verified" rather than "fine".
+### Security
 
-- **Fixed: the Recent transcripts submenu showed nothing on macOS.** "Copy last" worked and the
-  History window showed everything, because both read the history file when clicked. The submenu was
-  built **once, while the menu was being constructed** — at startup, when a new install has no
-  transcripts — and never rebuilt. Its own docstring said the contents were "built each time the menu
-  opens"; that described the intention and was never true of the code.
-- The submenu is now a callable, so the backend regenerates it when the menu is shown, **and** the
-  agents tell the tray when a transcript arrives. Both are needed: pystray's documentation is
-  explicit that where a dynamic value changes because of an outside event, `update_menu()` must be
-  called, because not every platform regenerates a menu when it is displayed — and macOS is such a
-  platform. A transcript finishing is exactly that kind of event, whether it came from the hotkey,
-  the menu or `tacheles stop` in a terminal.
-- Linux never had this: the GNOME extension rebuilds its lists on `open-state-changed`. A test now
-  holds that true rather than lucky.
-- The parity test asks a harder question about this item. "Recent transcripts exists" was true on
-  all three platforms while it was broken on one, so it now checks that the entry is declared as a
-  rebuilt submenu and that something tells the tray when the history changes.
+- `tacheles config show` printed credentials kept in the config file. A proxy password in
+  `[network] proxy` was shown in full in every release up to 0.3.10. A relay token was shown where
+  the OS keychain was unavailable and it had fallen back to the file; `--set-relay-token` reported
+  which of the two it did at the time. **If you have shared `config show` output, rotate what
+  appeared in it.** The network guide had the same defect, but it was written for 0.3.11, which was
+  never released.
+- Every display path now masks passwords and tokens. The host and port are still shown, so you can
+  still recognise your proxy.
+- On Windows, the control token's permissions are now read from the file's ACL rather than inferred
+  from its location. A check that cannot be completed reports that, never "fine".
 
-- **Fixed: `tacheles config show` printed credentials stored in the config file, in every release
-  up to 0.3.10.** It dumped the configuration verbatim, so anything kept there appeared in full.
-  `docs/NETWORK.md` promises a proxy password is never printed back; this printed it.
-  - **A proxy password is affected in every version.** `[network] proxy` has no keychain path —
-    credentials live in the URL in `config.toml` — so `http://user:password@proxy:8080` has always
-    been shown complete.
-  - **A relay token is affected only where it is in the config file**, which happens when the OS
-    keychain was unavailable. `tacheles network --set-relay-token` says which of the two it did at
-    the time: "stored the relay token in the OS keychain" means it was never in the file and was
-    never printed. Where it fell back to the file, `config show` printed it.
-  - **If you have shared `config show` output, rotate whatever appeared in it** — the proxy
-    credentials with whoever issued them, and the relay token by setting a new one.
-- The network guide (`tacheles network --guide`) had the same defect, but it was written for 0.3.11
-  and **0.3.11 was never released**, so no published version printed the proxy there.
-- There is now one `redact_url`, called by every display path, and `redact_config` for whole-config
-  output. Credentials are matched **by the shape of their name** rather than by a list, so a
-  setting added later is covered by default. The host and port survive, because "proxy \*\*\*" tells
-  nobody whether the address is the one their IT department gave them.
-- A test walks every display path with a proxy that has a password and a token that looks like one
-  and fails if either appears, including in the file the **Network setup** menu item writes to disk.
+### Fixed
+
+- The Recent transcripts menu showed nothing on macOS. It was built once at startup and never
+  rebuilt.
+
 ## 0.3.11 (never released; its changes ship in 0.3.12)
 
-- **Fixed: setting a Windows certificate path destroyed the config file.**
-  `tacheles network --set-ca C:\Users\alex\certs\corp-root.pem` is the documented remedy for
-  a corporate proxy that inspects HTTPS — the single reason `[network] ca_bundle` exists — on the
-  one platform where paths contain backslashes. Three separate defects:
-  - The value went into a TOML basic string unescaped, where `\U` begins a unicode escape, so the
-    **whole file stopped parsing**. Not only the new setting: the API key's location, the hotkeys
-    and every profile stopped loading too, after a command that printed success.
-  - `C:\temp\ca.pem` was worse than a parse error where it parsed at all, because `\t` is a valid
-    escape — a path with a tab in it, whose only symptom is a certificate that cannot be found.
-  - When the key was already present the rendered value was handed to `re.sub` as a replacement
-    *template*, so the command died with `PatternError: bad escape \U` before writing anything.
-- A Windows path is now written as a TOML literal string (`ca_bundle = 'C:\Users\…'`), which is the
-  idiomatic form and stays readable to whoever opens the file next. Values a literal string cannot
-  hold — an apostrophe, a control character — fall back to a properly escaped basic string.
-- **A config that does not parse now explains itself.** It takes down every command, `doctor`
-  included, so there is no later place to explain it: the message shows the offending line and, for
-  the usual cause, the exact corrected line to paste.
+### Added
 
-- **`tacheles toggle`, `start`, `stop` and `cancel` now work on Windows and macOS.** They used to
-  refuse: the recording lives inside the one `tacheles run` process that owns the keyboard hook,
-  the microphone and the icon, and a second process had no way to reach it. That made four
-  commands platform-specific for a reason no user has any interest in — a script, a Stream Deck
-  button or an `ssh` one-liner that worked on Linux failed on the other two. They now forward the
-  instruction to the running app and print what it says, transcript included, exactly as on Linux.
-- **Local transports only**: a unix socket on macOS, a named pipe on Windows. Deliberately not a
-  loopback TCP port: nothing here needs a network. A listening port would be reachable by every
-  other process on the machine, would need its own authentication against that, and could collide
-  with whatever else wanted the number.
-- **Authenticated with a token** read from a file only the user can read, compared with
-  `compare_digest`. A named pipe is reachable by other accounts on a machine unless its ACL says
-  otherwise, and the answer to "could another user on this laptop start a recording" should be no
-  rather than probably not.
-- **Four verbs and nothing else.** No instruction can name a file, a command or a path; the agent
-  runs exactly what a hotkey press runs, auto-stop included, so a recording started this way is not
-  a second-class recording.
+- `tacheles toggle`, `start`, `stop` and `cancel` now work on Windows and macOS, where they used to
+  refuse. They reach the running app over a local socket or named pipe and print the transcript, as
+  on Linux.
+- `tacheles network --guide` explains the proxy, certificate and relay settings, shows which are
+  set, and never prints the relay token.
+- **Start dictation / Stop and transcribe** in the Windows tray, and **Network setup…** in the tray
+  and the menu bar. The Linux indicator gains Open history, Transcribe the failed recording and
+  Network setup.
+- `PARITY.md` records what each platform can do, and a test checks the menus against one table so a
+  platform cannot quietly lose an item.
 
-- **Added `PARITY.md`**: what each of Linux, Windows and macOS can actually do, feature by feature,
-  read from the code rather than remembered. It separates real gaps from deliberate differences —
-  one process per hotkey press on Linux, GNOME's keybindings and extension, Wayland refusing
-  synthetic keystrokes — so nobody spends a week "fixing" a design decision.
+### Fixed
 
-- **`tacheles network --guide` explains the three network settings and shows what is set.**
-  `--set-proxy`, `--set-ca` and `--set-relay` sound alike and do entirely different things, and
-  nothing in the tool said which was which — so somebody who configured a relay once had no way to
-  remember how the second time. Each is now listed with the symptom it answers (a company proxy, a
-  proxy that signs HTTPS with its own certificate, an API blocked outright), the command to paste,
-  and its current value. The relay token is never printed: whether one is stored is useful, the
-  value is not.
-- The short form of the guide is printed above `tacheles network`'s live checks, so one command
-  answers both "how do I set this?" and "does it work?".
-- **"Start dictation / Stop and transcribe" on the Windows tray**, which macOS gained in 0.3.10.
-  It is the first item on both, because where a hotkey is taken by another application it may be
-  the only way in.
-- **"Network setup…" in the tray and the menu bar**, which writes the guide out and opens it with
-  whatever handles plain text — no terminal, because on a managed machine a dictation tool opening
-  a terminal window is one more thing somebody has to explain.
-- A parity test now walks one table of required menu items across both desktop agents, so a
-  platform cannot quietly lose one again — which is exactly how "Start dictation" came to exist on
-  macOS and not on Windows. It also catches a menu label pointing at a method nobody wrote, since
-  pystray swallows the traceback from one.
+- Setting a Windows certificate path destroyed `config.toml`. A backslash begins an escape in a
+  TOML basic string, so `tacheles network --set-ca C:\Users\...` left a file nothing could parse —
+  which stopped the hotkeys and every profile loading, not just the certificate.
+- A config file that does not parse now shows the offending line and the corrected version to paste.
 
-- **One table now decides what every platform's menu offers.** "Start dictation" existed on macOS
-  and not on Windows; "Network setup" existed on neither. The fix is not a checklist in a test —
-  that would be a second list to forget — but a single table in `tacheles/menu.py` that the parity
-  test walks and the GNOME extension is *generated* from. `scripts/generate_menu_json.py` writes
-  `menu.json`, and a test fails when the committed file and the table disagree, so the extension
-  cannot drift.
-- **Linux gains Open history…, Transcribe the failed recording and Network setup…**, each one a
-  call to a command that already existed. The GNOME indicator now builds those entries from the
-  generated table rather than listing them in JavaScript.
-- `tacheles network --guide --show` writes the guide out and opens it, which is what the menu item
-  on all three platforms now calls — one implementation rather than three that drift.
-- Where an item is deliberately absent, the table records **why**: Linux needs no *Reload settings*
-  because every hotkey press is a new process that reads the config, so an edit is already in
-  effect, and it has no *Quit* because there is no process to quit. Windows and macOS need no
-  *Choose profile* or *Test microphones* because each profile has its own hotkey and `tacheles
-  mics` covers the other. A test asserts that an item missing from a platform has a reason
-  recorded, so nobody "fixes" a decision later.
 ## 0.3.10 (2026-12-15)
 
-- **macOS now works with only the Microphone permission.** Input Monitoring and Accessibility both
-  ask for an administrator password, which a company-managed Mac will not give you, and until now
-  a locked-down Mac got a menu-bar icon that could not hear its own shortcut.
-  - **Hotkeys are registered with the window server** (Carbon `RegisterEventHotKey`) instead of
-    watched for with a keyboard tap. The window server delivers only the one chord, so there is
-    nothing to observe and nothing to permit. Every shortcut tacheles ships registers this way; a
-    chord that cannot be registered still falls back to the tap, which still needs Input
-    Monitoring.
-  - **Without Accessibility the transcript is left on the clipboard** and the banner says to paste
-    it. This was already the behaviour — the permission is checked before anything is synthesised,
-    because a denied Accessibility makes `CGEventPost` succeed and macOS silently drop the event.
-  - **The menu-bar icon has Start dictation / Stop and transcribe**, so dictation works with no
-    hotkey at all. It is the first item, because on a managed Mac it may be the only way in.
-  - **`tacheles doctor` calls both permissions optional** and says what happens without them,
-    rather than reporting two errors the user has no way to fix. It also says plainly that
-    granting them needs an administrator, which on a managed Mac means asking IT.
-- Registered hotkeys cannot swallow the keystroke, so the chord also reaches the focused
-  application — a real difference from the tap, and the reason the shipped chords are
-  modifier+Space, C and Escape.
+### Added
 
-- **Fixed: `tacheles update` could not reach GitHub from a frozen build.** PyInstaller bundles the
-  `ssl` module but not OpenSSL's compiled-in certificate path, so `create_default_context()` came
-  back with an empty store and every HTTPS request failed with `CERTIFICATE_VERIFY_FAILED` — the
-  same gap python.org ships *Install Certificates.command* to close. The API path never showed it
-  because httpx verifies against certifi; only the updater used a bare urllib opener. The result
-  was a machine where `tacheles network` was entirely green and `tacheles update` could not fetch
-  the version number from a site the user had downloaded the binary from an hour earlier.
-- The updater now verifies against the same certificates as the API client — a configured
-  `[network] ca_bundle` first, then the system store, then certifi — and uses a configured
-  `[network] proxy`, which it previously ignored.
-- **It also says what actually failed.** "That is usually the network" is equally true of a blocked
-  port, an expired certificate and a typo, and tells nobody which to go and fix. A certificate
-  failure now names itself and prints the `--set-ca` line; a name that does not resolve is called
-  DNS; a timeout suggests `--set-proxy`; an HTTP error reports its status.
+- macOS needs only the Microphone permission. The hotkey is registered with the window server
+  instead of watched for, so Input Monitoring is not required, and without Accessibility the
+  transcript is left on the clipboard. Both are reported as optional rather than as errors. This
+  matters on a managed Mac, where either would need an administrator.
+- **Start dictation / Stop and transcribe** in the menu bar, for when a shortcut is already taken.
+
+### Fixed
+
+- `tacheles update` could not reach GitHub from a self-contained build: it had no certificates to
+  verify against. It now uses the same certificates and proxy as the transcription client.
+- When an update check fails it says why — a certificate error, DNS, a timeout — and which command
+  addresses it.
+
 ## 0.3.9 (2026-12-15)
 
 - **Fixed: a failure while starting a recording could leave the microphone open.** Both recorders
