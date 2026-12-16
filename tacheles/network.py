@@ -382,7 +382,7 @@ def guide_lines(cfg: Config, brief: bool = False) -> list[str]:
         out.append(f"      {MANAGED_RELAY_NOTICE}")
     if base_url:
         token = "a token is stored" if resolved.relay_token else "no token stored"
-        out.append(f"      now: {base_url} ({token})")
+        out.append(f"      now: {redact_url(base_url)} ({token})")
     elif using_managed_relay(cfg):
         out.append("      now: no managed relay URL set")
     else:
@@ -491,7 +491,7 @@ def using_managed_relay(cfg: Config) -> bool:
     return cfg.get("network", "relay_mode") == "managed"
 
 
-def managed_base_url(url: str) -> str:
+def managed_base_url(url: str, *, verify_tls: bool = True) -> str:
     """Resolve the managed endpoint from an explicit relay URL."""
     hint = "Set a managed relay URL with `tacheles network --set-relay URL --managed`."
     try:
@@ -508,10 +508,16 @@ def managed_base_url(url: str) -> str:
         or port == 0
     ):
         raise ConfigError(hint)
-    if parts.scheme == "http" and parts.hostname not in ("localhost", "127.0.0.1"):
-        raise ConfigError(
-            "Managed relays require HTTPS. HTTP is allowed for localhost and 127.0.0.1."
-        )
+    if parts.hostname not in ("localhost", "127.0.0.1"):
+        if parts.scheme == "http":
+            raise ConfigError(
+                "Managed relays require HTTPS. HTTP is allowed for localhost and 127.0.0.1."
+            )
+        if not verify_tls:
+            raise ConfigError(
+                "Remote managed relays require certificate verification. "
+                "Set [network] verify_tls = true and use ca_bundle for a private CA."
+            )
     path = parts.path.rstrip("/")
     if path.endswith(("/v1", "/v2")):
         path = path[:-3]

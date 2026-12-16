@@ -1091,10 +1091,12 @@ def cmd_network(args, cfg: Config) -> int:
             return 0 if worked else 1
         return _network_guide(cfg)
 
+    if network.using_managed_relay(cfg) and not transcribe.using_local(cfg):
+        network.managed_base_url(
+            str(cfg.openai.get("base_url") or ""), verify_tls=cfg.get("network", "verify_tls", True)
+        )
     settings = network.settings(cfg)
     _network_guide(cfg, brief=True)
-    if network.using_managed_relay(cfg) and not transcribe.using_local(cfg):
-        network.managed_base_url(str(cfg.openai.get("base_url") or ""))
     host, port = network.api_host(cfg)
     print("Settings")
     if settings.configured:
@@ -1200,7 +1202,9 @@ def _set_relay(url: str, cfg: Config, config_file: Path | None, *, managed: bool
         print("cleared the relay; tacheles will talk to api.openai.com directly")
         return 0
     if managed:
-        url = network.managed_base_url(url.strip())
+        url = network.managed_base_url(
+            url.strip(), verify_tls=cfg.get("network", "verify_tls", True)
+        )
     elif not url.startswith(("http://", "https://")):
         return _err("expected a URL such as https://relay.example.com/v1")
     else:

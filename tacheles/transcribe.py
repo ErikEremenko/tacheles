@@ -358,7 +358,9 @@ def _build_client(cfg: Config):
 
     base = cfg.openai.get("base_url")
     if network.using_managed_relay(cfg):
-        base = network.managed_base_url(str(base or ""))
+        base = network.managed_base_url(
+            str(base or ""), verify_tls=cfg.get("network", "verify_tls", True)
+        )
         key, origin = "managed-relay", network.MANAGED_RELAY_NOTICE
     else:
         key, origin = find_api_key(cfg)

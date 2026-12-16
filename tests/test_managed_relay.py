@@ -118,6 +118,34 @@ def test_managed_http_is_allowed_on_local_development_hosts(host):
     assert network.managed_base_url(f"http://{host}:8080/v1") == f"http://{host}:8080/v2"
 
 
+def test_remote_managed_relay_requires_certificate_verification(
+    managed_cfg, monkeypatch, tmp_path, capsys
+):
+    unexpected = Mock(side_effect=AssertionError("tried to prompt or connect"))
+    monkeypatch.setattr("getpass.getpass", unexpected)
+    monkeypatch.setattr(network, "resolve_host", unexpected)
+    monkeypatch.setattr(network, "http_client", unexpected)
+    path = tmp_path / "relay.toml"
+    url = "https://user:fixture-password@relay.example.com/v1"
+    original = f'[openai]\nbase_url = "{url}"\n[network]\nverify_tls = false\n'
+    path.write_text(original, encoding="utf-8")
+    args = ["--config", str(path), "network"]
+
+    assert cli.main([*args, "--set-relay", RELAY, "--managed"]) == 1
+    assert "ca_bundle" in capsys.readouterr().err
+    assert path.read_text(encoding="utf-8") == original
+    assert cli.main([*args, "--guide"]) == 0
+    assert "fixture-password" not in capsys.readouterr().out
+
+    managed_cfg.data["network"]["verify_tls"] = False
+    monkeypatch.setattr(cli, "load_config", lambda *args: managed_cfg)
+    assert cli.main(["network"]) == 1
+    assert "ca_bundle" in capsys.readouterr().err
+    with pytest.raises(ConfigError, match="require certificate verification"):
+        transcribe.get_client(managed_cfg)
+    unexpected.assert_not_called()
+
+
 def test_clearing_relay_restores_byok(monkeypatch):
     monkeypatch.setattr("getpass.getpass", lambda prompt: "")
     monkeypatch.setattr(network, "store_relay_token", lambda token, **kwargs: True)
