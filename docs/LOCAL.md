@@ -22,9 +22,10 @@ base_url = "http://127.0.0.1:8000/v1"
 model = "whisper-1"
 ```
 
-**`[local] model` is currently ignored.** The setting is read by a helper that nothing calls, so
-the model name sent to your server is the one from `[openai] model`. If your server is particular
-about the name, set that one until this is wired up.
+Set `[local] model` to the name your server accepts. An omitted or empty value inherits
+`[openai] model` for compatibility with older configurations. The built-in
+`[local] base_url` is `http://127.0.0.1:8080/v1`. Set the URL explicitly for a server
+that listens on another port.
 
 ## Which servers actually work
 

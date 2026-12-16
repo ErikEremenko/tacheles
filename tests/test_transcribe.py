@@ -1,3 +1,7 @@
+from types import SimpleNamespace
+
+import pytest
+
 from tacheles import config, transcribe
 
 
@@ -246,6 +250,37 @@ def test_local_client_points_at_the_configured_server(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     client = transcribe.get_client(cfg)  # must not raise MissingCredentials
     assert "9999" in str(client.base_url)
+
+
+@pytest.mark.parametrize(
+    ("backend", "local_setting", "override", "expected"),
+    [
+        ("local", 'model = "local-model"', None, "local-model"),
+        ("local", "", None, "legacy-model"),
+        ("local", 'model = ""', None, "legacy-model"),
+        ("openai", 'model = "local-model"', None, "legacy-model"),
+        ("local", 'model = "local-model"', "explicit-model", "explicit-model"),
+    ],
+)
+def test_transcription_model_precedence(tmp_path, backend, local_setting, override, expected):
+    settings = tmp_path / "config.toml"
+    settings.write_text(
+        f'[transcription]\nbackend = "{backend}"\n'
+        f'[openai]\nmodel = "legacy-model"\n[local]\n{local_setting}\n'
+    )
+    cfg = config.load_config(settings)
+    recording = tmp_path / "clip.wav"
+    recording.touch()
+    requests = []
+
+    def create(**kwargs):
+        requests.append(kwargs)
+        return SimpleNamespace(text="hello")
+
+    client = SimpleNamespace(audio=SimpleNamespace(transcriptions=SimpleNamespace(create=create)))
+    result = transcribe.transcribe_file(client, recording, cfg, _profile(), override)
+    assert result.model == requests[0]["model"] == expected
+    assert cfg.get("local", "base_url") == "http://127.0.0.1:8080/v1"
 
 
 def test_env_file_is_checked_before_the_keyring():

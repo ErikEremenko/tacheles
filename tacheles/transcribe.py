@@ -232,7 +232,7 @@ def using_local(cfg: Config) -> bool:
 
 
 def local_model(cfg: Config) -> str:
-    return str(cfg.data.get("local", {}).get("model") or "whisper-1")
+    return str(cfg.get("local", "model") or cfg.openai.get("model", "gpt-transcribe"))
 
 
 def _transport(cfg: Config, timeout: float) -> dict:
@@ -306,7 +306,7 @@ def get_client(cfg: Config):
 def _build_client(cfg: Config):
     """Build the API client.
 
-    A local backend is the same client pointed at a different base_url: whisper.cpp's server,
+    A local backend is the same client pointed at a different base_url: mlx-audio,
     faster-whisper-server, Speaches and LocalAI all implement /v1/audio/transcriptions. That is
     why local support costs almost nothing here — and why the vocabulary and correction layers,
     which are the parts that actually make dictation usable for technical speech, work exactly
@@ -468,10 +468,12 @@ def transcribe_file(
 
     # The preferred model is tried directly. Asking /v1/models first told us nothing we could not
     # learn from the attempt itself, and cost a round trip on every single dictation.
-    chosen = model or str(cfg.openai.get("model", "gpt-transcribe"))
+    local = using_local(cfg)
+    preferred = local_model(cfg) if local else str(cfg.openai.get("model", "gpt-transcribe"))
+    chosen = model or preferred
     params = _build_params(cfg, profile, chosen)
     dropped: list[str] = []
-    resolved_once = model is not None  # an explicit model is the caller's business, not ours
+    resolved_once = model is not None or (local and bool(cfg.get("local", "model")))
 
     started = time.monotonic()
     last_exc: Exception | None = None
