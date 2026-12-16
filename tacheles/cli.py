@@ -1281,7 +1281,10 @@ def cmd_config(args, cfg: Config) -> int:
         print(config_path())
         return 0
     if args.action == "show":
-        print(json.dumps(cfg.data, indent=2))
+        # Redacted: this printed [network] relay_token and the proxy password in full, while the
+        # documentation says the token lives in the OS keychain. `tacheles config path` shows where
+        # the real values are for anyone who needs them.
+        print(json.dumps(network.redact_config(cfg.data), indent=2))
         return 0
     if args.action == "init":
         p = config_path()
