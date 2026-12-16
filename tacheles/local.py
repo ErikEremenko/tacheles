@@ -27,6 +27,12 @@ RATE = 16000
 
 
 @dataclass(frozen=True)
+class ModelFile:
+    size: int
+    sha256: str
+
+
+@dataclass(frozen=True)
 class Model:
     repo: str
     revision: str
@@ -34,6 +40,7 @@ class Model:
     ram_gb: int
     tokenizer: str
     description: str
+    files: dict[str, ModelFile]
 
 
 MODELS = {
@@ -44,6 +51,35 @@ MODELS = {
         4,
         "tokenizer_config.json",
         "recommended for multilingual dictation",
+        {
+            "chat_template.json": ModelFile(
+                1_161, "75a8cfca24f00de72d796fbfed6858fc9614ef3dabd8696684cc3bc03a9c58ff"
+            ),
+            "config.json": ModelFile(
+                7_188, "1b76b3b6c655fc54595da025f7a96474ad9fa86363303fbdd61a7d8483ccfaf7"
+            ),
+            "generation_config.json": ModelFile(
+                142, "1da527824d81e07118facff437e03f2e24a23311e3bdeb2368973fe77e5f275c"
+            ),
+            "merges.txt": ModelFile(
+                1_671_853, "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"
+            ),
+            "model.safetensors": ModelFile(
+                2_463_307_541, "bf304b009cc7eca79283056f787b44c952d24ac22cec787b39732bba3c23c13c"
+            ),
+            "model.safetensors.index.json": ModelFile(
+                78_968, "0a5d0ec11188602242ff81a9969883d0fdeb98cd5d85cd1413089d897c201af5"
+            ),
+            "preprocessor_config.json": ModelFile(
+                330, "45e120a4eda2c20c5d7f2ea9354e63536bf35e27aa573fb7cdf78017b378770d"
+            ),
+            "tokenizer_config.json": ModelFile(
+                12_487, "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c"
+            ),
+            "vocab.json": ModelFile(
+                2_776_833, "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+            ),
+        },
     ),
     "parakeet": Model(
         "mlx-community/parakeet-tdt-0.6b-v3",
@@ -52,6 +88,23 @@ MODELS = {
         5,
         "tokenizer.model",
         "faster, smaller architecture with automatic language detection",
+        {
+            "config.json": ModelFile(
+                244_093, "f320f1292511f34ec47f513755fe20fd01dbfc09a925d42730e66059a6e1ef4c"
+            ),
+            "model.safetensors": ModelFile(
+                2_508_288_736, "05e01c7f396c298cf7d23f61da7b504adeab698f0aaeafd9c82d198625464592"
+            ),
+            "tokenizer.model": ModelFile(
+                360_916, "eacec2b0a77f336d4a2ca4a25a7047575d3c2b74de47e997f4c205126ed3135e"
+            ),
+            "tokenizer.vocab": ModelFile(
+                101_024, "41130ff456706304a1adec782ccc9e003c4d417e8e324353d281be958cac4e17"
+            ),
+            "vocab.txt": ModelFile(
+                46_772, "3cde1409fd78783a79b29ed4d32da57c746993856f7c8263bcb905d2e5839db7"
+            ),
+        },
     ),
 }
 
