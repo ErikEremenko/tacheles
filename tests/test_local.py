@@ -173,3 +173,113 @@ def test_smoke_checks_use_bundled_silence_and_generated_tone(managed, monkeypatc
     local._smoke(managed, 8001, ["qwen3", "parakeet"], config.load_config())
     assert requests == [("parakeet", False), ("parakeet", True), ("qwen3", False), ("qwen3", True)]
     assert capsys.readouterr().out.count("success in") == 4
+
+
+@pytest.mark.parametrize("reference", [False, True])
+def test_bench_report_with_mocked_recordings_and_server(
+    managed, monkeypatch, tmp_path, capsys, reference
+):
+    import stat
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from tacheles import local_bench, transcribe
+
+    newest = tmp_path / "newest.wav"
+    local.write_clip(newest, [1] * local.RATE * 2)
+    entries = [
+        {"path": newest, "profile": "test-profile", "status": "failed"},
+        {"path": tmp_path / "older.wav", "status": "done"},
+    ]
+    monkeypatch.setattr(local_bench.keep, "entries", lambda: entries)
+    monkeypatch.setattr(
+        local_bench,
+        "resolve_profile",
+        lambda cfg, name=None: config.Profile(name or "default", language="de"),
+    )
+    monkeypatch.setattr(local_server, "installed_port", lambda: 8001)
+    monkeypatch.setattr(local_server, "job_state", lambda: (True, 123))
+    monkeypatch.setattr(local_server, "start", Mock(return_value=123))
+    monkeypatch.setattr(local_server, "stop", Mock())
+    monkeypatch.setattr(local, "installed_models", lambda root: ["qwen3", "parakeet"])
+    monkeypatch.setattr(local_bench, "_rss", lambda pid: 2048)
+    calls = []
+
+    def respond(file, model, **kwargs):
+        name = Path(file.name).name
+        calls.append((Path(model).name, name, kwargs))
+        if name == "silence.wav":
+            text = ""
+        elif name == "quiet-white-noise.wav":
+            text = "<noise> | text"
+        else:
+            text = "Ein deutscher Text" if Path(model).name == "qwen3" else "An English transcript"
+        return SimpleNamespace(text=text)
+
+    client = SimpleNamespace(audio=SimpleNamespace(transcriptions=SimpleNamespace(create=respond)))
+    direct = Mock(side_effect=lambda *args: nullcontext(client))
+    openai = Mock(side_effect=lambda cfg: nullcontext(client))
+    monkeypatch.setattr(transcribe, "loopback_client", direct)
+    monkeypatch.setattr(transcribe, "_build_client", openai)
+
+    def label(root, results):
+        for result in results:
+            if result.text:
+                result.language = "de" if result.text.startswith("Ein") else "en"
+        return True
+
+    monkeypatch.setattr(local_bench, "_guess_languages", label)
+    flags = ["--reference", "openai"] if reference else []
+    assert (
+        cli.main(["local", "bench", "--recordings", "1", "--models", "qwen3", "parakeet", *flags])
+        == 0
+    )
+    assert direct.call_count == 2
+    assert all(call.args[0] == "http://127.0.0.1:8001/v1" for call in direct.call_args_list)
+    assert openai.call_count == int(reference)
+    assert [name for _, name, _ in calls[:4]] == [
+        "newest.wav",
+        "silence.wav",
+        "quiet-white-noise.wav",
+        "louder-white-noise.wav",
+    ]
+    assert len(calls) == (12 if reference else 8)
+    assert all(params["response_format"] == "json" for _, _, params in calls)
+    (report_file,) = managed.parent.glob("local-bench-*.md")
+    report = report_file.read_text()
+    assert str(report_file) in capsys.readouterr().out
+    assert stat.S_IMODE(report_file.stat().st_mode) == 0o600
+    for part in (
+        "Median (s)",
+        "p90 (s)",
+        "Real-time factor",
+        "Peak server RSS",
+        "2.0 MiB",
+        "Ein deutscher Text (de, matches)",
+        "An English transcript (en, differs)",
+        "&lt;noise&gt; &#124; text",
+        "| Silence | 1.00 | non-speech | *empty* | *empty* |",
+        "Saved recordings used: 1",
+    ):
+        assert part in report
+    assert "older.wav" not in report
+    assert ("OpenAI reference |" in report) is reference
+
+
+def test_bench_runs_synthetic_clips_when_store_is_empty(managed, monkeypatch, capsys):
+    from tacheles import local_bench
+
+    monkeypatch.setattr(local_bench.keep, "entries", lambda: [])
+    monkeypatch.setattr(local_server, "installed_port", lambda: 8001)
+    monkeypatch.setattr(local_server, "job_state", lambda: (True, 123))
+    monkeypatch.setattr(local, "installed_models", lambda root: ["qwen3"])
+
+    def trial(cfg, root, port, name, clips):
+        assert len(clips) == 3 and all(clip.synthetic for clip in clips)
+        return local_bench.Trial([local_bench.Output(seconds=s) for s in (1, 2, 3)], peak_kib=1024)
+
+    monkeypatch.setattr(local_bench, "_trial", trial)
+    assert cli.main(["local", "bench"]) == 0
+    assert "No saved recordings found." in capsys.readouterr().out
+    (report,) = managed.parent.glob("local-bench-*.md")
+    assert "| qwen3 | 3/3 | 2.000 | 3.000 | 1.500 | 1.0 MiB |" in report.read_text()

@@ -91,6 +91,14 @@ def managed_model(cfg: Config, root: Path) -> str | None:
 
 
 def add_commands(parser) -> None:
+    def nonnegative(value: str) -> int:
+        from argparse import ArgumentTypeError
+
+        number = int(value)
+        if number < 0:
+            raise ArgumentTypeError("must be zero or more")
+        return number
+
     commands = parser.add_subparsers(dest="local_command", required=True)
     install = commands.add_parser("install", help="install mlx-audio and selected speech models")
     install.add_argument("--model", choices=(*MODELS, "both"))
@@ -105,7 +113,14 @@ def add_commands(parser) -> None:
     commands.add_parser("status", help="show server and model status")
     uninstall = commands.add_parser("uninstall", help="remove the server and optionally its models")
     uninstall.add_argument("--yes", action="store_true", help="also delete the downloaded models")
-
+    bench = commands.add_parser(
+        "bench", help="compare installed models on saved and synthetic audio"
+    )
+    bench.add_argument("--recordings", type=nonnegative, default=30)
+    bench.add_argument("--models", nargs="+", choices=MODELS, help="default: all installed models")
+    bench.add_argument(
+        "--reference", choices=("openai",), help="also send clips to the OpenAI backend"
+    )
 
 
 def _ask(prompt: str) -> str:
@@ -465,6 +480,9 @@ def _manage(args, cfg: Config, root: Path, path: Path) -> int:
         _activate(root, path, args.model, port)
         return 0
 
+    from . import local_bench
+
+    return local_bench.run(args, cfg, root, port, names)
 
 
 def command(args, cfg: Config) -> int:
