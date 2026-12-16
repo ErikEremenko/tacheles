@@ -12,7 +12,7 @@ create, no server to sign into, and no component of tacheles that we operate.
 That is not a promise you have to take on trust. It is checkable, and here is how:
 
 ```bash
-# Every URL in the source. There are none: the only network client is the OpenAI SDK.
+# Every URL in the source. Expect exactly the destinations listed below, and no others.
 grep -rnE "https?://" tacheles/
 
 # Any telemetry, analytics or crash reporting. There is none.
@@ -22,9 +22,19 @@ grep -rniE "telemetry|analytics|sentry|posthog|track\(" tacheles/ gnome-extensio
 grep -nE "https?://|Soup|fetch" gnome-extension/*/extension.js
 ```
 
-All three come back empty. The single outbound destination is `api.openai.com`, reached through
-the official `openai` Python SDK, and even that is redirectable with `openai.base_url` if you run
-a compatible endpoint of your own.
+The second and third come back empty. The first does not, and here is everything it finds:
+
+| Destination | When | What is sent |
+|---|---|---|
+| `api.openai.com` | each dictation | the audio, your profile's `prompt` and `keywords`, and your key in the `Authorization` header |
+| `github.com/.../releases/latest` | `tacheles update`, and the menu's update check | nothing of yours — one request whose redirect names the newest version. No key, no identifier, no transcript |
+| `raw.githubusercontent.com` | never | it appears only in the install command tacheles *prints* for a self-contained build; tacheles does not fetch it |
+
+The OpenAI destination is redirectable with `openai.base_url` if you run a compatible endpoint of
+your own. The update check talks to GitHub, which like any web server sees the IP address the
+request came from — that is the one outbound thing this project does not operate and cannot speak
+for. `tacheles update --check` is the only way it happens on Linux; on Windows and macOS the
+background app also checks at most once a day.
 
 **What is sent to OpenAI on each dictation:** the recorded audio, your profile's `prompt` text,
 and your profile's `keywords` list. That last one matters. If your vocabulary contains names of

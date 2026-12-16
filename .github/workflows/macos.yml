@@ -193,7 +193,12 @@ jobs:
       # A tarball, because the release asset is now a folder, and tar keeps the executable bit
       # that a zip would lose.
       - name: Package
-        run: tar -czf tacheles-macos-arm64.tar.gz -C dist/tacheles .
+        run: |
+          # The licence travels with the binary. Somebody who downloads the archive and never sees
+          # the repository still has the terms the software is offered under, which is the point of
+          # shipping one.
+          cp LICENSE dist/tacheles/LICENSE
+          tar -czf tacheles-macos-arm64.tar.gz -C dist/tacheles .
       - uses: actions/upload-artifact@v4
         with:
           name: tacheles-macos-arm64

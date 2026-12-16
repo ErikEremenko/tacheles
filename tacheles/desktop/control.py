@@ -10,8 +10,10 @@ failed on another.
 This is the channel that closes it. Deliberately:
 
 * **Local transports only** -- a unix socket on macOS, a named pipe on Windows. Not a loopback TCP
-  port: a dictation tool that listens on a socket is exactly the shape endpoint monitoring is
-  looking for, and on a work machine being unremarkable matters more than being simple.
+  port, because nothing here needs a network: the two processes are on the same machine and the same
+  account. A listening port would be reachable by every other process on the host, would need its
+  own authentication against that, and could collide with something else on the number chosen. A
+  socket in the user's own runtime directory and a per-user pipe have none of those properties.
 * **A shared token**, read from a file only the user can read. A named pipe is reachable by other
   accounts on the machine unless its ACL says otherwise, and the answer to "could another user on
   this laptop start a recording" has to be no, not "probably not". The token makes that true on

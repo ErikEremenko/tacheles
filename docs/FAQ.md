@@ -102,9 +102,14 @@ do not cover it. Local inference costs nothing but your own hardware.
 
 ## Who can see my API key and my transcripts?
 
-Nobody but you. There is no account, no server operated by this project, and no telemetry. The
-[credentials doc](CREDENTIALS.md) gives you three commands that verify that rather than asking you
-to take it on trust. Your key is stored in the GNOME keyring, or fetched from your own secret
+Nobody but you. There is no account, no server operated by this project, and no telemetry.
+
+Two things do leave the machine, and both are worth naming rather than glossing: your audio and
+vocabulary go to OpenAI on each dictation, which is what makes the transcription happen; and the
+update check asks `github.com` what the newest release is, which sends nothing of yours but does
+show GitHub the IP address it came from, as any web request would. The
+[credentials doc](CREDENTIALS.md) lists exactly what each request carries and gives you the
+commands to verify it rather than asking you to take it on trust. Your key is stored in the GNOME keyring, or fetched from your own secret
 manager, or in a `0600` file. Transcripts stay in `~/.local/share/tacheles/history.jsonl`, also
 `0600`.
 
@@ -135,7 +140,18 @@ Hyprland, KDE and keyd.
 
 ## Is there a macOS or Windows version?
 
-No, and there is no plan for one. Both are well served already; Linux was not.
+Yes, both. Linux came first, and this answer said "no, and there is no plan for one" for longer
+than it was true.
+
+- **macOS** (Apple silicon): a menu-bar app, the key in your login Keychain, and a hotkey
+  registered with the window server so it needs no Input Monitoring — which matters on a
+  company-managed Mac, where that permission wants an administrator.
+- **Windows 10/11**: a per-user `tacheles.exe` installed with one PowerShell line, a tray app, and
+  the key in Windows Credential Manager. No administrator rights needed.
+
+Both are tested in CI on every change, and `PARITY.md` records what each platform can and cannot
+do. Linux remains the one with a GNOME Shell indicator and per-press hotkeys rather than a
+background app.
 
 ## What is a "tacheles"?
 

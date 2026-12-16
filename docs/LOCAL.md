@@ -4,20 +4,44 @@ tacheles can send your audio to OpenAI, or to a transcription server on your own
 second option is a two-line config change, and everything that makes tacheles useful works
 identically either way: the vocabulary, the corrections, the learning.
 
+> **Experimental.** The parts below that concern tacheles are tested; the servers are not, and one
+> claim here was wrong until 16.12.2026 — see *Which servers actually work* before choosing one.
+
 ## Why this works so cheaply
 
-whisper.cpp's `whisper-server`, faster-whisper-server, Speaches and LocalAI all implement the same
-`/v1/audio/transcriptions` endpoint that OpenAI does. So the local backend is not a second
-implementation; it is the same client pointed somewhere else, with no credential.
+faster-whisper-server, Speaches and LocalAI implement the same `/v1/audio/transcriptions` endpoint
+that OpenAI does. So the local backend is not a second implementation; it is the same client
+pointed somewhere else, with no credential.
 
 ```toml
 [transcription]
 backend = "local"
 
 [local]
-base_url = "http://127.0.0.1:8080/v1"
+base_url = "http://127.0.0.1:8000/v1"
 model = "whisper-1"
 ```
+
+**`[local] model` is currently ignored.** The setting is read by a helper that nothing calls, so
+the model name sent to your server is the one from `[openai] model`. If your server is particular
+about the name, set that one until this is wired up.
+
+## Which servers actually work
+
+| Server | OpenAI-compatible path | Works with tacheles as configured above |
+|---|---|---|
+| **faster-whisper-server** | yes | yes — defaults to port 8000 |
+| **Speaches** | yes | yes |
+| **LocalAI** | yes | yes |
+| **whisper.cpp `whisper-server`** | **no** | **no** — it serves `/inference`, not `/v1/audio/transcriptions` |
+
+This page previously said whisper.cpp's own server implements the OpenAI path. It does not: its
+`--inference-path` defaults to `/inference`, and the request and response shapes are its own.
+whisper.cpp is still the engine inside several of the servers above, which is why its model files
+are worth having; it is the bare `whisper-server` that tacheles cannot talk to.
+
+`--inference-path` can be pointed at `/v1/audio/transcriptions`, which would make the route match.
+Whether the payload then matches has not been tested here, so it is not offered as a recipe.
 
 ```bash
 tacheles doctor      # confirms the backend and whether the server is actually listening

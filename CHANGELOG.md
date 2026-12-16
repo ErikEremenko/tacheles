@@ -54,7 +54,7 @@
 ## 0.3.11 (never released; its changes ship in 0.3.12)
 
 - **Fixed: setting a Windows certificate path destroyed the config file.**
-  `tacheles config --set-ca-bundle C:\Users\alex\certs\corp-root.pem` is the documented remedy for
+  `tacheles network --set-ca C:\Users\alex\certs\corp-root.pem` is the documented remedy for
   a corporate proxy that inspects HTTPS — the single reason `[network] ca_bundle` exists — on the
   one platform where paths contain backslashes. Three separate defects:
   - The value went into a TOML basic string unescaped, where `\U` begins a unicode escape, so the
@@ -78,8 +78,9 @@
   button or an `ssh` one-liner that worked on Linux failed on the other two. They now forward the
   instruction to the running app and print what it says, transcript included, exactly as on Linux.
 - **Local transports only**: a unix socket on macOS, a named pipe on Windows. Deliberately not a
-  loopback TCP port — a dictation tool listening on a socket is the shape endpoint monitoring looks
-  for, and on a work machine being unremarkable is worth more than being simple.
+  loopback TCP port: nothing here needs a network. A listening port would be reachable by every
+  other process on the machine, would need its own authentication against that, and could collide
+  with whatever else wanted the number.
 - **Authenticated with a token** read from a file only the user can read, compared with
   `compare_digest`. A named pipe is reachable by other accounts on a machine unless its ACL says
   otherwise, and the answer to "could another user on this laptop start a recording" should be no

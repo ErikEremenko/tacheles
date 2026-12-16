@@ -21,9 +21,11 @@ Worth knowing before you audit it, and before you trust it:
 - **Your transcripts**, appended to `~/.local/share/tacheles/history.jsonl`. Plain text, `0600`,
   inside a `0700` directory, capped at 5000 entries. They contain whatever you dictated.
 - **Your clipboard**, both CLIPBOARD and PRIMARY selections.
-- **The network**, only to `api.openai.com` through the official SDK, or to a local server you
-  configure. There is no telemetry. `docs/CREDENTIALS.md` gives you three commands to verify that
-  rather than take it on trust.
+- **The network**, to two destinations and no others: `api.openai.com` through the official SDK
+  (or a local server or relay you configure in its place), and `github.com` when it checks for a
+  newer release — a single request that sends nothing of yours and returns a version number. There
+  is no telemetry. `docs/CREDENTIALS.md` names what each request carries and gives you the commands
+  to verify it rather than take it on trust.
 - **Your GNOME settings**, when you run `install-hotkeys`. It appends to your shortcuts and
   records what it changed so uninstall can restore it.
 - **On Windows, every key press**, through a low-level keyboard hook in `tacheles run`. Each event
