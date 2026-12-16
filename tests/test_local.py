@@ -1,4 +1,5 @@
 import plistlib
+import sys
 from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock
@@ -269,6 +270,23 @@ def test_use_switches_only_to_installed_models(managed, monkeypatch, tmp_path):
     local._restart_app.assert_called_once_with(settings)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="requires permission to create symlinks")
+def test_local_activation_restarts_with_the_config_symlink(managed, monkeypatch, tmp_path):
+    target = tmp_path / "settings.toml"
+    target.write_text('[transcription]\nbackend = "openai"\n')
+    settings = tmp_path / "config.toml"
+    settings.symlink_to(target.name)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(local_server, "installed_port", lambda: 8001)
+    monkeypatch.setattr(local_server, "restart", Mock(return_value=123))
+    monkeypatch.setattr(local, "installed_models", lambda root: ["qwen3"])
+
+    assert cli.main(["--config", settings.name, "local", "use", "qwen3"]) == 0
+    assert settings.is_symlink()
+    assert config.load_config(target).get("transcription", "backend") == "local"
+    local._restart_app.assert_called_once_with(settings)
+
+
 def test_use_restarts_the_server_before_activating_the_new_model(managed, monkeypatch):
     settings = config.config_path()
     url = local_server.base_url(8001)
@@ -427,7 +445,7 @@ def test_uninstall_removes_service_and_asks_about_models(managed, monkeypatch, f
         (managed / name).mkdir(parents=True)
     plist = local_server.plist_path()
     plist.parent.mkdir()
-    plist.write_text("test")
+    plist.write_bytes(plistlib.dumps(local_server.plist(managed, 8001)))
     stop = Mock()
     monkeypatch.setattr(local_server, "stop", stop)
     assert cli.main(["local", "uninstall", *flag]) == 0
@@ -435,6 +453,40 @@ def test_uninstall_removes_service_and_asks_about_models(managed, monkeypatch, f
     assert not plist.exists()
     assert not (managed / "venv").exists()
     assert (managed / "models").exists() is not removed
+
+
+def test_uninstall_refuses_a_different_install_root(managed, monkeypatch, tmp_path, capsys):
+    plist = local_server.plist_path()
+    plist.parent.mkdir()
+    before = plistlib.dumps(local_server.plist(managed, 8001))
+    plist.write_bytes(before)
+    other_data = tmp_path / "other-data"
+    monkeypatch.setattr(local, "data_dir", lambda: other_data)
+    stop = Mock()
+    monkeypatch.setattr(local_server, "stop", stop)
+    roots = (managed, other_data / "local")
+    for root in roots:
+        for folder in ("venv", "models"):
+            (root / folder).mkdir(parents=True)
+
+    assert cli.main(["local", "uninstall", "--yes"]) == 1
+    assert "does not match the selected install root" in capsys.readouterr().err
+    stop.assert_not_called()
+    assert plist.read_bytes() == before
+    assert all((root / folder).is_dir() for root in roots for folder in ("venv", "models"))
+
+
+def test_uninstall_refuses_a_loaded_agent_with_no_plist(managed, monkeypatch, capsys):
+    venv = managed / "venv"
+    venv.mkdir(parents=True)
+    monkeypatch.setattr(local_server, "job_state", lambda: (True, 123))
+    stop = Mock()
+    monkeypatch.setattr(local_server, "stop", stop)
+
+    assert cli.main(["local", "uninstall", "--yes"]) == 1
+    assert "Could not verify the install root" in capsys.readouterr().err
+    stop.assert_not_called()
+    assert venv.is_dir()
 
 
 def test_download_environment_honors_network_configuration(managed, tmp_path, monkeypatch):

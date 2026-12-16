@@ -413,6 +413,8 @@ def _install(args, cfg: Config, root: Path, path: Path) -> int:
 
 
 def _uninstall(root: Path, yes: bool) -> int:
+    if local_server.installed_port(root) is None and local_server.job_state()[0]:
+        raise LocalError("Could not verify the install root of the loaded mlx-audio LaunchAgent.")
     models = root / "models"
     remove_models = models.exists() and (
         yes or _ask(f"Also delete the downloaded models in {models}? [y/N] ") in {"y", "yes"}
@@ -500,7 +502,7 @@ def command(args, cfg: Config) -> int:
         print("tacheles local requires macOS and native Apple Silicon (arm64).", file=sys.stderr)
         return 1
     root = data_dir().absolute() / "local"
-    path = (args.config or config_path()).resolve()
+    path = (args.config or config_path()).absolute()
     try:
         if args.local_command == "install":
             return _install(args, cfg, root, path)

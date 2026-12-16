@@ -99,18 +99,16 @@ def installed_port(root: Path | None = None) -> int | None:
     except FileNotFoundError:
         return None
     except plistlib.InvalidFileException:
-        raise ServerError(
-            "The mlx-audio LaunchAgent is unreadable. Run local uninstall to remove it."
-        ) from None
+        raise ServerError("The mlx-audio LaunchAgent plist is unreadable.") from None
     try:
         args = job["ProgramArguments"]
         port = int(args[args.index("--port") + 1])
-        if (
-            job["Label"] == LABEL
-            and args[args.index("--host") + 1] == HOST
-            and 1 <= port <= 65535
-            and (root is None or args == plist(root, port)["ProgramArguments"])
-        ):
+        if job["Label"] == LABEL and args[args.index("--host") + 1] == HOST and 1 <= port <= 65535:
+            if root is not None and args != plist(root, port)["ProgramArguments"]:
+                raise ServerError(
+                    "The mlx-audio LaunchAgent does not match the selected install root. "
+                    "Check the managed config or XDG_DATA_HOME."
+                )
             return port
     except (AttributeError, IndexError, KeyError, TypeError, ValueError):
         pass
