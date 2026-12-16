@@ -129,6 +129,20 @@ def test_a_configured_proxy_is_shown_with_where_it_came_from():
     assert "[network] proxy" in text
 
 
+@pytest.mark.parametrize("port", ["not-a-port", "65536"])
+def test_an_invalid_proxy_port_does_not_break_the_guide(port, monkeypatch, capsys):
+    proxy = f"https://relay.example.com:{port}"
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://relay.example.com:8443/v1")
+    assert cli.main(["network", "--set-proxy", proxy]) == 0
+    capsys.readouterr()
+
+    assert cli.main(["network", "--guide"]) == 0
+    out = capsys.readouterr().out
+    assert f"now: {proxy} (from [network] proxy)" in out
+    assert "possible misconfiguration" not in out
+    assert "now: https://relay.example.com:8443 (" in out
+
+
 def test_a_proxy_from_the_environment_is_shown_as_such(monkeypatch):
     """Worth distinguishing: an environment proxy is inherited by a terminal and not by a
     LaunchAgent, which is the trap that started the whole network story."""

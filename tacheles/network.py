@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import os
 import re
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -349,18 +350,20 @@ def guide_lines(cfg: Config, brief: bool = False) -> list[str]:
     out.append("      tacheles network --set-proxy http://proxy.example.com:8080")
     if resolved.proxy:
         out.append(f"      now: {redact_url(resolved.proxy)} (from {resolved.proxy_origin})")
-        relay = urlparse(base_url)
-        if resolved.proxy_origin == "[network] proxy" and relay.hostname not in (None, OPENAI_HOST):
-            proxy = urlparse(resolved.proxy)
-            if proxy.hostname == relay.hostname:
-                relay_port = relay.port or (80 if relay.scheme == "http" else 443)
-                proxy_port = proxy.port or _PROXY_DEFAULT_PORTS.get(proxy.scheme)
-                if proxy_port == relay_port:
-                    out.append(
-                        "      Warning: possible misconfiguration. Proxy and relay share a host and port."
-                    )
-                    out.append("      If you used the relay address as the proxy, clear it with:")
-                    out.append('      tacheles network --set-proxy ""')
+        if resolved.proxy_origin == "[network] proxy":
+            with suppress(ValueError):
+                relay, proxy = urlparse(base_url), urlparse(resolved.proxy)
+                if relay.hostname not in (None, OPENAI_HOST) and proxy.hostname == relay.hostname:
+                    relay_port = relay.port or (80 if relay.scheme == "http" else 443)
+                    proxy_port = proxy.port or _PROXY_DEFAULT_PORTS.get(proxy.scheme)
+                    if proxy_port == relay_port:
+                        out.append(
+                            "      Warning: possible misconfiguration. Proxy and relay share a host and port."
+                        )
+                        out.append(
+                            "      If you used the relay address as the proxy, clear it with:"
+                        )
+                        out.append('      tacheles network --set-proxy ""')
     else:
         out.append("      now: not set")
     out.append("")
