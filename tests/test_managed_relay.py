@@ -35,6 +35,7 @@ def test_relay_mode_defaults_to_byok():
 
 
 def test_setting_relay_mode_preserves_commented_toml(tmp_path, monkeypatch):
+    pytest.importorskip("tomlkit")
     monkeypatch.setattr("getpass.getpass", lambda prompt: "")
     path = tmp_path / "relay.toml"
     original = (

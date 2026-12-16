@@ -17,11 +17,12 @@ previous code:
 
 from __future__ import annotations
 
+import sys
 import tomllib
 
 import pytest
 
-from tacheles.config import ConfigError, load_config, render_toml_value, set_value
+from tacheles.config import ConfigError, load_config, render_toml_value, set_value, set_values
 
 #: Every test here is pure string handling: a Windows-shaped path is just text containing
 #: backslashes, and TOML renders it the same on every platform. Declared rather than renamed around
@@ -85,6 +86,37 @@ def test_a_windows_path_is_written_as_a_literal_string(tmp_path):
     set_value("network", "ca_bundle", r"C:\Users\alex\ca.pem", path=path)
     line = next(ln for ln in path.read_text(encoding="utf-8").splitlines() if "ca_bundle" in ln)
     assert line.strip() == r"ca_bundle = 'C:\Users\alex\ca.pem'"
+
+
+def test_config_updates_without_tomlkit_preserve_toml_values(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "tomlkit", None)
+    path = tmp_path / "config.toml"
+    original = (
+        'name = "dictation"\n'
+        'network.relay_mode = "byok"\n'
+        'network.proxy = ""\n'
+        '["custom.settings"]\n'
+        'words = """first\nsecond"""\n'
+        "started = 2026-01-02T03:04:05Z\n"
+        'values = [true, 2, {"quoted.key" = "keep"}]\n'
+        '[[rules]]\nmatch = "first"\n'
+        '[[rules]]\nmatch = "second"\n'
+    )
+    path.write_text(original, encoding="utf-8")
+    origin = "https://relay.example.com:8443"
+    set_values(
+        {
+            ("network", "relay_mode"): "managed",
+            ("network", "proxy"): None,
+            ("managed_relay_tokens", origin): "fixture-access",
+        },
+        path,
+    )
+
+    expected = tomllib.loads(original)
+    expected["network"] = {"relay_mode": "managed"}
+    expected["managed_relay_tokens"] = {origin: "fixture-access"}
+    assert tomllib.loads(path.read_text(encoding="utf-8")) == expected
 
 
 # --------------------------------------------------------------------------- the renderer alone

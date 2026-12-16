@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import copy
 import os
+import re
 import stat
 import tempfile
 import tomllib
 from dataclasses import dataclass, field
+from itertools import takewhile
 from pathlib import Path
 from typing import Any
 
@@ -515,6 +517,11 @@ def render_toml_value(value) -> str:
     """
     if isinstance(value, bool):
         return str(value).lower()
+    if isinstance(value, list):
+        return "[" + ", ".join(render_toml_value(item) for item in value) + "]"
+    if isinstance(value, dict):
+        entries = [f"{_toml_key(key)} = {render_toml_value(item)}" for key, item in value.items()]
+        return "{" + ", ".join(entries) + "}"
     if not isinstance(value, str):
         return str(value)
     # A literal string takes no escapes at all, so it can hold a path verbatim -- but it cannot
@@ -532,27 +539,60 @@ def render_toml_value(value) -> str:
     return f'"{escaped}"'
 
 
+def _toml_key(key: str) -> str:
+    return key if re.fullmatch(r"[A-Za-z0-9_-]+", key) else render_toml_value(key)
+
+
+def _render_toml(data: dict[str, Any], original: str) -> str:
+    """Serialize parsed TOML values when the layout-preserving writer is unavailable."""
+    root = []
+    tables = []
+    for key, value in data.items():
+        name = _toml_key(key)
+        if isinstance(value, dict):
+            lines = [f"[{name}]"]
+            lines.extend(f"{_toml_key(k)} = {render_toml_value(v)}" for k, v in value.items())
+            tables.append("\n".join(lines))
+        else:
+            root.append(f"{name} = {render_toml_value(value)}")
+    if root:
+        tables.insert(0, "\n".join(root))
+    header = "".join(
+        takewhile(
+            lambda line: not line.strip() or line.lstrip().startswith("#"),
+            original.splitlines(keepends=True),
+        )
+    )
+    if header and not header.endswith("\n"):
+        header += "\n"
+    return header + "\n\n".join(tables) + "\n"
+
+
 def set_value(section: str, key: str, value, path: Path | None = None) -> Path:
-    """Persist one setting into the user's config.toml, preserving the rest of the file."""
+    """Persist one setting into the user's config.toml, preserving the other settings."""
     return set_values({(section, key): value}, path)
 
 
 def set_values(values: dict[tuple[str, str], Any], path: Path | None = None) -> Path:
     """Write related settings together, removing keys whose value is None."""
-    import tomlkit
+    try:
+        import tomlkit
+    except ImportError:
+        tomlkit = None
 
     p = path or config_path()
     try:
-        doc = tomlkit.parse(p.read_text(encoding="utf-8")) if p.exists() else tomlkit.document()
+        original = p.read_text(encoding="utf-8") if p.exists() else ""
+        doc = tomlkit.parse(original) if tomlkit else tomllib.loads(original)
         for (section, key), value in values.items():
             if value is None:
                 if section in doc:
                     doc[section].pop(key, None)
                 continue
-            if section not in doc:
-                doc[section] = tomlkit.table()
-            doc[section][key] = tomlkit.value(render_toml_value(value))
-        text = doc.as_string()
+            doc.setdefault(section, {})[key] = (
+                tomlkit.value(render_toml_value(value)) if tomlkit else value
+            )
+        text = doc.as_string() if tomlkit else _render_toml(doc, original)
         tomllib.loads(text)
     except (OSError, ValueError, TypeError) as exc:
         raise ConfigError(f"Could not update TOML config {p}") from exc
