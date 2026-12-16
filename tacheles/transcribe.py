@@ -242,8 +242,14 @@ def needs_openai_key(cfg: Config) -> bool:
     return not using_local(cfg) and not network.using_managed_relay(cfg)
 
 
+def _explicit_local_model(cfg: Config) -> str | None:
+    model = cfg.get("local", "model")
+    # Older generated configs set whisper-1 while transcription used [openai] model.
+    return str(model) if model and model != "whisper-1" else None
+
+
 def local_model(cfg: Config) -> str:
-    return str(cfg.get("local", "model") or cfg.openai.get("model", "gpt-transcribe"))
+    return _explicit_local_model(cfg) or str(cfg.openai.get("model", "gpt-transcribe"))
 
 
 def _authorize_managed_request(request, *, origin: str, token: str) -> None:
@@ -642,7 +648,7 @@ def transcribe_file(
     chosen = model or preferred
     params = _build_params(cfg, profile, chosen)
     dropped: list[str] = []
-    resolved_once = model is not None or (local and bool(cfg.get("local", "model")))
+    resolved_once = model is not None or (local and _explicit_local_model(cfg) is not None)
 
     started = time.monotonic()
     last_exc: Exception | None = None

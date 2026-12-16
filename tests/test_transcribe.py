@@ -393,6 +393,46 @@ def test_transcription_model_precedence(tmp_path, backend, local_setting, overri
     assert cfg.get("local", "base_url") == "http://127.0.0.1:8080/v1"
 
 
+@pytest.mark.parametrize("rejected", [False, True])
+def test_legacy_generated_config_keeps_using_openai_model(tmp_path, rejected):
+    settings = tmp_path / "config.toml"
+    # From pre-upgrade config init output, with the local backend and server model selected.
+    settings.write_text(
+        "# tacheles configuration — every key below is the built-in default.\n"
+        "# Delete anything you do not want to override.\n\n"
+        '[openai]\nmodel = "server-model"\n'
+        'fallback_models = ["gpt-4o-transcribe", "gpt-4o-mini-transcribe", "whisper-1"]\n\n'
+        '[transcription]\nbackend = "local"\n\n'
+        '[local]\nbase_url = "http://127.0.0.1:8080/v1"\n'
+        'model = "whisper-1"\napi_key = "local"\ntimeout = 300.0\n',
+        encoding="utf-8",
+    )
+    cfg = config.load_config(settings)
+    recording = tmp_path / "clip.wav"
+    recording.touch()
+    client = Mock()
+    client.models.list.return_value = [SimpleNamespace(id="whisper-1")]
+    create = client.audio.transcriptions.create
+    result = SimpleNamespace(text="hello")
+    if rejected:
+        request = httpx2.Request("POST", "http://127.0.0.1:8080/v1/audio/transcriptions")
+        create.side_effect = [
+            openai.NotFoundError(
+                "model not found", response=httpx2.Response(404, request=request), body=None
+            ),
+            result,
+        ]
+    else:
+        create.return_value = result
+
+    transcript = transcribe.transcribe_file(client, recording, cfg, _profile())
+    assert transcribe.local_model(cfg) == "server-model"
+    expected = ["server-model", "whisper-1"] if rejected else ["server-model"]
+    assert [call.kwargs["model"] for call in create.call_args_list] == expected
+    assert transcript.model == expected[-1]
+    assert client.models.list.call_count == int(rejected)
+
+
 @pytest.mark.parametrize("configured", [True, False])
 def test_models_lists_local_ids_and_marks_the_actual_selection(monkeypatch, capsys, configured):
     from tacheles import cli

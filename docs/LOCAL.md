@@ -65,11 +65,12 @@ backend = "local"
 
 [local]
 base_url = "http://127.0.0.1:8000/v1"
-model = "whisper-1"
+model = "your-server-model"
 ```
 
 Set `[local] model` to the name your server accepts. An omitted or empty value inherits
-`[openai] model` for compatibility with older configurations. The built-in
+`[openai] model`. The old generated value `whisper-1` also inherits `[openai] model`.
+For a server that uses `whisper-1`, set `[openai] model` to `whisper-1`. The built-in
 `[local] base_url` is `http://127.0.0.1:8080/v1`. Set the URL explicitly for a server
 that listens on another port.
 
