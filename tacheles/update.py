@@ -277,13 +277,15 @@ def upgrade_command(install: Install, version: str) -> list[str]:
 
 
 def _frozen_asset(system: str) -> str:
-    machine = platform.machine().lower()
-    if system == "Darwin" and machine == "arm64":
-        return "tacheles-macos-arm64"
-    if system == "Linux" and machine in ("x86_64", "aarch64"):
-        return f"tacheles-linux-{machine}"
     if system == "Windows":
         raise OSError("the running executable cannot be replaced safely on Windows")
+    if system != "Darwin":
+        raise OSError(
+            f"in-place updates for self-contained builds are only available on macOS ({system})"
+        )
+    machine = platform.machine().lower()
+    if machine == "arm64":
+        return "tacheles-macos-arm64"
     raise OSError(f"the installer has no self-contained release for {system} {machine}")
 
 
@@ -332,25 +334,55 @@ def _replace_bundle(staged: Path, app: Path, previous: Path) -> None:
         raise
 
 
+def _installer_app(install: Install) -> Path:
+    """Find the dedicated app directory and launcher created by install.sh."""
+    from .config import data_dir
+
+    exe = Path(install.executable).resolve(strict=True)
+    app = data_dir().resolve() / "app"
+    launcher = Path.home() / ".local/bin/tacheles"
+    if (
+        app.is_symlink()
+        or exe != app / "tacheles"
+        or not exe.is_file()
+        or not os.access(exe, os.X_OK)
+        or not launcher.is_symlink()
+        or launcher.resolve() != exe
+    ):
+        raise OSError("this build is outside the macOS installer's application layout")
+
+    # Older installs contain only the executable. Folder builds also have the runtime and
+    # optionally the bundled licence. Extra entries could be files the user wants to keep.
+    extras = {entry.name for entry in app.iterdir()} - {"tacheles"}
+    internal = app / "_internal"
+    license_file = app / "LICENSE"
+    if extras and (
+        extras - {"_internal", "LICENSE"}
+        or internal.is_symlink()
+        or not internal.is_dir()
+        or ("LICENSE" in extras and (license_file.is_symlink() or not license_file.is_file()))
+    ):
+        raise OSError("the application directory does not match the macOS installer layout")
+    return app
+
+
 def _install_frozen(install: Install, system: str, cfg) -> None:
     asset = _frozen_asset(system)
 
     import fcntl
 
-    from .config import data_dir
-
-    exe = Path(install.executable).resolve(strict=True)
-    app = exe.parent
-    onedir = (app / "_internal").is_dir() or app == (data_dir() / "app").resolve()
+    app = _installer_app(install)
     # Keep staging on the target filesystem, and lock a directory that survives the swap.
-    parent = app.parent if onedir else app
+    parent = app.parent
     lock = os.open(parent, os.O_RDONLY)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         staging = Path(tempfile.mkdtemp(prefix=".tacheles-update-", dir=parent))
         previous = staging / "previous"
         try:
-            _stage_frozen(asset, system, exe, onedir, staging, cfg)
+            candidate = _stage_frozen(asset, staging, cfg)
+            _installer_app(install)
+            _replace_bundle(candidate, app, previous)
         except BaseException:
             if not previous.exists():
                 shutil.rmtree(staging, ignore_errors=True)
@@ -361,32 +393,25 @@ def _install_frozen(install: Install, system: str, cfg) -> None:
         os.close(lock)
 
 
-def _stage_frozen(asset: str, system: str, exe: Path, onedir: bool, staging: Path, cfg) -> None:
+def _stage_frozen(asset: str, staging: Path, cfg) -> Path:
     opener = _release_opener(cfg)
     archive = staging / "release.tar.gz"
     candidate = staging / "app"
     try:
         _download_asset(opener, f"{asset}.tar.gz", archive)
     except urllib.error.HTTPError as exc:
-        if system != "Darwin" or exc.code != 404:
+        if exc.code != 404:
             raise
         # Older macOS releases used one executable under this name, as in install.sh.
         candidate.mkdir()
         _download_asset(opener, asset, candidate / "tacheles")
     else:
-        if not onedir:
-            raise OSError("the folder build needs a dedicated application directory")
         _unpack_bundle(archive, candidate)
     binary = candidate / "tacheles"
     if binary.is_symlink() or not binary.is_file() or binary.stat().st_size == 0:
         raise OSError("the release did not contain a tacheles executable")
     binary.chmod(0o755)
-    if onedir:
-        if exe.name != binary.name:
-            raise OSError(f"the release executable is named {binary.name}, expected {exe.name}")
-        _replace_bundle(candidate, exe.parent, staging / "previous")
-    else:
-        os.replace(binary, exe)
+    return candidate
 
 
 def _update_frozen(install: Install, version: str, restart_after: bool, cfg) -> int:

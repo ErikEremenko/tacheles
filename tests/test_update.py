@@ -11,6 +11,7 @@ from __future__ import annotations
 import platform
 import sys
 import tarfile
+from pathlib import Path
 
 import pytest
 
@@ -174,12 +175,18 @@ def test_an_unknown_newest_version_is_reported_not_assumed(monkeypatch, capsys):
 
 @pytest.fixture
 def frozen_update(tmp_path, monkeypatch):
-    parent = tmp_path / "data"
+    tmp_path = tmp_path.resolve()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    parent = tmp_path / "xdg_data_home" / "tacheles"
     app = parent / "app"
     (app / "_internal").mkdir(parents=True)
     (app / "tacheles").write_text("old executable")
+    (app / "tacheles").chmod(0o755)
     (app / "_internal" / "library").write_text("old library")
     (parent / "settings.toml").write_text("keep me")
+    launcher = Path.home() / ".local/bin/tacheles"
+    launcher.parent.mkdir(parents=True)
+    launcher.symlink_to(app / "tacheles")
     staging = tmp_path / "release"
     (staging / "_internal").mkdir(parents=True)
     (staging / "tacheles").write_text("new executable")
@@ -188,9 +195,7 @@ def frozen_update(tmp_path, monkeypatch):
     with tarfile.open(archive, "w:gz") as bundle:
         bundle.add(staging, arcname=".")
 
-    monkeypatch.setattr(
-        update, "detect", lambda: update.Install(update.FROZEN, str(app / "tacheles"))
-    )
+    monkeypatch.setattr(update, "detect", lambda: update.Install(update.FROZEN, str(launcher)))
     monkeypatch.setattr(platform, "system", lambda: "Darwin")
     monkeypatch.setattr(platform, "machine", lambda: "arm64")
     monkeypatch.setattr(update, "latest_version", lambda **_: "99.0.0")
@@ -198,20 +203,15 @@ def frozen_update(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="exercises POSIX bundle replacement")
-@pytest.mark.parametrize(
-    ("system", "machine", "asset"),
-    [
-        ("Darwin", "arm64", "tacheles-macos-arm64.tar.gz"),
-        ("Linux", "x86_64", "tacheles-linux-x86_64.tar.gz"),
-        ("Linux", "aarch64", "tacheles-linux-aarch64.tar.gz"),
-    ],
-)
-def test_a_frozen_build_is_replaced_and_restarted(
-    frozen_update, monkeypatch, capsys, system, machine, asset
-):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_a_frozen_build_is_replaced_and_restarted(frozen_update, monkeypatch, capsys, legacy):
     app, archive = frozen_update
-    monkeypatch.setattr(platform, "system", lambda: system)
-    monkeypatch.setattr(platform, "machine", lambda: machine)
+    launcher = Path.home() / ".local/bin/tacheles"
+    if legacy:
+        (app / "_internal" / "library").unlink()
+        (app / "_internal").rmdir()
+    else:
+        (app / "LICENSE").write_text("bundled licence")
     downloaded = []
     restarted = []
     cfg = Config(
@@ -241,10 +241,42 @@ def test_a_frozen_build_is_replaced_and_restarted(
     monkeypatch.setattr(update.urllib.request, "build_opener", opener)
     monkeypatch.setattr(update, "_run", restart)
     assert update.run(cfg=cfg) == 0
-    assert downloaded == [f"{update.LATEST_URL}/download/{asset}"]
+    assert downloaded == [f"{update.LATEST_URL}/download/tacheles-macos-arm64.tar.gz"]
     assert (app.parent / "settings.toml").read_text() == "keep me"
-    assert restarted == [[str(app / "tacheles"), "--config", str(cfg.source_path), "restart"]]
+    assert launcher.is_symlink() and launcher.resolve() == app / "tacheles"
+    assert restarted == [[str(launcher), "--config", str(cfg.source_path), "restart"]]
     assert "installed 99.0.0" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="exercises POSIX bundle detection")
+@pytest.mark.parametrize("location", ["shared", "expected", "symlinked"])
+def test_frozen_update_preserves_files_in_an_unrecognised_bundle(
+    frozen_update, tmp_path, monkeypatch, capsys, location
+):
+    app, _ = frozen_update
+    launcher = Path.home() / ".local/bin/tacheles"
+    directory = app
+    if location != "expected":
+        directory = app.rename(tmp_path / "Downloads")
+        if location == "symlinked":
+            app.symlink_to(directory, target_is_directory=True)
+        else:
+            launcher.unlink()
+            launcher.symlink_to(directory / "tacheles")
+    unrelated = directory / "notes.txt"
+    unrelated.write_text("keep me")
+
+    monkeypatch.setattr(
+        update.urllib.request, "build_opener", lambda *_: pytest.fail("use the installer instead")
+    )
+    assert update.run() == 0
+    assert unrelated.read_text() == "keep me"
+    assert (directory / "tacheles").read_text() == "old executable"
+    out = capsys.readouterr().out
+    assert "installer" in out and "layout" in out
+    assert (
+        f"curl -fsSL https://raw.githubusercontent.com/{update.REPO}/main/install.sh | bash" in out
+    )
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="exercises POSIX bundle replacement")
@@ -277,17 +309,27 @@ def test_a_failed_frozen_replacement_restores_the_build_and_prints_the_installer
     )
 
 
-def test_frozen_windows_prints_the_installer_without_trying_to_replace_the_exe(
-    frozen_update, monkeypatch, capsys, on_windows
+@pytest.mark.parametrize(
+    ("system", "reason", "installer"),
+    [
+        ("Windows", "running executable", "install.ps1 | iex"),
+        ("Linux", "only available on macOS (Linux)", "install.sh | bash"),
+        ("FreeBSD", "only available on macOS (FreeBSD)", "install.sh | bash"),
+    ],
+)
+def test_unsupported_frozen_build_prints_the_installer(
+    monkeypatch, capsys, system, reason, installer
 ):
-    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    monkeypatch.setattr(platform, "system", lambda: system)
+    monkeypatch.setattr(update, "detect", lambda: update.Install(update.FROZEN, "tacheles"))
+    monkeypatch.setattr(update, "latest_version", lambda **_: "99.0.0")
     monkeypatch.setattr(
-        update.urllib.request, "build_opener", lambda *_: pytest.fail("Windows uses the installer")
+        update.urllib.request, "build_opener", lambda *_: pytest.fail("use the installer instead")
     )
     assert update.run() == 0
     out = capsys.readouterr().out
-    assert "running executable" in out
-    assert f"irm https://raw.githubusercontent.com/{update.REPO}/main/install.ps1 | iex" in out
+    assert reason in out
+    assert f"https://raw.githubusercontent.com/{update.REPO}/main/{installer}" in out
 
 
 def test_a_failed_upgrade_says_what_to_run_by_hand(monkeypatch, capsys):
