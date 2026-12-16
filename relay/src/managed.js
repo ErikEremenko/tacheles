@@ -93,7 +93,16 @@ export async function handleManaged(request, env, ctx, url, matched, started) {
     return logged(problem(502, 'Unexpected redirect from api.openai.com.'));
   }
   if (response.status === 401 || response.status === 403) {
-    if (response.body) ctx.waitUntil?.(response.body.cancel());
+    if (response.status === 403 && matched.kind === 'transcription') {
+      const { error } = (await response.json().catch(() => null)) ?? {};
+      const message = error?.message;
+      if (error?.code === 'model_not_found' || (typeof message === 'string' &&
+        /\bmodel\b/i.test(message) && /\b(does not exist|do not have access|no such model)\b/i.test(message))) {
+        return logged(problem(403, 'The requested model does not exist or you do not have access to it.'));
+      }
+    } else if (response.body) {
+      ctx.waitUntil?.(response.body.cancel());
+    }
     return logged(problem(response.status, 'OpenAI rejected the managed key. Contact the relay operator.'));
   }
   return logged(new Response(response.body, {

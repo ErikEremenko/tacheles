@@ -627,6 +627,24 @@ describe('managed mode', () => {
     assert.match(await res.text(), /OpenAI rejected the managed key/i);
   });
 
+  it('preserves model-access refusals without exposing upstream details', async (t) => {
+    const env = await managedEnv(t);
+    const transcription = { method: 'POST', path: '/v2/audio/transcriptions', body: 'test-recording' };
+    for (const [error, expected] of [
+      [{ code: 'model_not_found', message: 'Private authentication detail' },
+        'The requested model does not exist or you do not have access to it.'],
+      [{ message: 'You do not have access to the model. Private authentication detail' },
+        'The requested model does not exist or you do not have access to it.'],
+      [{ message: 'You do not have access to this project. Private authentication detail' },
+        'OpenAI rejected the managed key. Contact the relay operator.'],
+    ]) {
+      stubUpstream(Response.json({ error }, { status: 403 }));
+      const res = await managedCall(env, transcription);
+      assert.equal(res.status, 403);
+      assert.deepEqual(await res.json(), { error: { message: expected, type: 'relay_error' } });
+    }
+  });
+
   it('refuses upstream redirects without sending the managed key to a new URL', async (t) => {
     const env = await managedEnv(t);
     stubUpstream(new Response(null, {
