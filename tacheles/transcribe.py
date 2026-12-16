@@ -23,7 +23,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from . import host, network
-from .config import Config, Profile, config_dir, data_dir, write_private
+from .config import Config, Profile, config_dir, write_private
 
 # Rough per-minute USD prices, used only for the optional cost readout in `tacheles history`.
 # Wrong numbers here cost nothing but a cosmetic estimate; update as pricing changes.
@@ -233,6 +233,10 @@ def using_local(cfg: Config) -> bool:
     return str(cfg.data.get("transcription", {}).get("backend", "openai")).lower() == "local"
 
 
+def managed_local(cfg: Config) -> bool:
+    return using_local(cfg) and "managed" in cfg.data.get("local", {})
+
+
 def local_model(cfg: Config) -> str:
     return str(cfg.get("local", "model") or cfg.openai.get("model", "gpt-transcribe"))
 
@@ -266,6 +270,10 @@ def _client_identity(cfg: Config) -> tuple:
     local = cfg.data.get("local", {})
     return (
         using_local(cfg),
+        managed_local(cfg),
+        repr(local.get("managed")),
+        repr(local.get("launch_agent")),
+        repr(local.get("server_root")),
         str(cfg.openai.get("base_url") or ""),
         str(local.get("base_url") or ""),
         str(local.get("model") or ""),
@@ -319,13 +327,17 @@ def _build_client(cfg: Config):
     from openai import OpenAI
 
     if using_local(cfg):
-        from .local import managed_model
+        from .local import managed_root
+        from .macos.local_server import ServerError
 
         local = cfg.data.get("local", {})
         timeout = float(local.get("timeout", 300))
         base_url = str(local.get("base_url") or "http://127.0.0.1:8080/v1")
-        root = data_dir().absolute() / "local"
-        if managed_model(cfg, root):
+        try:
+            root = managed_root(cfg)
+        except ServerError as exc:
+            raise TranscribeError(str(exc)) from exc
+        if root is not None:
             return loopback_client(
                 base_url,
                 timeout,
@@ -468,6 +480,10 @@ def list_available_models(client) -> list[str]:
     try:
         return sorted(m.id for m in client.models.list())
     except Exception as exc:  # noqa: BLE001 - surfaced to the user, never fatal
+        from .macos.local_server import ServerError
+
+        if isinstance(exc.__cause__, ServerError):
+            raise TranscribeError(str(exc.__cause__)) from exc
         raise TranscribeError(f"Could not list models: {exc}") from exc
 
 

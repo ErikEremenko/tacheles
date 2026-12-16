@@ -73,7 +73,10 @@ def test_server_plist_is_loopback_only(managed):
     "listener",
     ["other process", "replaced after health check", "managed", "server changing models"],
 )
-def test_dictation_upload_requires_managed_connection(managed, monkeypatch, tmp_path, listener):
+@pytest.mark.parametrize("change_data_home", [False, True])
+def test_dictation_upload_requires_managed_connection(
+    managed, monkeypatch, tmp_path, listener, change_data_home
+):
     try:
         import httpcore2 as httpcore
     except ImportError:
@@ -81,14 +84,17 @@ def test_dictation_upload_requires_managed_connection(managed, monkeypatch, tmp_
 
     from tacheles import output, session, transcribe
 
-    root = config.data_dir().absolute() / "local"
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "installer-share"))
+    root = config.data_dir() / "local"
     port, pid = 8001, 123
     agent = local_server.plist_path()
     agent.parent.mkdir()
     agent.write_bytes(plistlib.dumps(local_server.plist(root, port)))
+    local._save_activation(root, config.config_path(), "qwen3", port)
+    if change_data_home:
+        monkeypatch.delenv("XDG_DATA_HOME")
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
     cfg = config.load_config()
-    cfg.data["transcription"]["backend"] = "local"
-    cfg.data["local"].update(base_url=local_server.base_url(port), model=str(root / "models/qwen3"))
     cfg.data["audio"]["boost_quiet"] = False
     cfg.data["general"]["history"] = False
     recording = tmp_path / "dictation.wav"
@@ -140,6 +146,72 @@ def test_dictation_upload_requires_managed_connection(managed, monkeypatch, tmp_
     else:
         health.request.assert_called_once_with("GET", "/v1/models")
         stream.close.assert_called_once()
+
+
+def test_only_unmarked_config_uses_plain_client(managed, monkeypatch):
+    from tacheles import transcribe
+
+    local._save_activation(managed, config.config_path(), "qwen3", 8001)
+    cfg = config.load_config()
+    cfg.data["local"].pop("managed")
+    loopback = Mock(side_effect=[object(), object()])
+    monkeypatch.setattr(transcribe, "loopback_client", loopback)
+    transcribe.reset_client()
+    try:
+        plain = transcribe.get_client(cfg)
+        loopback.assert_called_once_with(local_server.base_url(8001), 300, "local", max_retries=3)
+        cfg.data["local"]["managed"] = True
+        assert transcribe.get_client(cfg) is not plain
+        assert loopback.call_args.kwargs["managed_root"] == managed
+        cfg.data["local"].pop("server_root")
+        with pytest.raises(transcribe.TranscribeError, match="Invalid managed"):
+            transcribe.get_client(cfg)
+        assert loopback.call_count == 2
+    finally:
+        transcribe.reset_client()
+
+
+def test_doctor_and_models_refuse_an_unverified_server(managed, monkeypatch, capsys):
+    from tacheles import doctor
+
+    local._save_activation(managed, config.config_path(), "qwen3", 8001)
+    agent = local_server.plist_path()
+    agent.parent.mkdir()
+    agent.write_bytes(plistlib.dumps(local_server.plist(managed, 8001)))
+    monkeypatch.setattr(local_server, "job_state", lambda: (True, 123))
+    monkeypatch.setattr(local_server, "_listens", lambda pid, port: False)
+    connection = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(local_server.http.client, "HTTPConnection", connection)
+    reachable, why = doctor._probe_local(config.load_config())
+    assert not reachable and "Could not verify" in why
+    assert cli.main(["models"]) == 1
+    assert "Could not verify" in capsys.readouterr().err
+    connection.assert_not_called()
+
+
+def test_bench_refuses_an_unverified_server_after_data_home_changes(managed, monkeypatch, tmp_path):
+    from tacheles import local_bench
+
+    local._save_activation(managed, config.config_path(), "qwen3", 8001)
+    agent = local_server.plist_path()
+    agent.parent.mkdir()
+    agent.write_bytes(plistlib.dumps(local_server.plist(managed, 8001)))
+    monkeypatch.setattr(local, "data_dir", lambda: tmp_path / "other-data")
+    models = Mock(return_value=["qwen3"])
+    monkeypatch.setattr(local, "installed_models", models)
+    monkeypatch.setattr(local_bench, "_rss", lambda pid: None)
+    monkeypatch.setattr(local_server, "job_state", lambda: (True, 123))
+    monkeypatch.setattr(local_server, "restart", lambda port: 123)
+    listener = Mock(return_value=False)
+    monkeypatch.setattr(local_server, "_listens", listener)
+    connection = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(local_server.http.client, "HTTPConnection", connection)
+    assert cli.main(["local", "bench", "--recordings", "0"]) == 1
+    models.assert_called_once_with(managed)
+    assert listener.call_count == 3
+    connection.assert_not_called()
+    (report,) = managed.parent.glob("local-bench-*.md")
+    assert report.read_text().count("request failed") == 3
 
 
 def test_use_switches_only_to_installed_models(managed, monkeypatch, tmp_path):
@@ -223,6 +295,9 @@ def test_confirmed_install_only_downloads_selected_model(managed, monkeypatch, c
     cfg = config.load_config()
     assert cfg.get("local", "base_url") == "http://127.0.0.1:8001/v1"
     assert cfg.get("local", "model") == str(managed / "models/parakeet")
+    assert cfg.get("local", "managed") is True
+    assert cfg.get("local", "launch_agent") == local_server.LABEL
+    assert cfg.get("local", "server_root") == str(managed)
     assert "recommended" in capsys.readouterr().out
 
 

@@ -79,13 +79,21 @@ def installed_models(root: Path) -> list[str]:
     return [name for name, model in MODELS.items() if _complete(model_path(root, name), model)]
 
 
-def managed_model(cfg: Config, root: Path) -> str | None:
-    if transcribe.using_local(cfg):
-        return next(
-            (name for name in MODELS if str(model_path(root, name)) == cfg.get("local", "model")),
-            None,
+def managed_root(cfg: Config) -> Path | None:
+    settings = cfg.data.get("local", {})
+    if "managed" not in settings:
+        return None
+    root = Path(str(settings.get("server_root", "")))
+    if (
+        settings["managed"] is not True
+        or settings.get("launch_agent") != local_server.LABEL
+        or not root.is_absolute()
+        or settings.get("model") not in {str(model_path(root, name)) for name in MODELS}
+    ):
+        raise local_server.ServerError(
+            "Invalid managed mlx-audio settings. Run `tacheles local install` to repair them."
         )
-    return None
+    return root
 
 
 def add_commands(parser) -> None:
@@ -357,6 +365,9 @@ def _save_activation(root: Path, path: Path, name: str, port: int) -> None:
         {
             ("local", "base_url"): local_server.base_url(port),
             ("local", "model"): str(model_path(root, name)),
+            ("local", "managed"): True,
+            ("local", "launch_agent"): local_server.LABEL,
+            ("local", "server_root"): str(root),
             ("transcription", "backend"): "local",
         },
         path,
@@ -442,9 +453,21 @@ def _uninstall(root: Path, yes: bool) -> int:
 
 def _manage(args, cfg: Config, root: Path, path: Path) -> int:
     action = args.local_command
+    identity = managed_root(cfg)
+    if identity is not None:
+        root = identity
     if action == "uninstall":
         return _uninstall(root, args.yes)
-    port = local_server.installed_port()
+    port = local_server.installed_port(identity) if identity else local_server.installed_port()
+    if (
+        identity
+        and port is not None
+        and cfg.get("local", "base_url") != local_server.base_url(port)
+    ):
+        raise local_server.ServerError(
+            "The mlx-audio LaunchAgent does not match the saved URL. "
+            "Run `tacheles local install` to repair the settings."
+        )
     names = installed_models(root)
     if action == "status":
         loaded, pid = local_server.job_state()
@@ -459,7 +482,7 @@ def _manage(args, cfg: Config, root: Path, path: Path) -> int:
             f"Server: {state} at {local_server.base_url(port)}" if port else "Server: not installed"
         )
         print(f"Installed models: {', '.join(names) or 'none'}")
-        active = managed_model(cfg, root)
+        active = Path(transcribe.local_model(cfg)).name if transcribe.managed_local(cfg) else None
         if active in names and port and cfg.get("local", "base_url") == local_server.base_url(port):
             print(f"Active model: {active}")
         if port:

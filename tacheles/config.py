@@ -546,7 +546,7 @@ def set_value(section: str, key: str, value, path: Path | None = None) -> Path:
     return write_private(p, _replace_value(text, section, key, value))
 
 
-def set_values(values: dict[tuple[str, str], str], path: Path) -> None:
+def set_values(values: dict[tuple[str, str], str | bool], path: Path) -> None:
     """Write related settings together, leaving the previous file intact on failure."""
     import tempfile
 

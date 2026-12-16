@@ -100,7 +100,7 @@ def transcription_section(cfg: Config, key: str) -> Section:
     if transcribe.using_local(cfg):
         url = cfg.data.get("local", {}).get("base_url", "")
         out.append(_line(OK, "local", f"{url} — audio never leaves this machine"))
-        reachable, why = _probe_local(url)
+        reachable, why = _probe_local(cfg)
         if reachable:
             out.append(_line(OK, "server reachable"))
         else:

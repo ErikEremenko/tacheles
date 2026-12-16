@@ -11,11 +11,20 @@ from .config import Config, config_path, list_profiles, resolve_profile, runtime
 OK, WARN, BAD = "✓", "!", "✗"
 
 
-def _probe_local(base_url: str) -> tuple[bool, str]:
-    """Is a local transcription server actually listening? A TCP connect is enough."""
+def _probe_local(cfg: Config) -> tuple[bool, str]:
+    """Check that the configured server is reachable and verify managed connections."""
+    if transcribe.managed_local(cfg):
+        try:
+            with transcribe._build_client(cfg) as client:
+                transcribe.list_available_models(client)
+        except transcribe.TranscribeError as exc:
+            return False, str(exc)
+        return True, ""
+
     import socket
     from urllib.parse import urlparse
 
+    base_url = cfg.get("local", "base_url")
     try:
         u = urlparse(base_url)
         host = u.hostname or "127.0.0.1"
@@ -142,7 +151,7 @@ def run(cfg: Config) -> int:
     if transcribe.using_local(cfg):
         url = cfg.data.get("local", {}).get("base_url", "")
         out.append(_line(OK, "local", f"{url} — audio never leaves this machine"))
-        reachable, why = _probe_local(url)
+        reachable, why = _probe_local(cfg)
         if reachable:
             out.append(_line(OK, "server reachable"))
         else:
