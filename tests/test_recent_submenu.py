@@ -153,10 +153,15 @@ def test_entries_are_enabled(fake_pystray):
 # --------------------------------------------------------------------------- the other half
 
 
-def test_the_tray_can_be_told_the_menu_is_stale(fake_pystray):
+def test_the_tray_can_be_told_the_menu_is_stale(fake_pystray, monkeypatch):
     """pystray's documentation is explicit: where a dynamic value changes because of an outside
     event, `Icon.update_menu()` has to be called, because not every platform regenerates the menu
     when it is shown. A finished transcription is exactly that kind of event."""
+    # icon_image is stubbed: it draws with Pillow, which is a Windows and macOS dependency and is
+    # not installed on the Linux runner. Nothing about telling a menu it is stale involves drawing
+    # an icon, and a test that needs a drawing library to check a method call is testing the wrong
+    # thing in two platforms out of three.
+    monkeypatch.setattr(tray, "icon_image", lambda colour: object())
     icon = tray.Tray(menu=[("Recent transcripts", tray.submenu(lambda: []), None)])
     icon.refresh_menu()
     assert icon.icon.updates == 1
