@@ -1,5 +1,6 @@
 import asyncio
 import plistlib
+import socket
 import stat
 import sys
 from contextlib import nullcontext
@@ -11,6 +12,10 @@ import pytest
 
 from tacheles import cli, config, local
 from tacheles.macos import local_server
+
+requires_launch_agent_lock = pytest.mark.skipif(
+    sys.platform == "win32", reason="the mlx-audio LaunchAgent lock requires POSIX fcntl"
+)
 
 
 @pytest.fixture
@@ -186,6 +191,7 @@ def test_launch_agent_rejects_untrusted_requests_before_mlx_audio(
             assert response["type"] == "websocket.close"
 
 
+@requires_launch_agent_lock
 @pytest.mark.parametrize(
     "listener",
     ["other process", "replaced after health check", "managed", "server changing models"],
@@ -291,6 +297,57 @@ def test_only_unmarked_config_uses_plain_client(managed, monkeypatch):
         transcribe.reset_client()
 
 
+def test_unmanaged_local_transcribes_without_fcntl(monkeypatch, tmp_path, capsys):
+    try:
+        import httpx2 as httpx
+    except ImportError:
+        import httpx
+
+    from tacheles import doctor, transcribe
+
+    config.set_values(
+        {
+            ("transcription", "backend"): "local",
+            ("local", "base_url"): "http://127.0.0.1:8080/v1",
+            ("local", "model"): "local-whisper",
+        },
+        config.config_path(),
+    )
+    cfg = config.load_config()
+    monkeypatch.setitem(sys.modules, "fcntl", None)
+    forbidden = Mock(side_effect=AssertionError("unexpected managed mlx-audio check"))
+    monkeypatch.setattr(local, "managed_root", forbidden)
+    monkeypatch.setattr(local_server, "plist_path", forbidden)
+    monkeypatch.setattr(local_server, "operation", forbidden)
+    monkeypatch.setattr(transcribe, "_CLIENT_CACHE", {})
+    requests = Mock(
+        side_effect=[
+            httpx.Response(200, json={"text": "hello"}),
+            httpx.Response(200, json={"data": [{"id": "local-whisper"}]}),
+        ]
+    )
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", requests)
+    connect = Mock(return_value=nullcontext())
+    monkeypatch.setattr(socket, "create_connection", connect)
+    recording = tmp_path / "dictation.wav"
+    local.write_clip(recording, [1] * 100)
+
+    with transcribe.get_client(cfg) as client:
+        result = transcribe.transcribe_file(client, recording, cfg, config.Profile("default"))
+        assert result.text == "hello"
+        assert result.model == "local-whisper"
+        assert doctor._probe_local(cfg) == (True, "")
+        assert cli.main(["models"]) == 0
+    assert "* local-whisper" in capsys.readouterr().out
+    assert [call.args[0].url.path for call in requests.call_args_list] == [
+        "/v1/audio/transcriptions",
+        "/v1/models",
+    ]
+    connect.assert_called_once_with(("127.0.0.1", 8080), timeout=2)
+    forbidden.assert_not_called()
+
+
+@requires_launch_agent_lock
 def test_doctor_and_models_refuse_an_unverified_server(managed, monkeypatch, capsys):
     from tacheles import doctor
 
@@ -309,6 +366,7 @@ def test_doctor_and_models_refuse_an_unverified_server(managed, monkeypatch, cap
     connection.assert_not_called()
 
 
+@requires_launch_agent_lock
 def test_bench_refuses_an_unverified_server_after_data_home_changes(managed, monkeypatch, tmp_path):
     from tacheles import local_bench
 
@@ -334,6 +392,7 @@ def test_bench_refuses_an_unverified_server_after_data_home_changes(managed, mon
     assert report.read_text().count("request failed") == 3
 
 
+@requires_launch_agent_lock
 def test_use_switches_only_to_installed_models(managed, monkeypatch, tmp_path):
     settings = tmp_path / "alternate.toml"
     settings.write_text('[openai]\nmodel = "cloud"\n')
@@ -369,6 +428,7 @@ def test_local_activation_restarts_with_the_config_symlink(managed, monkeypatch,
     local._restart_app.assert_called_once_with(settings)
 
 
+@requires_launch_agent_lock
 def test_use_restarts_the_server_before_activating_the_new_model(managed, monkeypatch):
     settings = config.config_path()
     url = local_server.base_url(8001)
@@ -400,15 +460,27 @@ def test_use_restarts_the_server_before_activating_the_new_model(managed, monkey
     assert config.load_config(settings).get("local", "model") == str(managed / "models/parakeet")
 
 
-@pytest.mark.parametrize(("system", "machine"), [("linux", "arm64"), ("darwin", "x86_64")])
-def test_local_refuses_unsupported_hosts(monkeypatch, capsys, system, machine):
-    monkeypatch.setattr(local.sys, "platform", system)
+@pytest.mark.parametrize(
+    ("system", "machine"), [("win32", "AMD64"), ("linux", "arm64"), ("darwin", "x86_64")]
+)
+@pytest.mark.parametrize(
+    "command", [("install", "--yes"), ("use", "qwen3"), ("uninstall", "--yes")]
+)
+def test_local_refuses_unsupported_hosts_before_downloads(
+    monkeypatch, capsys, system, machine, command
+):
     monkeypatch.setattr(local.platform, "machine", lambda: machine)
-    install = Mock(side_effect=AssertionError)
-    monkeypatch.setattr(local, "_install_packages", install)
-    assert cli.main(["local", "install", "--model", "qwen3", "--yes"]) != 0
-    assert "macOS" in capsys.readouterr().err
-    install.assert_not_called()
+    forbidden = Mock(side_effect=AssertionError("unexpected local server operation"))
+    monkeypatch.setattr(local, "_install_packages", forbidden)
+    monkeypatch.setattr(local, "_download_model", forbidden)
+    monkeypatch.setattr(local_server, "operation", forbidden)
+    with monkeypatch.context() as host:
+        host.setattr(sys, "platform", system)
+        assert cli.main(["local", *command]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "tacheles local requires macOS and native Apple Silicon (arm64).\n"
+    forbidden.assert_not_called()
 
 
 def test_confirmed_install_only_downloads_selected_model(managed, monkeypatch, capsys):
@@ -419,6 +491,7 @@ def test_confirmed_install_only_downloads_selected_model(managed, monkeypatch, c
     download = Mock()
     check = Mock()
     setup = Mock(return_value=nullcontext())
+    monkeypatch.setattr(local_server, "operation", nullcontext)
     monkeypatch.setattr(local, "_install_packages", install)
     monkeypatch.setattr(local, "_download_model", download)
     monkeypatch.setattr(local, "_smoke", check)
@@ -438,6 +511,7 @@ def test_confirmed_install_only_downloads_selected_model(managed, monkeypatch, c
     assert "recommended" in capsys.readouterr().out
 
 
+@requires_launch_agent_lock
 @pytest.mark.parametrize(
     ("failure", "previous_port", "was_loaded"),
     [
@@ -520,6 +594,7 @@ def test_install_rolls_back_server_and_config_on_failure(
     local._restart_app.assert_not_called()
 
 
+@requires_launch_agent_lock
 @pytest.mark.parametrize(("flag", "removed"), [([], False), (["--yes"], True)])
 @pytest.mark.parametrize("legacy", [False, True])
 def test_uninstall_removes_service_and_asks_about_models(
@@ -545,6 +620,7 @@ def test_uninstall_removes_service_and_asks_about_models(
     assert (managed / "models").exists() is not removed
 
 
+@requires_launch_agent_lock
 def test_uninstall_refuses_a_different_install_root(managed, monkeypatch, tmp_path, capsys):
     plist = local_server.plist_path()
     plist.parent.mkdir()
@@ -566,6 +642,7 @@ def test_uninstall_refuses_a_different_install_root(managed, monkeypatch, tmp_pa
     assert all((root / folder).is_dir() for root in roots for folder in ("venv", "models"))
 
 
+@requires_launch_agent_lock
 def test_uninstall_refuses_a_loaded_agent_with_no_plist(managed, monkeypatch, capsys):
     venv = managed / "venv"
     venv.mkdir(parents=True)
@@ -579,6 +656,7 @@ def test_uninstall_refuses_a_loaded_agent_with_no_plist(managed, monkeypatch, ca
     assert venv.is_dir()
 
 
+@requires_launch_agent_lock
 def test_legacy_managed_server_can_be_stopped_before_reinstall(managed, monkeypatch):
     local._save_activation(managed, config.config_path(), "qwen3", 8001)
     plist = local_server.plist_path()
@@ -631,6 +709,7 @@ def test_smoke_checks_use_bundled_silence_and_generated_tone(managed, monkeypatc
     assert capsys.readouterr().out.count("success in") == 4
 
 
+@requires_launch_agent_lock
 @pytest.mark.parametrize("reference", [False, True])
 def test_bench_report_with_mocked_recordings_and_server(
     managed, monkeypatch, tmp_path, capsys, reference
@@ -728,6 +807,7 @@ def test_bench_report_with_mocked_recordings_and_server(
     assert ("OpenAI reference |" in report) is reference
 
 
+@requires_launch_agent_lock
 def test_bench_runs_synthetic_clips_when_store_is_empty(managed, monkeypatch, capsys):
     from tacheles import local_bench
 
