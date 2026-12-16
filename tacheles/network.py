@@ -99,6 +99,21 @@ def redact_url(url: str) -> str:
     return f"{scheme}://{masked}" if separator else masked
 
 
+def _endpoint_address(url: str) -> str:
+    """Display the endpoint address without any URL credentials."""
+    try:
+        parsed = urlparse(url)
+        host, port = parsed.hostname, parsed.port
+    except ValueError:
+        return "invalid endpoint address"
+    if not parsed.scheme or not host:
+        return "invalid endpoint address"
+    if ":" in host:
+        host = f"[{host}]"
+    address = f"{parsed.scheme}://{host}"
+    return address if port is None else f"{address}:{port}"
+
+
 #: Settings whose value is a credential, matched by shape rather than by a list. A list has to be
 #: remembered when a setting is added, and this whole bug is what forgetting looks like.
 SECRET_NAME_PARTS = ("token", "password", "secret", "api_key", "apikey", "passwd")
@@ -368,7 +383,7 @@ def guide_lines(cfg: Config, brief: bool = False) -> list[str]:
     out.append("      tacheles network --set-relay https://relay.example.com/v1")
     if base_url:
         token = "a token is stored" if resolved.relay_token else "no token stored"
-        out.append(f"      now: {redact_url(base_url)} ({token})")
+        out.append(f"      now: {_endpoint_address(base_url)} ({token})")
     else:
         out.append("      now: not set - talking to api.openai.com directly")
 
