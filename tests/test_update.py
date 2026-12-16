@@ -8,10 +8,14 @@ endpoint a corporate NAT will have already exhausted.
 
 from __future__ import annotations
 
+import io
 import platform
+import ssl
 import sys
 import tarfile
+from http.client import IncompleteRead
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -214,18 +218,32 @@ def test_a_frozen_build_is_replaced_and_restarted(frozen_update, monkeypatch, ca
         (app / "LICENSE").write_text("bundled licence")
     downloaded = []
     restarted = []
+    ca_bundle = app.parent / "corp-root.pem"
+    ca_bundle.touch()
     cfg = Config(
-        {"network": {"proxy": "http://proxy.example.com:8080"}}, app.parent / "settings.toml"
+        {
+            "network": {
+                "proxy": "http://proxy.example.com:8080",
+                "verify_tls": False,
+                "ca_bundle": str(ca_bundle),
+            }
+        },
+        app.parent / "settings.toml",
     )
-    context = update.tls_context(cfg)
-    monkeypatch.setattr(update, "tls_context", lambda c: context if c is cfg else None)
+    assert update.tls_context(cfg).verify_mode == ssl.CERT_NONE
+
+    def verified_context(*, cafile=None):
+        assert cafile == str(ca_bundle)
+        return ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
 
     def download(url, timeout):
         downloaded.append(url)
         return archive.open("rb")
 
     def opener(*handlers):
-        assert any(getattr(h, "_context", None) is context for h in handlers)
+        https = next(h for h in handlers if isinstance(h, update.urllib.request.HTTPSHandler))
+        assert https._context.verify_mode == ssl.CERT_REQUIRED
+        assert https._context.check_hostname
         assert any(
             getattr(h, "proxies", {}).get("https") == cfg.data["network"]["proxy"] for h in handlers
         )
@@ -238,6 +256,7 @@ def test_a_frozen_build_is_replaced_and_restarted(frozen_update, monkeypatch, ca
         assert (app / "_internal" / "library").read_text() == "new library"
         return True, "restarted"
 
+    monkeypatch.setattr(ssl, "create_default_context", verified_context)
     monkeypatch.setattr(update.urllib.request, "build_opener", opener)
     monkeypatch.setattr(update, "_run", restart)
     assert update.run(cfg=cfg) == 0
@@ -246,6 +265,16 @@ def test_a_frozen_build_is_replaced_and_restarted(frozen_update, monkeypatch, ca
     assert launcher.is_symlink() and launcher.resolve() == app / "tacheles"
     assert restarted == [[str(launcher), "--config", str(cfg.source_path), "restart"]]
     assert "installed 99.0.0" in capsys.readouterr().out
+
+
+def test_executable_download_rejects_an_http_redirect():
+    opener = update._release_opener(None, require_verification=True)
+    redirects = next(
+        h for h in opener.handlers if isinstance(h, update.urllib.request.HTTPRedirectHandler)
+    )
+    request = update.urllib.request.Request(update.DOWNLOAD_URL)
+    with pytest.raises(OSError, match="redirected away from verified HTTPS"):
+        redirects.redirect_request(request, None, 302, "Found", {}, "http://example.com/asset")
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="exercises POSIX bundle detection")
@@ -307,6 +336,32 @@ def test_a_failed_frozen_replacement_restores_the_build_and_prints_the_installer
     assert (
         f"curl -fsSL https://raw.githubusercontent.com/{update.REPO}/main/install.sh | bash" in out
     )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="exercises POSIX bundle replacement")
+@pytest.mark.parametrize("error", [IncompleteRead(b"partial chunk"), ConnectionResetError()])
+def test_an_interrupted_download_prints_the_installer(frozen_update, monkeypatch, capsys, error):
+    app, _ = frozen_update
+
+    class InterruptedResponse(io.BytesIO):
+        def read(self, size):
+            if self.tell():
+                raise error
+            return super().read(size)
+
+    monkeypatch.setattr(
+        update.urllib.request,
+        "build_opener",
+        lambda *_: SimpleNamespace(open=lambda *a, **kw: InterruptedResponse(b"first chunk")),
+    )
+    monkeypatch.setattr(update, "_run", lambda *a, **kw: pytest.fail("the update did not install"))
+    assert update.run() == 0
+    assert (app / "tacheles").read_text() == "old executable"
+    assert list(app.parent.glob(".tacheles-update-*")) == []
+    out, err = capsys.readouterr()
+    assert "the download of tacheles-macos-arm64.tar.gz was interrupted" in out
+    assert "install.sh | bash" in out
+    assert "Traceback" not in out + err
 
 
 @pytest.mark.parametrize(

@@ -19,6 +19,7 @@ so an update check is exactly the thing that finds the limit already spent. The 
 from __future__ import annotations
 
 import contextlib
+import http.client
 import logging
 import os
 import platform
@@ -33,6 +34,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import __version__
 
@@ -74,7 +76,7 @@ def detect() -> Install:
     return Install(PIP, sys.executable)
 
 
-def tls_context(cfg=None):
+def tls_context(cfg=None, *, require_verification: bool = False):
     """An SSL context that trusts what the rest of tacheles trusts.
 
     A frozen build has no usable default certificate store. PyInstaller bundles the `ssl` module
@@ -97,7 +99,7 @@ def tls_context(cfg=None):
             from . import network as network_module
 
             resolved = network_module.settings(cfg)
-            if not resolved.verify:
+            if not resolved.verify and not require_verification:
                 unverified = ssl._create_unverified_context()  # noqa: SLF001
                 return unverified
             ca_bundle = resolved.ca_bundle
@@ -160,8 +162,18 @@ def _proxy_handler(cfg):
     return None
 
 
-def _release_opener(cfg, *handlers):
-    handlers = [*handlers, urllib.request.HTTPSHandler(context=tls_context(cfg))]
+class _HTTPSRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urlsplit(newurl).scheme != "https":
+            raise OSError("the release download redirected away from verified HTTPS")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _release_opener(cfg, *handlers, require_verification: bool = False):
+    context = tls_context(cfg, require_verification=require_verification)
+    handlers = [*handlers, urllib.request.HTTPSHandler(context=context)]
+    if require_verification:
+        handlers.append(_HTTPSRedirect())
     if (proxy := _proxy_handler(cfg)) is not None:
         handlers.append(proxy)
     return urllib.request.build_opener(*handlers)
@@ -290,14 +302,17 @@ def _frozen_asset(system: str) -> str:
 
 
 def _download_asset(opener, asset: str, dest: Path) -> None:
-    with (
-        opener.open(f"{DOWNLOAD_URL}/{asset}", timeout=TIMEOUT) as response,
-        dest.open("wb") as file,
-    ):
-        shutil.copyfileobj(response, file)
-        size = getattr(response, "headers", {}).get("Content-Length")
-        if size and file.tell() != int(size):
-            raise OSError(f"the download of {asset} ended before the complete file arrived")
+    try:
+        with (
+            opener.open(f"{DOWNLOAD_URL}/{asset}", timeout=TIMEOUT) as response,
+            dest.open("wb") as file,
+        ):
+            shutil.copyfileobj(response, file)
+            size = getattr(response, "headers", {}).get("Content-Length")
+            if size and file.tell() != int(size):
+                raise OSError(f"the download of {asset} ended before the complete file arrived")
+    except (http.client.HTTPException, ConnectionError) as exc:
+        raise OSError(f"the download of {asset} was interrupted") from exc
 
 
 def _unpack_bundle(archive: Path, dest: Path) -> None:
@@ -394,7 +409,7 @@ def _install_frozen(install: Install, system: str, cfg) -> None:
 
 
 def _stage_frozen(asset: str, staging: Path, cfg) -> Path:
-    opener = _release_opener(cfg)
+    opener = _release_opener(cfg, require_verification=True)
     archive = staging / "release.tar.gz"
     candidate = staging / "app"
     try:
