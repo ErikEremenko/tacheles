@@ -45,6 +45,7 @@ class ModelFile:
 class Model:
     repo: str
     revision: str
+    modelscope_revision: str
     size_gb: float
     ram_gb: int
     description: str
@@ -55,6 +56,7 @@ MODELS = {
     "qwen3": Model(
         "mlx-community/Qwen3-ASR-1.7B-8bit",
         "a8379a2e2f9e313c9292cdf1af4055ab56d50d55",
+        "579e237ce6ec925252973afe835d2f98a138602f",
         2.47,
         4,
         "recommended for multilingual dictation",
@@ -91,6 +93,7 @@ MODELS = {
     "parakeet": Model(
         "mlx-community/parakeet-tdt-0.6b-v3",
         "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15",
+        "42038fa6173523e01f16fac7a0718a7441c7c2fb",
         2.51,
         5,
         "faster, smaller architecture with automatic language detection",
@@ -437,9 +440,9 @@ def _download_huggingface(root: Path, model: Model, staging: Path, env: dict[str
         raise _model_failure("huggingface", connection=result.returncode == 10)
 
 
-def _modelscope_url(repo: str, path: str) -> str:
-    query = urlencode({"Revision": "master", "FilePath": path})
-    return f"https://{SOURCE_HOSTS['modelscope']}/api/v1/models/{quote(repo)}/repo?{query}"
+def _modelscope_url(model: Model, path: str) -> str:
+    query = urlencode({"Revision": model.modelscope_revision, "FilePath": path})
+    return f"https://{SOURCE_HOSTS['modelscope']}/api/v1/models/{quote(model.repo)}/repo?{query}"
 
 
 def _modelscope_file(client: httpx2.Client, url: str, target: Path, pin: ModelFile) -> None:
@@ -521,7 +524,7 @@ def _download_modelscope(model: Model, staging: Path, env: dict[str, str]) -> No
             verify=verify,
         ) as client:
             for path, pin in model.files.items():
-                _modelscope_file(client, _modelscope_url(model.repo, path), staging / path, pin)
+                _modelscope_file(client, _modelscope_url(model, path), staging / path, pin)
     except ImportError as exc:
         if "socksio" not in str(exc):
             raise

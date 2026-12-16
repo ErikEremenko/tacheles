@@ -27,7 +27,8 @@ def derive_pins(model):
     repo = quote(model.repo)
     tree = fetch_json(f"{HUGGINGFACE}/api/models/{repo}/tree/{model.revision}?recursive=true")
     mirror = fetch_json(
-        f"{MODELSCOPE}/api/v1/models/{repo}/repo/files?Revision=master&Recursive=true"
+        f"{MODELSCOPE}/api/v1/models/{repo}/repo/files"
+        f"?Revision={model.modelscope_revision}&Recursive=true"
     )
     mirrored = {
         entry["Path"]: (entry["Size"], entry["Sha256"]) for entry in mirror["Data"]["Files"]
@@ -48,7 +49,8 @@ def derive_pins(model):
             digest = hashlib.sha256(data).hexdigest()
         if mirrored.get(path) != (size, digest):
             raise SystemExit(
-                f"ModelScope file differs from the Hugging Face pin for {model.repo}/{path}"
+                f"ModelScope file at {model.modelscope_revision} differs from the "
+                f"Hugging Face pin for {model.repo}/{path}"
             )
         return path, (size, digest)
 
@@ -70,7 +72,10 @@ def main():
         if args.check:
             if pins != {path: (pin.size, pin.sha256) for path, pin in model.files.items()}:
                 raise SystemExit(f"Pins in MODELS do not match {model.repo}@{model.revision}")
-            print(f"{name}: verified {len(pins)} pins against Hugging Face and ModelScope.")
+            print(
+                f"{name}: verified {len(pins)} pins against Hugging Face {model.revision} "
+                f"and ModelScope {model.modelscope_revision}."
+            )
         else:
             print(f"# {name}")
             print("{")

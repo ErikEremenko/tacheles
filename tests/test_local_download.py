@@ -43,10 +43,11 @@ def mock_modelscope(monkeypatch):
 
 
 def test_modelscope_url_uses_encoded_file_path():
-    url = local._modelscope_url("mlx-community/a repo", "dir/model + tokenizer.json")
+    model = replace(local.MODELS["qwen3"], repo="mlx-community/a repo", modelscope_revision="abc")
+    url = local._modelscope_url(model, "dir/model + tokenizer.json")
     assert url == (
         "https://modelscope.cn/api/v1/models/mlx-community/a%20repo/repo"
-        "?Revision=master&FilePath=dir%2Fmodel+%2B+tokenizer.json"
+        "?Revision=abc&FilePath=dir%2Fmodel+%2B+tokenizer.json"
     )
 
 
