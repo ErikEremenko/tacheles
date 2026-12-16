@@ -12,18 +12,21 @@ from __future__ import annotations
 
 from .. import correct, history, network, timing, transcribe
 from ..config import Config, config_path, list_profiles, resolve_profile
-from ..doctor import BAD, OK, WARN, _line, _probe_local
+from ..doctor import BAD, OK, WARN, _api_failure_lines, _line, _probe_local
 
 Section = tuple[list[str], int, int]
 
 
 def credentials_section(cfg: Config, store, store_label: str) -> tuple[list[str], int, int, str]:
-    """Also returns the key, or "local", so the caller need not look it up twice."""
+    """Also returns the BYOK key if available so the caller need not look it up twice."""
     out = ["", "Credentials"]
     problems = warnings = 0
     if transcribe.using_local(cfg):
         out.append(_line(OK, "not needed", "the local backend does not use an API key"))
         return out, problems, warnings, "local"
+    if network.using_managed_relay(cfg):
+        out.append(_line(OK, network.MANAGED_RELAY_NOTICE))
+        return out, problems, warnings, ""
     key, origin = transcribe.find_api_key(cfg)
     if key:
         out.append(_line(OK, f"API key from {origin}", f"…{key[-4:]}"))
@@ -106,20 +109,22 @@ def transcription_section(cfg: Config, key: str) -> Section:
         else:
             problems += 1
             out.append(_line(BAD, "server unreachable", why))
-    elif key:
-        out.append(_line(OK, "OpenAI", "audio is uploaded to api.openai.com"))
+    elif key or network.using_managed_relay(cfg):
+        endpoint, _ = network.api_host(cfg)
+        out.append(_line(OK, "OpenAI", f"audio is uploaded to {endpoint}"))
+        client = None
         try:
             client = transcribe.get_client(cfg)
-            models = transcribe.transcription_models(client)
-            chosen = transcribe.resolve_model(
-                client, cfg.openai.get("model"), list(cfg.openai.get("fallback_models", []))
+            available = transcribe.list_available_models(client)
+            models = transcribe.filter_transcription_models(available)
+            chosen = transcribe.choose_model(
+                available, cfg.openai.get("model"), list(cfg.openai.get("fallback_models", []))
             )
-            out.append(_line(OK, "api.openai.com reachable", f"will use {chosen}"))
+            out.append(_line(OK, f"{endpoint} reachable", f"will use {chosen}"))
             out.append(_line(OK, f"{len(models)} transcription models visible"))
         except Exception as exc:  # noqa: BLE001
             problems += 1
-            out.append(_line(BAD, "could not reach the API", str(exc)[:120]))
-            out.append(_line(BAD, "next step", network.diagnose(exc, cfg)))
+            out.extend(_api_failure_lines(cfg, exc, client))
     else:
         warnings += 1
         out.append(_line(WARN, "skipped", "no API key to check with"))

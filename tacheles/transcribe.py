@@ -19,6 +19,7 @@ import subprocess
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -237,8 +238,21 @@ def managed_local(cfg: Config) -> bool:
     return using_local(cfg) and "managed" in cfg.data.get("local", {})
 
 
+def needs_openai_key(cfg: Config) -> bool:
+    return not using_local(cfg) and not network.using_managed_relay(cfg)
+
+
 def local_model(cfg: Config) -> str:
     return str(cfg.get("local", "model") or cfg.openai.get("model", "gpt-transcribe"))
+
+
+def _authorize_managed_request(request, *, origin: str, token: str) -> None:
+    if str(request.url.copy_with(raw_path=b"", fragment=None)) != origin:
+        raise TranscribeError("The managed relay request must stay on the configured origin.")
+    # The SDK requires an API key to build the request. HTTPX can drop it before sending.
+    for header in ("authorization", "openai-organization", "openai-project"):
+        request.headers.pop(header, None)
+    request.headers[network.RELAY_HEADER] = token
 
 
 def _transport(cfg: Config, timeout: float) -> dict:
@@ -247,12 +261,25 @@ def _transport(cfg: Config, timeout: float) -> dict:
     Passing no `http_client` leaves the SDK's own in place, which is what nearly every machine
     wants; see network.py for why the two that do not cannot simply export HTTPS_PROXY.
     """
+    managed = network.using_managed_relay(cfg) and not using_local(cfg)
+    headers = network.relay_headers(cfg)
+    if managed and not headers:
+        raise MissingCredentials(
+            "No managed relay token found. Set the token with `tacheles network --set-relay-token`."
+        )
     out: dict = {}
-    if (client := network.http_client(cfg, timeout)) is not None:
+    client = network.http_client(cfg, timeout)
+    if managed:
+        if client is None:
+            raise TranscribeError("Could not initialise the managed relay transport.")
+        origin = network.managed_relay_origin(str(cfg.openai.get("base_url") or ""))
+        client.event_hooks["request"].append(
+            partial(_authorize_managed_request, origin=origin, token=headers[network.RELAY_HEADER])
+        )
+        client.follow_redirects = False
+    if client is not None:
         out["http_client"] = client
-    # A self-hosted relay gates access on its own header. The API key still goes where it always
-    # went, in Authorization, because such a relay holds no key and forwards the user's own.
-    if headers := network.relay_headers(cfg):
+    if headers and not managed:
         out["default_headers"] = headers
     return out
 
@@ -263,10 +290,8 @@ _CLIENT_CACHE: dict[tuple, object] = {}
 
 def _client_identity(cfg: Config) -> tuple:
     """Everything that would make a different client. The key itself is hashed, never stored."""
-    from . import network
-
     net = network.settings(cfg)
-    key, _origin = find_api_key(cfg) if not using_local(cfg) else (None, "")
+    key = find_api_key(cfg)[0] if needs_openai_key(cfg) else None
     local = cfg.data.get("local", {})
     return (
         using_local(cfg),
@@ -274,7 +299,8 @@ def _client_identity(cfg: Config) -> tuple:
         repr(local.get("managed")),
         repr(local.get("launch_agent")),
         repr(local.get("server_root")),
-        str(cfg.openai.get("base_url") or ""),
+        network.using_managed_relay(cfg),
+        network.openai_base_url(cfg),
         str(local.get("base_url") or ""),
         str(local.get("model") or ""),
         float(cfg.openai.get("timeout", 120)),
@@ -315,14 +341,12 @@ def get_client(cfg: Config):
 
 
 def _build_client(cfg: Config):
-    """Build the API client.
+    """Select the transcription backend before resolving its credentials.
 
-    A local backend is the same client pointed at a different base_url: mlx-audio,
-    faster-whisper-server, Speaches and LocalAI all implement /v1/audio/transcriptions. That is
-    why local support costs almost nothing here — and why the vocabulary and correction layers,
-    which are the parts that actually make dictation usable for technical speech, work exactly
-    the same with a local model. If anything they matter more, because small local models are
-    worse at rare terms than gpt-transcribe is.
+    Local takes precedence over relay settings. A local managed marker requires the
+    verified mlx-audio transport. Otherwise local uses its configured server.
+    For cloud transcription, managed mode requires its relay URL and access token.
+    BYOK uses a personal OpenAI key with the default API or the configured endpoint.
     """
     from openai import OpenAI
 
@@ -364,12 +388,17 @@ def _build_client(cfg: Config):
         client._voxkey_key_origin = "local backend (no key needed)"  # noqa: SLF001
         return client
 
-    key, origin = find_api_key(cfg)
-    if not key:
-        store = "tacheles setup" if host.active() else "tacheles auth login"
-        raise MissingCredentials(
-            f"No OpenAI API key found. Run `{store}` to store one, or set OPENAI_API_KEY."
-        )
+    base = network.openai_base_url(cfg)
+    if network.using_managed_relay(cfg):
+        base = network.managed_base_url(base, verify_tls=cfg.get("network", "verify_tls", True))
+        key, origin = "managed-relay", network.MANAGED_RELAY_NOTICE
+    else:
+        key, origin = find_api_key(cfg)
+        if not key:
+            store = "tacheles setup" if host.active() else "tacheles auth login"
+            raise MissingCredentials(
+                f"No OpenAI API key found. Run `{store}` to store one, or set OPENAI_API_KEY."
+            )
     timeout = float(cfg.openai.get("timeout", 120))
     kwargs = {
         "api_key": key,
@@ -377,7 +406,7 @@ def _build_client(cfg: Config):
         "max_retries": int(cfg.openai.get("max_retries", 3)),
         **_transport(cfg, timeout),
     }
-    if base := cfg.openai.get("base_url"):
+    if base:
         kwargs["base_url"] = base
     client = OpenAI(**kwargs)
     client._tacheles_key_origin = origin  # noqa: SLF001  (surfaced by `tacheles doctor`)
@@ -472,20 +501,32 @@ def _managed_transport(root: Path, base_url: str, guard_operations: bool):
 
 
 def list_available_models(client) -> list[str]:
+    from openai import APIConnectionError
+
+    from .macos.local_server import ServerError
+
     try:
         return sorted(m.id for m in client.models.list())
     except Exception as exc:  # noqa: BLE001 - surfaced to the user, never fatal
-        from .macos.local_server import ServerError
-
-        if isinstance(exc.__cause__, ServerError):
-            raise TranscribeError(str(exc.__cause__)) from exc
-        raise TranscribeError(f"Could not list models: {exc}") from exc
+        server_error = exc if isinstance(exc, ServerError) else exc.__cause__
+        if isinstance(server_error, ServerError):
+            raise TranscribeError(str(server_error)) from exc
+        if isinstance(exc, APIConnectionError):
+            host = exc.request.url.host
+            if host and host != network.OPENAI_HOST:
+                raise TranscribeError(_connection_message(host)) from exc
+        detail = network.redact_request_values(str(exc), getattr(exc, "request", None), client)
+        raise TranscribeError(f"Could not list models: {detail}") from exc
 
 
 def transcription_models(client) -> list[str]:
     """Model ids that look like transcription models and are visible to this key."""
+    return filter_transcription_models(list_available_models(client))
+
+
+def filter_transcription_models(models: list[str]) -> list[str]:
     pat = re.compile(r"(transcribe|whisper)", re.I)
-    return [m for m in list_available_models(client) if pat.search(m)]
+    return [m for m in models if pat.search(m)]
 
 
 #: Errors that mean "this key cannot use that model", as opposed to anything else being wrong.
@@ -511,11 +552,15 @@ def resolve_model(client, preferred: str, fallbacks: list[str]) -> str:
     optimistically trying the preferred model gives a better error than refusing to start.
     """
     try:
-        visible = set(list_available_models(client))
+        models = list_available_models(client)
     except TranscribeError:
         return preferred
-    if not visible:
-        return preferred
+    return choose_model(models, preferred, fallbacks)
+
+
+def choose_model(models: list[str], preferred: str, fallbacks: list[str]) -> str:
+    """Choose from a model list that has already been fetched."""
+    visible = set(models)
     for cand in [preferred, *fallbacks, *MODEL_PREFERENCE]:
         if cand in visible:
             return cand
@@ -619,7 +664,14 @@ def transcribe_file(
                 chosen, params, resolved_once = _fall_back(client, cfg, profile, chosen, dropped)
                 last_exc = exc
                 continue
-            raise TranscribeError(f"OpenAI rejected the request: {msg}") from exc
+            if network.using_managed_relay(cfg) and not using_local(cfg):
+                raise TranscribeError(_friendly_error(exc, cfg, client)) from exc
+            detail = network.redact_request_values(
+                msg, exc.request, client, resolved=network.settings(cfg)
+            )
+            host, _ = network.api_host(cfg)
+            endpoint = "OpenAI" if host == network.OPENAI_HOST else host
+            raise TranscribeError(f"{endpoint} rejected the request: {detail}") from exc
         except Exception as exc:  # noqa: BLE001 - normalised for the caller
             # A model this key cannot use is the one failure worth a second attempt: ask which
             # models it can see, pick one, and upload again. Everything else is reported.
@@ -627,7 +679,7 @@ def transcribe_file(
                 chosen, params, resolved_once = _fall_back(client, cfg, profile, chosen, dropped)
                 last_exc = exc
                 continue
-            raise TranscribeError(_friendly_error(exc)) from exc
+            raise TranscribeError(_friendly_error(exc, cfg, client)) from exc
 
         text = (getattr(resp, "text", None) or "").strip()
         return TranscriptResult(
@@ -640,7 +692,10 @@ def transcribe_file(
             dropped_params=tuple(dropped),
         )
 
-    raise TranscribeError(f"Transcription failed after dropping {dropped}: {last_exc}")
+    detail = network.redact_request_values(
+        str(last_exc), getattr(last_exc, "request", None), client, resolved=network.settings(cfg)
+    )
+    raise TranscribeError(f"Transcription failed after dropping {dropped}: {detail}")
 
 
 def _fall_back(client, cfg: Config, profile: Profile, refused: str, dropped: list[str]):
@@ -655,13 +710,24 @@ def _fall_back(client, cfg: Config, profile: Profile, refused: str, dropped: lis
     return chosen, params, True
 
 
-def _friendly_error(exc: Exception) -> str:
+def _connection_message(host: str) -> str:
+    return f"Could not reach {host} — check your network."
+
+
+def _friendly_error(exc: Exception, cfg: Config, client) -> str:
     import openai
 
     from .macos.local_server import ServerError
 
-    if isinstance(exc.__cause__, ServerError):
-        return str(exc.__cause__)
+    server_error = exc if isinstance(exc, ServerError) else exc.__cause__
+    if isinstance(server_error, ServerError):
+        return str(server_error)
+    if (
+        network.using_managed_relay(cfg)
+        and not using_local(cfg)
+        and (detail := network.http_error(exc, cfg, client))
+    ):
+        return detail
     if isinstance(exc, openai.AuthenticationError):
         return "OpenAI rejected the API key. Check `tacheles auth status`."
     if isinstance(exc, openai.PermissionDeniedError):
@@ -669,10 +735,12 @@ def _friendly_error(exc: Exception) -> str:
     if isinstance(exc, openai.RateLimitError):
         return "Rate limited or out of credit — check your OpenAI billing."
     if isinstance(exc, openai.APIConnectionError):
-        return "Could not reach api.openai.com — check your network."
-    if isinstance(exc, openai.APITimeoutError):
-        return "OpenAI timed out. Try a shorter recording or raise openai.timeout."
-    return f"{type(exc).__name__}: {exc}"
+        host, _ = network.api_host(cfg)
+        return _connection_message(host)
+    detail = network.redact_request_values(
+        str(exc), getattr(exc, "request", None), client, resolved=network.settings(cfg)
+    )
+    return f"{type(exc).__name__}: {detail}"
 
 
 # --------------------------------------------------------------------------- post-processing

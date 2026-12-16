@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import copy
 import os
+import re
 import stat
 import tempfile
 import tomllib
 from dataclasses import dataclass, field
+from itertools import takewhile
 from pathlib import Path
 from typing import Any
 
@@ -69,10 +71,9 @@ DEFAULTS: dict[str, Any] = {
         "ca_bundle": "",
         # Last resort, and a bad one: it makes the connection unauthenticated. Prefer ca_bundle.
         "verify_tls": True,
-        # Only for a self-hosted endpoint that asks for one (see relay/). Sent as the
-        # X-Relay-Token header, alongside — not instead of — your OpenAI key. TACHELES_RELAY_TOKEN
-        # overrides it. It opens your own relay and nothing else, so it is a far weaker credential
-        # than the API key, but the config file is still written 0600.
+        # "byok" uses the caller's OpenAI key. "managed" uses the relay owner's key.
+        "relay_mode": "byok",
+        # The self-hosted relay's X-Relay-Token. TACHELES_RELAY_TOKEN overrides it.
         "relay_token": "",
     },
     "local": {
@@ -516,6 +517,11 @@ def render_toml_value(value) -> str:
     """
     if isinstance(value, bool):
         return str(value).lower()
+    if isinstance(value, list):
+        return "[" + ", ".join(render_toml_value(item) for item in value) + "]"
+    if isinstance(value, dict):
+        entries = [f"{_toml_key(key)} = {render_toml_value(item)}" for key, item in value.items()]
+        return "{" + ", ".join(entries) + "}"
     if not isinstance(value, str):
         return str(value)
     # A literal string takes no escapes at all, so it can hold a path verbatim -- but it cannot
@@ -533,66 +539,72 @@ def render_toml_value(value) -> str:
     return f'"{escaped}"'
 
 
+def _toml_key(key: str) -> str:
+    return key if re.fullmatch(r"[A-Za-z0-9_-]+", key) else render_toml_value(key)
+
+
+def _render_toml(data: dict[str, Any], original: str) -> str:
+    """Serialize parsed TOML values when the layout-preserving writer is unavailable."""
+    root = []
+    tables = []
+    for key, value in data.items():
+        name = _toml_key(key)
+        if isinstance(value, dict):
+            lines = [f"[{name}]"]
+            lines.extend(f"{_toml_key(k)} = {render_toml_value(v)}" for k, v in value.items())
+            tables.append("\n".join(lines))
+        else:
+            root.append(f"{name} = {render_toml_value(value)}")
+    if root:
+        tables.insert(0, "\n".join(root))
+    header = "".join(
+        takewhile(
+            lambda line: not line.strip() or line.lstrip().startswith("#"),
+            original.splitlines(keepends=True),
+        )
+    )
+    if header and not header.endswith("\n"):
+        header += "\n"
+    return header + "\n\n".join(tables) + "\n"
+
+
 def set_value(section: str, key: str, value, path: Path | None = None) -> Path:
-    """Persist one setting into the user's config.toml, preserving the rest of the file.
-
-    Updates the key in place when present, otherwise appends it under its section (creating the
-    section if needed). Deliberately text-based so comments and layout survive.
-    """
-    p = path or config_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    text = p.read_text(encoding="utf-8") if p.exists() else ""
-    # Config can contain credentials. Keep this file private throughout the update.
-    return write_private(p, _replace_value(text, section, key, value))
+    """Persist one setting into the user's config.toml, preserving the other settings."""
+    return set_values({(section, key): value}, path)
 
 
-def set_values(values: dict[tuple[str, str], str | bool], path: Path) -> None:
-    """Write related settings together, leaving the previous file intact on failure."""
-    import tempfile
-
-    text = path.read_text(encoding="utf-8") if path.exists() else ""
-    for (section, key), value in values.items():
-        text = _replace_value(text, section, key, value)
+def set_values(values: dict[tuple[str, str], Any], path: Path | None = None) -> Path:
+    """Replace the config atomically, removing keys whose value is None."""
     try:
-        parsed = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
-        raise ConfigError(f"Could not update {path}. Use standard TOML section headers.") from None
-    if any(parsed.get(section, {}).get(key) != value for (section, key), value in values.items()):
-        raise ConfigError(f"Could not update the requested settings in {path}.")
-    secure_dir(path.parent)
-    fd, name = tempfile.mkstemp(dir=path.parent)
+        import tomlkit
+    except ImportError:
+        tomlkit = None
+
+    p = path or config_path()
+    target = p.resolve() if p.is_symlink() else p
+    try:
+        original = target.read_text(encoding="utf-8") if target.exists() else ""
+        doc = tomlkit.parse(original) if tomlkit else tomllib.loads(original)
+        for (section, key), value in values.items():
+            if value is None:
+                if section in doc:
+                    doc[section].pop(key, None)
+                continue
+            doc.setdefault(section, {})[key] = (
+                tomlkit.value(render_toml_value(value)) if tomlkit else value
+            )
+        text = doc.as_string() if tomlkit else _render_toml(doc, original)
+        tomllib.loads(text)
+    except (OSError, ValueError, TypeError) as exc:
+        raise ConfigError(f"Could not update TOML config {p}") from exc
+
+    secure_dir(target.parent)
+    fd, name = tempfile.mkstemp(dir=target.parent)
     draft = Path(name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
-        os.replace(draft, path)
+        os.replace(draft, target)
     finally:
         draft.unlink(missing_ok=True)
-
-
-def _replace_value(text: str, section: str, key: str, value) -> str:
-    import re
-
-    rendered = render_toml_value(value)
-
-    sec_re = re.compile(rf"^[ \t]*\[[ \t]*{re.escape(section)}[ \t]*\][ \t]*(?:\#.*)?$", re.M)
-    key_re = re.compile(rf"^(\s*{re.escape(key)}\s*=\s*).*$", re.M)
-
-    sec = sec_re.search(text)
-    if sec:
-        nxt = re.compile(r"^[ \t]*\[", re.M).search(text, sec.end())
-        end = nxt.start() if nxt else len(text)
-        block = text[sec.end() : end]
-        if key_re.search(block):
-            # A function, not a template string. re.sub reads backslashes in a replacement as
-            # escapes, so a Windows path went in as `\U...` and raised "bad escape \U" before it
-            # ever reached the file -- `tacheles config --set-ca-bundle C:\Users\...` died with a
-            # traceback from inside the regex engine.
-            block = key_re.sub(lambda m: m.group(1) + rendered, block, count=1)
-        else:
-            block = block.rstrip("\n") + f"\n{key} = {rendered}\n\n"
-        text = text[: sec.end()] + block + text[end:]
-    else:
-        text = text.rstrip("\n") + f"\n\n[{section}]\n{key} = {rendered}\n"
-
-    return text
+    return p

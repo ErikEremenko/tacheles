@@ -120,21 +120,17 @@ tacheles toggle -p coding      # use one for a single dictation
 
 ## Your own transcription endpoint
 
-Optional, and most people should skip it. [`relay/`](relay/README.md) is a small Cloudflare Worker
-you deploy yourself: one hostname of yours that your machines reach instead of OpenAI's, useful
-when a machine of yours is on an awkward network. **Every client keeps using its own OpenAI key** —
-the relay holds none, and forwards yours untouched — and access needs a token per device that you
-issue and can revoke.
+The [optional relay](../relay/README.md) is a self-hosted Cloudflare Worker. It uses a revocable
+token per device. In BYOK mode, each caller uses their own OpenAI API key. In managed mode, the
+operator invites users and pays for their requests with the operator's OpenAI key.
 
-> **No warranty, and no data kept.** A relay forwards transcription requests to OpenAI using the
-> caller's own API key. It does not store audio, transcripts or keys; only status, size and timing
-> are logged. Provided as is, without warranty — the operator is not responsible for content
-> passed through it, or for the caller's use of OpenAI. Users are responsible for complying with
-> OpenAI's terms and with the rules of the network and device they use.
+> The relay is provided as is, without warranty. It streams audio and transcripts without storing
+> them. Users are responsible for complying with OpenAI's terms and with the rules of the network
+> and device they use.
 
 There is no relay to sign up for: you run your own, or you do not use it. It is not a way around a
-network policy on a machine someone else manages — see [docs/NETWORK.md](docs/NETWORK.md) for a
-network that needs a proxy, and [docs/LOCAL.md](docs/LOCAL.md) for keeping the audio on the
+network policy on a machine someone else manages — see [NETWORK.md](NETWORK.md) for a
+network that needs a proxy, and [LOCAL.md](LOCAL.md) for keeping the audio on the
 machine entirely.
 
 ## Installing where binaries are blocked

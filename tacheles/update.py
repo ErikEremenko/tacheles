@@ -19,21 +19,29 @@ so an update check is exactly the thing that finds the limit already spent. The 
 from __future__ import annotations
 
 import contextlib
+import http.client
 import logging
 import os
+import platform
 import re
+import shutil
 import socket
 import subprocess
 import sys
+import tarfile
+import tempfile
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+import zlib
+from dataclasses import dataclass, replace
 from pathlib import Path
+from urllib.parse import quote, unquote, urlsplit
 
 from . import __version__
 
 REPO = "ErikEremenko/tacheles"
 LATEST_URL = f"https://github.com/{REPO}/releases/latest"
+DOWNLOAD_URL = f"https://github.com/{REPO}/releases/download"
 #: Long enough for a slow corporate proxy, short enough that `update` is not a hang.
 TIMEOUT = 20
 
@@ -69,7 +77,7 @@ def detect() -> Install:
     return Install(PIP, sys.executable)
 
 
-def tls_context(cfg=None):
+def tls_context(cfg=None, *, require_verification: bool = False):
     """An SSL context that trusts what the rest of tacheles trusts.
 
     A frozen build has no usable default certificate store. PyInstaller bundles the `ssl` module
@@ -92,7 +100,7 @@ def tls_context(cfg=None):
             from . import network as network_module
 
             resolved = network_module.settings(cfg)
-            if not resolved.verify:
+            if not resolved.verify and not require_verification:
                 unverified = ssl._create_unverified_context()  # noqa: SLF001
                 return unverified
             ca_bundle = resolved.ca_bundle
@@ -155,10 +163,43 @@ def _proxy_handler(cfg):
     return None
 
 
-def latest_version(
-    url: str = LATEST_URL, timeout: int = TIMEOUT, cfg=None, reason: list | None = None
-) -> str | None:
-    """The newest released version, from the redirect rather than the API.
+class _HTTPSRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urlsplit(newurl).scheme != "https":
+            raise OSError("the release download redirected away from verified HTTPS")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _release_opener(cfg, *handlers, require_verification: bool = False):
+    context = tls_context(cfg, require_verification=require_verification)
+    handlers = [*handlers, urllib.request.HTTPSHandler(context=context)]
+    if require_verification and not any(
+        isinstance(handler, urllib.request.HTTPRedirectHandler) for handler in handlers
+    ):
+        handlers.append(_HTTPSRedirect())
+    if (proxy := _proxy_handler(cfg)) is not None:
+        handlers.append(proxy)
+    return urllib.request.build_opener(*handlers)
+
+
+@dataclass(frozen=True)
+class Release:
+    tag: str
+
+    @property
+    def version(self) -> str:
+        return self.tag.removeprefix("v")
+
+
+def latest_release(
+    url: str = LATEST_URL,
+    timeout: int = TIMEOUT,
+    cfg=None,
+    reason: list | None = None,
+    *,
+    require_verification: bool = False,
+) -> Release | None:
+    """The newest release tag, from the redirect rather than the API.
 
     Returns None when it cannot be determined — offline, behind a proxy that blocks it, or no
     release yet. When `reason` is given, the failure is appended to it in words the user can act
@@ -174,10 +215,7 @@ def latest_version(
         def __init__(self, location: str):
             self.location = location
 
-    handlers = [_NoRedirect, urllib.request.HTTPSHandler(context=tls_context(cfg))]
-    if (proxy := _proxy_handler(cfg)) is not None:
-        handlers.append(proxy)
-    opener = urllib.request.build_opener(*handlers)
+    opener = _release_opener(cfg, _NoRedirect(), require_verification=require_verification)
     try:
         with opener.open(url, timeout=timeout) as response:
             final = response.geturl()
@@ -187,12 +225,21 @@ def latest_version(
         if reason is not None:
             reason.append(_explain(exc))
         return None
-    match = re.search(r"/releases/tag/v?([0-9][0-9A-Za-z.\-+]*)", final or "")
+    path = unquote(urlsplit(final or "").path)
+    match = re.search(r"/releases/tag/(v?[0-9][0-9A-Za-z.\-+]*)\Z", path)
     if match:
-        return match.group(1)
+        return Release(match.group(1))
     if reason is not None:
         reason.append(f"{url} did not redirect to a release tag (it went to {final!r})")
     return None
+
+
+def latest_version(
+    url: str = LATEST_URL, timeout: int = TIMEOUT, cfg=None, reason: list | None = None
+) -> str | None:
+    """The version of the newest release, without its tag prefix."""
+    release = latest_release(url, timeout, cfg, reason)
+    return release.version if release is not None else None
 
 
 def _explain(exc: BaseException) -> str:
@@ -247,9 +294,9 @@ def is_newer(candidate: str, current: str = __version__) -> bool:
 # --------------------------------------------------------------------------- doing it
 
 
-def _run(argv: list[str], timeout: int = 600) -> tuple[bool, str]:
+def _run(argv: list[str], timeout: int = 600, env=None) -> tuple[bool, str]:
     try:
-        done = subprocess.run(argv, capture_output=True, timeout=timeout, check=False)
+        done = subprocess.run(argv, capture_output=True, timeout=timeout, check=False, env=env)
     except (OSError, subprocess.SubprocessError) as exc:
         return False, str(exc)
     output = (done.stdout + done.stderr).decode("utf-8", "replace").strip()
@@ -267,6 +314,196 @@ def upgrade_command(install: Install, version: str) -> list[str]:
     return [sys.executable, "-m", "pip", "install", *user, "--upgrade", archive]
 
 
+def _frozen_asset(system: str) -> str:
+    if system == "Windows":
+        raise OSError("the running executable cannot be replaced safely on Windows")
+    if system != "Darwin":
+        raise OSError(
+            f"in-place updates for self-contained builds are only available on macOS ({system})"
+        )
+    machine = platform.machine().lower()
+    if machine == "arm64":
+        return "tacheles-macos-arm64"
+    raise OSError(f"the installer has no self-contained release for {system} {machine}")
+
+
+def _download_asset(opener, tag: str, asset: str, dest: Path) -> None:
+    try:
+        with (
+            opener.open(
+                f"{DOWNLOAD_URL}/{quote(tag, safe='')}/{asset}", timeout=TIMEOUT
+            ) as response,
+            dest.open("wb") as file,
+        ):
+            shutil.copyfileobj(response, file)
+            size = getattr(response, "headers", {}).get("Content-Length")
+            if size and file.tell() != int(size):
+                raise OSError(f"the download of {asset} ended before the complete file arrived")
+    except (http.client.HTTPException, ConnectionError) as exc:
+        raise OSError(f"the download of {asset} was interrupted") from exc
+
+
+def _unpack_bundle(archive: Path, dest: Path) -> None:
+    # PyInstaller bundles can contain relative symlinks. Keep their targets inside the bundle,
+    # including on Python 3.11 builds that predate tarfile's data filter.
+    dest.mkdir()
+    options = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
+    with tarfile.open(archive, "r:gz") as bundle:
+        for member in bundle:
+            path = dest / member.name
+            if Path(member.name).is_absolute() or not path.resolve().is_relative_to(dest):
+                raise OSError("the release archive contains a path outside the build directory")
+            if member.issym() or member.islnk():
+                root = path.parent if member.issym() else dest
+                target = Path(member.linkname)
+                if target.is_absolute() or not (root / target).resolve().is_relative_to(dest):
+                    raise OSError("the release archive contains a link outside the build directory")
+            elif not member.isfile() and not member.isdir():
+                raise OSError("the release archive contains an unsupported file type")
+            bundle.extract(member, dest, set_attrs=False, **options)
+            if member.isfile():
+                path.chmod(member.mode & 0o755)
+
+
+def _replace_bundle(staged: Path, app: Path) -> None:
+    import ctypes
+
+    rename_swap = 0x00000002  # RENAME_SWAP from the macOS SDK's sys/stdio.h
+    rename = ctypes.CDLL(None, use_errno=True).renamex_np
+    rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(os.fsencode(staged), os.fsencode(app), rename_swap) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+
+
+def _installer_app(install: Install) -> Path:
+    """Find the dedicated app directory and launcher created by install.sh."""
+    from .config import data_dir
+
+    exe = Path(install.executable).resolve(strict=True)
+    app = data_dir().resolve() / "app"
+    launcher = Path.home() / ".local/bin/tacheles"
+    if (
+        app.is_symlink()
+        or exe != app / "tacheles"
+        or not exe.is_file()
+        or not os.access(exe, os.X_OK)
+        or not launcher.is_symlink()
+        or launcher.resolve() != exe
+    ):
+        raise OSError("this build is outside the macOS installer's application layout")
+
+    # Older installs contain only the executable. Folder builds also have the runtime and
+    # optionally the bundled licence. Extra entries could be files the user wants to keep.
+    extras = {entry.name for entry in app.iterdir()} - {"tacheles"}
+    internal = app / "_internal"
+    license_file = app / "LICENSE"
+    if extras and (
+        extras - {"_internal", "LICENSE"}
+        or internal.is_symlink()
+        or not internal.is_dir()
+        or ("LICENSE" in extras and (license_file.is_symlink() or not license_file.is_file()))
+    ):
+        raise OSError("the application directory does not match the macOS installer layout")
+    return app
+
+
+def _install_frozen(
+    install: Install, system: str, release: Release, cfg, restart_after: bool
+) -> bool:
+    asset = _frozen_asset(system)
+
+    import fcntl
+
+    from .macos import agent
+
+    app = _installer_app(install)
+    # Keep staging on the target filesystem, and lock a directory that survives the swap.
+    parent = app.parent
+    lock = os.open(parent, os.O_RDONLY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        staging = Path(tempfile.mkdtemp(prefix=".tacheles-update-", dir=parent))
+        try:
+            candidate = _stage_frozen(asset, staging, release, cfg)
+            _installer_app(install)
+            if agent.is_running() and (not restart_after or not stop(agent)):
+                return False
+            # Keep a launch or a launchd restart from claiming the agent during the exchange.
+            with agent.lock_path().open("a+") as agent_lock:
+                try:
+                    fcntl.flock(agent_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return False
+                _replace_bundle(candidate, app)
+            return True
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+    finally:
+        os.close(lock)
+
+
+def _stage_frozen(asset: str, staging: Path, release: Release, cfg) -> Path:
+    opener = _release_opener(cfg, require_verification=True)
+    archive = staging / "release.tar.gz"
+    candidate = staging / "app"
+    try:
+        _download_asset(opener, release.tag, f"{asset}.tar.gz", archive)
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            raise
+        # Older macOS releases used one executable under this name, as in install.sh.
+        candidate.mkdir()
+        _download_asset(opener, release.tag, asset, candidate / "tacheles")
+    else:
+        _unpack_bundle(archive, candidate)
+    binary = candidate / "tacheles"
+    if binary.is_symlink() or not binary.is_file() or binary.stat().st_size == 0:
+        raise OSError("the release did not contain a tacheles executable")
+    binary.chmod(0o755)
+    env = {**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"}
+    worked, reported = _run([str(binary), "--version"], timeout=TIMEOUT, env=env)
+    if not worked or reported != f"tacheles {release.version}":
+        raise OSError(
+            f"the staged executable did not report the expected version {release.version}"
+        )
+    return candidate
+
+
+def _update_frozen(install: Install, release: Release, restart_after: bool, cfg) -> int:
+    system = platform.system()
+    try:
+        installed = _install_frozen(install, system, release, cfg, restart_after)
+    except (OSError, tarfile.TarError, zlib.error, EOFError, RuntimeError, ValueError) as exc:
+        print(f"\n  Could not replace the build in place: {_explain(exc)}")
+        print("  Run the installer again to update and keep your settings:")
+        if system == "Windows":
+            print(f"      irm https://raw.githubusercontent.com/{REPO}/main/install.ps1 | iex")
+        else:
+            print(
+                f"      curl -fsSL https://raw.githubusercontent.com/{REPO}/main/install.sh | bash"
+            )
+        return 0
+
+    if not installed:
+        print("  Update deferred. Quit tacheles from its menu-bar icon, then rerun the update.")
+        return 1
+
+    print(f"  installed {release.version}")
+    if restart_after:
+        argv = [install.executable]
+        if cfg is not None and cfg.source_path:
+            argv += ["--config", str(cfg.source_path.absolute())]
+        # Start from the new runtime instead of importing from a bundle that just moved.
+        env = {**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"}
+        worked, detail = _run([*argv, "restart"], timeout=30, env=env)
+        print(
+            f"\n  {detail or ('restarted' if worked else 'could not restart; run: tacheles restart')}"
+        )
+    return 0
+
+
 def run(check_only: bool = False, restart_after: bool = True, cfg=None) -> int:
     """Update to the newest release. Returns an exit code.
 
@@ -278,13 +515,16 @@ def run(check_only: bool = False, restart_after: bool = True, cfg=None) -> int:
     print(f"tacheles {__version__} — {install.describes}")
 
     why: list[str] = []
-    newest = latest_version(cfg=cfg, reason=why)
-    if newest is None:
+    release = latest_release(
+        cfg=cfg, reason=why, require_verification=install.kind == FROZEN and not check_only
+    )
+    if release is None:
         print("  could not find out what the newest version is:")
         for line in why or ["no reason was reported"]:
             print(f"    {line}")
         print("  `tacheles network --guide` lists the network settings and what each is for.")
         return 1
+    newest = release.version
     if not is_newer(newest):
         print(f"  already up to date (newest release is {newest})")
         return 0
@@ -295,16 +535,7 @@ def run(check_only: bool = False, restart_after: bool = True, cfg=None) -> int:
         return 0
 
     if install.kind == FROZEN:
-        print("")
-        print("  This is a self-contained build, so updating means running the installer again:")
-        if os.name == "nt":
-            print(f"      irm https://raw.githubusercontent.com/{REPO}/main/install.ps1 | iex")
-        else:
-            print(
-                f"      curl -fsSL https://raw.githubusercontent.com/{REPO}/main/install.sh | bash"
-            )
-        print("  It keeps your settings, and replaces the build in place.")
-        return 0
+        return _update_frozen(install, release, restart_after, cfg)
 
     argv = upgrade_command(install, newest)
     print(f"  running: {' '.join(argv)}")
@@ -352,7 +583,10 @@ def restart(cfg=None) -> tuple[bool, str]:
 
     from .config import load_config
 
-    cfg = cfg or load_config()
+    if cfg is None:
+        cfg = load_config()
+    if cfg.source_path is not None:
+        cfg = replace(cfg, source_path=cfg.source_path.absolute())
     was_running = agent.is_running()
     if was_running and not stop(agent):
         return False, "the running copy would not stop; quit it from its icon and run: tacheles run"

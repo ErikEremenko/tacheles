@@ -1,8 +1,11 @@
 from types import SimpleNamespace
+from unittest.mock import Mock
 
+import httpx2
+import openai
 import pytest
 
-from tacheles import config, transcribe
+from tacheles import config, network, transcribe
 
 
 def _keyring_label() -> str:
@@ -11,6 +14,34 @@ def _keyring_label() -> str:
 
     credentials = host.module("credentials")
     return credentials.LABEL if credentials is not None else "gnome-keyring"
+
+
+@pytest.mark.parametrize(
+    ("base_url", "endpoint", "error"),
+    [
+        ("", "api.openai.com", openai.APIConnectionError),
+        ("https://relay.example.com/v1", "relay.example.com", openai.APIConnectionError),
+        ("https://custom.example.com/v1", "custom.example.com", openai.APITimeoutError),
+        (
+            "https://api.openai.com.relay.example.com/v1",
+            "api.openai.com.relay.example.com",
+            openai.APIConnectionError,
+        ),
+    ],
+)
+def test_dictation_connection_error_names_the_endpoint(tmp_path, base_url, endpoint, error):
+    cfg = config.load_config()
+    cfg.openai["base_url"] = base_url
+    wav = tmp_path / "recording.wav"
+    wav.write_bytes(b"audio")
+
+    def offline(**_):
+        raise error(request=httpx2.Request("POST", base_url or "https://api.openai.com"))
+
+    client = SimpleNamespace(audio=SimpleNamespace(transcriptions=SimpleNamespace(create=offline)))
+    with pytest.raises(transcribe.TranscribeError) as failed:
+        transcribe.transcribe_file(client, wav, cfg, _profile())
+    assert str(failed.value) == f"Could not reach {endpoint} — check your network."
 
 
 def _profile(**kw):
@@ -250,6 +281,75 @@ def test_local_client_points_at_the_configured_server(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     client = transcribe.get_client(cfg)  # must not raise MissingCredentials
     assert "9999" in str(client.base_url)
+
+
+@pytest.mark.parametrize(
+    ("backend", "relay_mode", "cloud_url", "endpoint", "authorization", "relay_token"),
+    [
+        ("local", "managed", "", "https://local.example.com/v1", "Bearer fixture-local", None),
+        ("openai", "byok", "", "https://api.openai.com/v1", "Bearer fixture-personal", None),
+        (
+            "openai",
+            "byok",
+            "https://relay.example.com/v1",
+            "https://relay.example.com/v1",
+            "Bearer fixture-personal",
+            "fixture-byok",
+        ),
+        (
+            "openai",
+            "managed",
+            "https://relay.example.com/v1",
+            "https://relay.example.com/v2",
+            None,
+            "fixture-managed",
+        ),
+    ],
+    ids=["plain-local", "direct", "relay-byok", "relay-managed"],
+)
+def test_backend_precedence(
+    monkeypatch, tmp_path, backend, relay_mode, cloud_url, endpoint, authorization, relay_token
+):
+    cfg = config.load_config()
+    cfg.data["transcription"]["backend"] = backend
+    cfg.data["local"].update(base_url="https://local.example.com/v1", api_key="fixture-local")
+    cfg.data["network"].update(
+        relay_mode=relay_mode,
+        relay_token="fixture-byok" if relay_mode == "byok" and cloud_url else "",
+        managed_relay_token_origin="https://relay.example.com",
+        managed_relay_token="fixture-managed",
+    )
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    if relay_mode == "byok" and cloud_url:
+        monkeypatch.setenv("OPENAI_BASE_URL", cloud_url)
+    else:
+        cfg.openai["base_url"] = cloud_url
+    monkeypatch.delenv("TACHELES_RELAY_TOKEN", raising=False)
+    monkeypatch.setattr(network, "relay_token_from_keyring", lambda **kwargs: None)
+    lookup = Mock(return_value=("fixture-personal", "test"))
+    monkeypatch.setattr(transcribe, "find_api_key", lookup)
+    monkeypatch.setattr(transcribe, "_CLIENT_CACHE", {})
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return httpx2.Response(200, json={"text": "hello"})
+
+    monkeypatch.setattr(
+        network,
+        "http_client",
+        lambda cfg, timeout: httpx2.Client(transport=httpx2.MockTransport(respond)),
+    )
+    wav = tmp_path / "clip.wav"
+    wav.write_bytes(b"audio")
+    with transcribe.get_client(cfg) as client:
+        assert transcribe.transcribe_file(client, wav, cfg, _profile()).text == "hello"
+
+    (request,) = requests
+    assert str(request.url) == f"{endpoint}/audio/transcriptions"
+    assert request.headers.get("authorization") == authorization
+    assert request.headers.get(network.RELAY_HEADER) == relay_token
+    assert lookup.called is (backend == "openai" and relay_mode == "byok")
 
 
 def test_loopback_client_never_routes_audio_through_proxy_or_redirect(monkeypatch):

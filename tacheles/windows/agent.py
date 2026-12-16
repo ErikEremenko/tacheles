@@ -496,7 +496,7 @@ class Agent:
             "started; hotkeys: %s",
             ", ".join(f"{n}={hotkeys.describe(t)}" for n, t in self.matcher_texts().items()),
         )
-        if not transcribe.using_local(self.cfg) and not transcribe.find_api_key(self.cfg)[0]:
+        if transcribe.needs_openai_key(self.cfg) and not transcribe.find_api_key(self.cfg)[0]:
             self.notifier.info("No OpenAI API key", "Run `tacheles setup` in a terminal.")
 
         self.tray.run(on_ready=lambda: self.tray.show("idle", self.tray.idle_text))

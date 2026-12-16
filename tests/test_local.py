@@ -129,6 +129,9 @@ def test_dictation_upload_requires_managed_connection(
         monkeypatch.delenv("XDG_DATA_HOME")
         monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
     cfg = config.load_config()
+    cfg.data["network"]["relay_mode"] = "managed"
+    cfg.openai["base_url"] = "https://relay.example.com/v2"
+    monkeypatch.setattr(transcribe, "find_api_key", Mock(side_effect=AssertionError))
     cfg.data["audio"]["boost_quiet"] = False
     cfg.data["general"]["history"] = False
     recording = tmp_path / "dictation.wav"

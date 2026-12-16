@@ -16,7 +16,7 @@ import os
 import sys
 from collections.abc import Callable
 
-from .. import transcribe
+from .. import network, transcribe
 from ..config import Config
 
 OK, WARN, BAD = "✓", "!", "✗"
@@ -41,12 +41,13 @@ def verify_key(cfg: Config, key: str) -> tuple[str, str]:
             # models; resolve_model copes with that, so it is not a reason to refuse it.
             return "ok", "accepted (a restricted key: it may not list models, which is fine)"
         if isinstance(cause, openai.APIConnectionError):
+            endpoint, _ = network.api_host(cfg)
             return "unreachable", (
-                "Could not reach api.openai.com from this machine. Run `tacheles network` — it "
+                f"Could not reach {endpoint} from this machine. Run `tacheles network` — it "
                 "checks DNS, the port and the certificate separately and says which one is the "
                 "problem. Do not just export HTTPS_PROXY: the background app does not inherit it."
             )
-        return "unreachable", f"OpenAI answered with an error: {cause or exc}"
+        return "unreachable", str(exc)
     return "ok", f"works, {len(models)} transcription models available"
 
 
@@ -102,6 +103,8 @@ def run(
     print("tacheles setup\n")
     if transcribe.using_local(cfg):
         print(f"  {OK} the local backend is configured, so no OpenAI key is needed")
+    elif network.using_managed_relay(cfg):
+        print(f"  {OK} {network.MANAGED_RELAY_NOTICE}")
     elif env := os.environ.get("OPENAI_API_KEY"):
         print(f"  {OK} OPENAI_API_KEY is set in your environment and is used before any stored")
         print(f"    key, so nothing is stored. Unset it to use {env_hint} instead.")

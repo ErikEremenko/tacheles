@@ -6,7 +6,7 @@ import os
 import shutil
 
 from . import audio, correct, history, host, keys, network, output, timing, transcribe
-from .config import Config, config_path, list_profiles, resolve_profile, runtime_dir
+from .config import Config, ConfigError, config_path, list_profiles, resolve_profile, runtime_dir
 
 OK, WARN, BAD = "✓", "!", "✗"
 
@@ -39,6 +39,22 @@ def _probe_local(cfg: Config) -> tuple[bool, str]:
 
 def _line(mark: str, label: str, detail: str = "") -> str:
     return f"  {mark} {label}" + (f" — {detail}" if detail else "")
+
+
+def _api_failure_lines(cfg: Config, exc: BaseException, client) -> list[str]:
+    endpoint, _ = network.api_host(cfg)
+    if detail := network.http_error(exc, cfg, client):
+        return [_line(BAD, endpoint, detail)]
+    detail = network.redact_request_values(
+        str(exc), getattr(exc, "request", None), client, resolved=network.settings(cfg)
+    )
+    if isinstance(exc, (ConfigError, transcribe.MissingCredentials)):
+        return [_line(BAD, endpoint, detail)]
+    target = "the API" if endpoint == network.OPENAI_HOST else endpoint
+    return [
+        _line(BAD, f"could not reach {target}", detail[:120]),
+        _line(BAD, "next step", network.diagnose(exc, cfg)),
+    ]
 
 
 def run(cfg: Config) -> int:
@@ -148,6 +164,7 @@ def run(cfg: Config) -> int:
 
     out.append("")
     out.append("Transcription backend")
+    endpoint, _ = network.api_host(cfg)
     if transcribe.using_local(cfg):
         url = cfg.data.get("local", {}).get("base_url", "")
         out.append(_line(OK, "local", f"{url} — audio never leaves this machine"))
@@ -158,13 +175,16 @@ def run(cfg: Config) -> int:
             problems += 1
             out.append(_line(BAD, "server unreachable", why))
     else:
-        out.append(_line(OK, "OpenAI", "audio is uploaded to api.openai.com"))
+        out.append(_line(OK, "OpenAI", f"audio is uploaded to {endpoint}"))
 
     out.append("")
     out.append("Credentials")
     if transcribe.using_local(cfg):
         out.append(_line(OK, "not needed", "the local backend does not use an API key"))
         key = "local"
+    elif network.using_managed_relay(cfg):
+        out.append(_line(OK, network.MANAGED_RELAY_NOTICE))
+        key = None
     else:
         key, origin = transcribe.find_api_key(cfg)
         if key:
@@ -177,12 +197,14 @@ def run(cfg: Config) -> int:
     out.append("Model")
     if transcribe.using_local(cfg):
         out.append(_line(OK, f"will use {transcribe.local_model(cfg)}"))
-    elif key:
+    elif key or network.using_managed_relay(cfg):
+        client = None
         try:
             client = transcribe.get_client(cfg)
-            models = transcribe.transcription_models(client)
-            chosen = transcribe.resolve_model(
-                client, cfg.openai.get("model"), list(cfg.openai.get("fallback_models", []))
+            available = transcribe.list_available_models(client)
+            models = transcribe.filter_transcription_models(available)
+            chosen = transcribe.choose_model(
+                available, cfg.openai.get("model"), list(cfg.openai.get("fallback_models", []))
             )
             out.append(_line(OK, f"will use {chosen}"))
             caps = sorted(transcribe.caps_for(chosen))
@@ -193,8 +215,7 @@ def run(cfg: Config) -> int:
                 )
         except Exception as exc:  # noqa: BLE001
             problems += 1
-            out.append(_line(BAD, "could not reach the API", str(exc)[:120]))
-            out.append(_line(BAD, "next step", network.diagnose(exc, cfg)))
+            out.extend(_api_failure_lines(cfg, exc, client))
     else:
         out.append(_line(WARN, "skipped", "no API key to check with"))
 

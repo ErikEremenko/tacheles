@@ -21,10 +21,13 @@ outright rather than proxied, no setting here changes that: see docs/NETWORK.md.
 from __future__ import annotations
 
 import os
+import re
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import unquote, urlparse, urlsplit
 
-from .config import Config
+from .config import Config, ConfigError
 
 #: The environment variables httpx honours by itself, in the order it prefers them.
 PROXY_VARS = ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
@@ -36,9 +39,12 @@ CA_VARS = ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE")
 #: that audio does not leave the machine.
 ALWAYS_DIRECT = ("localhost", "127.0.0.1", "::1", "0.0.0.0")
 
-#: The header a self-hosted relay uses to gate access. Deliberately not Authorization, which
-#: carries the user's own OpenAI key and is forwarded upstream untouched.
+#: The header a self-hosted relay uses to gate access in either mode.
 RELAY_HEADER = "X-Relay-Token"
+MANAGED_RELAY_NOTICE = "managed relay: the relay owner's key is used"
+MANAGED_TOKEN_SECTION = "managed_relay_tokens"
+OPENAI_HOST = "api.openai.com"
+_PROXY_DEFAULT_PORTS = {"http": 80, "https": 443, "socks5": 1080, "socks5h": 1080}
 
 
 @dataclass(frozen=True)
@@ -95,6 +101,21 @@ def redact_url(url: str) -> str:
     return f"{scheme}://{masked}" if separator else masked
 
 
+def _endpoint_address(url: str) -> str:
+    """Display the endpoint address without any URL credentials."""
+    try:
+        parsed = urlparse(url)
+        host, port = parsed.hostname, parsed.port
+    except ValueError:
+        return "invalid endpoint address"
+    if not parsed.scheme or not host:
+        return "invalid endpoint address"
+    if ":" in host:
+        host = f"[{host}]"
+    address = f"{parsed.scheme}://{host}"
+    return address if port is None else f"{address}:{port}"
+
+
 #: Settings whose value is a credential, matched by shape rather than by a list. A list has to be
 #: remembered when a setting is added, and this whole bug is what forgetting looks like.
 SECRET_NAME_PARTS = ("token", "password", "secret", "api_key", "apikey", "passwd")
@@ -115,7 +136,9 @@ def redact_config(data: dict) -> dict:
     """
     out: dict = {}
     for key, value in data.items():
-        if isinstance(value, dict):
+        if key == MANAGED_TOKEN_SECTION and value:
+            out[key] = "***"
+        elif isinstance(value, dict):
             out[key] = redact_config(value)
         elif isinstance(value, str) and value and looks_secret(str(key)):
             out[key] = "***"
@@ -132,6 +155,8 @@ def settings(cfg: Config) -> Settings:
     The config wins because it is the only one the background app can rely on seeing. The
     environment is still read so that a machine already set up for a proxy needs no new config.
     """
+    from .transcribe import using_local
+
     network = cfg.data.get("network", {})
 
     proxy = str(network.get("proxy") or "").strip()
@@ -152,9 +177,11 @@ def settings(cfg: Config) -> Settings:
     if ca and not Path(ca).expanduser().is_file():
         ca, ca_origin = "", ""  # a path that is not there would fail every request
 
-    # Environment first (a one-off override), then the keychain, then the config file.
     relay, relay_origin = "", ""
-    if env_relay := os.environ.get("TACHELES_RELAY_TOKEN", "").strip():
+    if using_managed_relay(cfg):
+        if not using_local(cfg):
+            relay, relay_origin = _managed_token(cfg)
+    elif env_relay := os.environ.get("TACHELES_RELAY_TOKEN", "").strip():
         relay, relay_origin = env_relay, "$TACHELES_RELAY_TOKEN"
     elif stored := relay_token_from_keyring():
         relay, relay_origin = stored, "the OS keychain"
@@ -176,17 +203,40 @@ def settings(cfg: Config) -> Settings:
 _RELAY_KEYRING_ATTRS = ("service", "tacheles", "key", "relay")
 
 
-def relay_token_from_keyring() -> str | None:
-    """The relay token out of the OS keychain, or None.
+def _managed_token(cfg: Config) -> tuple[str, str]:
+    try:
+        origin = managed_relay_origin(str(cfg.openai.get("base_url") or ""))
+    except ConfigError:
+        return "", ""
+    tokens = cfg.data.get(MANAGED_TOKEN_SECTION, {})
+    if origin in tokens:
+        # An empty entry masks an inaccessible keychain token after a clear.
+        token = str(tokens[origin] or "").strip()
+        return (token, f"[{MANAGED_TOKEN_SECTION}]") if token else ("", "")
+    section = cfg.data["network"]
+    if section.get("managed_relay_token_origin") == origin:
+        # Older configs stored a single origin alongside its token or clear marker.
+        token = str(section.get("managed_relay_token") or "").strip()
+        return (token, "[network] managed_relay_token") if token else ("", "")
+    token = relay_token_from_keyring(origin=origin)
+    return (token, "the OS keychain") if token else ("", "")
 
-    Preferred over the config file because it is a credential, even if a weak one: it opens one
-    person's relay and reaches nothing at OpenAI. The config file is written 0600 and remains a
-    perfectly reasonable place for it on a machine with no keyring at all.
-    """
+
+def _relay_keyring_attrs(origin: str) -> tuple[str, ...]:
+    if origin:
+        # Secret Service lookups match a subset of attributes. Use a distinct key so a BYOK
+        # lookup cannot match a managed entry.
+        return ("service", "tacheles", "key", "managed-relay", "origin", origin)
+    return _RELAY_KEYRING_ATTRS
+
+
+def relay_token_from_keyring(*, origin: str = "") -> str | None:
+    """Read the BYOK slot or the managed slot for the supplied origin."""
     from . import host
 
     if (credentials := host.module("credentials")) is not None:
-        return credentials.STORE.get_key(account=credentials.RELAY_USERNAME)
+        account = f"managed-relay:{origin}" if origin else credentials.RELAY_USERNAME
+        return credentials.STORE.get_key(account=account)
 
     import shutil
     import subprocess
@@ -195,7 +245,7 @@ def relay_token_from_keyring() -> str | None:
         return None
     try:
         out = subprocess.run(
-            ["secret-tool", "lookup", *_RELAY_KEYRING_ATTRS],
+            ["secret-tool", "lookup", *_relay_keyring_attrs(origin)],
             capture_output=True,
             timeout=10,
             check=False,
@@ -205,13 +255,16 @@ def relay_token_from_keyring() -> str | None:
     return out.stdout.decode("utf-8", "replace").strip() or None
 
 
-def store_relay_token(token: str) -> bool:
-    """Put the relay token in the OS keychain. False when there is none to put it in."""
+def store_relay_token(token: str, *, origin: str = "") -> bool:
+    """Store a relay token in the keychain, or delete a managed token when empty."""
     from . import host
 
     if (credentials := host.module("credentials")) is not None:
+        account = f"managed-relay:{origin}" if origin else credentials.RELAY_USERNAME
+        if origin and not token:
+            return credentials.STORE.delete_key(account=account)
         try:
-            credentials.STORE.store_key(token, account=credentials.RELAY_USERNAME)
+            credentials.STORE.store_key(token, account=account)
         except credentials.CredentialError:
             return False
         return True
@@ -221,9 +274,15 @@ def store_relay_token(token: str) -> bool:
 
     if not shutil.which("secret-tool"):
         return False
+    attrs = _relay_keyring_attrs(origin)
+    cmd = (
+        ["secret-tool", "clear", *attrs]
+        if origin and not token
+        else ["secret-tool", "store", "--label=tacheles relay token", *attrs]
+    )
     try:
         done = subprocess.run(
-            ["secret-tool", "store", "--label=tacheles relay token", *_RELAY_KEYRING_ATTRS],
+            cmd,
             input=token.encode("utf-8"),
             capture_output=True,
             timeout=15,
@@ -260,11 +319,7 @@ def bypasses_proxy(host: str) -> bool:
 
 
 def relay_headers(cfg: Config) -> dict[str, str]:
-    """The extra header a self-hosted relay needs, or nothing.
-
-    Sent alongside the OpenAI key, never instead of it: a relay built the way relay/ is holds no
-    key of its own and forwards the user's, so both have to travel.
-    """
+    """The access header a self-hosted relay needs, or an empty dict."""
     token = settings(cfg).relay_token
     return {RELAY_HEADER: token} if token else {}
 
@@ -290,7 +345,7 @@ def http_client(cfg: Config, timeout: float):
     direct = bypasses_proxy(host)
     # Only a config proxy is ours to apply; an environment one is httpx's to resolve.
     proxy = resolved.proxy if resolved.proxy_origin == "[network] proxy" and not direct else ""
-    if not proxy and not resolved.ca_bundle and resolved.verify:
+    if not proxy and not resolved.ca_bundle and resolved.verify and not using_managed_relay(cfg):
         return None
     try:
         import httpx2 as httpx
@@ -323,13 +378,27 @@ def guide_lines(cfg: Config, brief: bool = False) -> list[str]:
     a terminal ends up in a scrollback buffer and a screen recording.
     """
     resolved = settings(cfg)
-    base_url = str(cfg.data.get("openai", {}).get("base_url") or "").strip()
+    base_url = openai_base_url(cfg)
     out: list[str] = ["How tacheles reaches the transcription API", ""]
 
     out.append("  A company proxy - everything goes through a proxy server on this network.")
     out.append("      tacheles network --set-proxy http://proxy.example.com:8080")
     if resolved.proxy:
         out.append(f"      now: {redact_url(resolved.proxy)} (from {resolved.proxy_origin})")
+        if resolved.proxy_origin == "[network] proxy":
+            with suppress(ValueError):
+                relay, proxy = urlparse(base_url), urlparse(resolved.proxy)
+                if relay.hostname not in (None, OPENAI_HOST) and proxy.hostname == relay.hostname:
+                    relay_port = relay.port or (80 if relay.scheme == "http" else 443)
+                    proxy_port = proxy.port or _PROXY_DEFAULT_PORTS.get(proxy.scheme)
+                    if proxy_port == relay_port:
+                        out.append(
+                            "      Warning: possible misconfiguration. Proxy and relay share a host and port."
+                        )
+                        out.append(
+                            "      If you used the relay address as the proxy, clear it with:"
+                        )
+                        out.append('      tacheles network --set-proxy ""')
     else:
         out.append("      now: not set")
     out.append("")
@@ -343,16 +412,20 @@ def guide_lines(cfg: Config, brief: bool = False) -> list[str]:
         out.append("      now: not set")
     out.append("")
 
-    out.append("  A relay - an endpoint of your own that forwards to OpenAI, for a network where")
-    out.append(
-        "  no proxy reaches it. It holds no key of its own: yours is sent through it, so the"
-    )
-    out.append("  account and the billing stay yours. On a managed network, check first that this")
-    out.append("  is something you are allowed to use.")
+    out.append("  A relay - a self-hosted endpoint that forwards transcription requests to OpenAI.")
+    out.append("  In BYOK mode it holds no key of its own and forwards yours, so the account and")
+    out.append("  billing stay yours.")
+    out.append("  In managed mode the operator invites users and pays for their requests.")
+    out.append("  On a managed network, check that this is something you are allowed to use.")
     out.append("      tacheles network --set-relay https://relay.example.com/v1")
+    out.append("      tacheles network --set-relay https://relay.example.com/v2 --managed")
+    if using_managed_relay(cfg):
+        out.append(f"      {MANAGED_RELAY_NOTICE}")
     if base_url:
         token = "a token is stored" if resolved.relay_token else "no token stored"
-        out.append(f"      now: {base_url} ({token})")
+        out.append(f"      now: {_endpoint_address(base_url)} ({token})")
+    elif using_managed_relay(cfg):
+        out.append("      now: no managed relay URL set")
     else:
         out.append("      now: not set - talking to api.openai.com directly")
 
@@ -451,18 +524,82 @@ def apply(cfg: Config) -> dict[str, str]:
 
 def using_relay(cfg: Config) -> bool:
     """Whether requests go somewhere other than OpenAI's own API."""
-    base = str(cfg.openai.get("base_url") or "").strip()
-    return bool(base) and "api.openai.com" not in base
+    return urlparse(openai_base_url(cfg)).hostname not in (None, OPENAI_HOST)
+
+
+def openai_base_url(cfg: Config) -> str:
+    """The configured endpoint, with the SDK's environment fallback in BYOK mode."""
+    base = cfg.get("openai", "base_url")
+    if not base and not using_managed_relay(cfg):
+        base = os.environ.get("OPENAI_BASE_URL")
+    return str(base or "").strip()
+
+
+def using_managed_relay(cfg: Config) -> bool:
+    return cfg.get("network", "relay_mode") == "managed"
+
+
+def managed_base_url(url: str, *, verify_tls: bool = True) -> str:
+    """Resolve the managed endpoint from an explicit relay URL."""
+    hint = "Set a managed relay URL with `tacheles network --set-relay URL --managed`."
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError as exc:
+        raise ConfigError(hint) from exc
+    if (
+        parts.scheme not in ("http", "https")
+        or not parts.hostname
+        or parts.username is not None
+        or parts.query
+        or parts.fragment
+        or port == 0
+    ):
+        raise ConfigError(hint)
+    if parts.hostname not in ("localhost", "127.0.0.1"):
+        if parts.scheme == "http":
+            raise ConfigError(
+                "Managed relays require HTTPS. HTTP is allowed for localhost and 127.0.0.1."
+            )
+        if not verify_tls:
+            raise ConfigError(
+                "Remote managed relays require certificate verification. "
+                "Set [network] verify_tls = true and use ca_bundle for a private CA."
+            )
+    path = parts.path.rstrip("/")
+    if path.endswith(("/v1", "/v2")):
+        path = path[:-3]
+    return parts._replace(path=f"{path}/v2").geturl()
+
+
+def managed_relay_origin(url: str) -> str:
+    """Normalize the origin the HTTP client will actually connect to."""
+    from httpx2 import URL, InvalidURL
+
+    try:
+        return str(URL(managed_base_url(url)).copy_with(raw_path=b""))
+    except InvalidURL as exc:
+        raise ConfigError(
+            "Invalid managed relay URL. Set it with `tacheles network --set-relay`."
+        ) from exc
 
 
 def endpoint_line(cfg: Config) -> str:
     """One line naming where requests go, for `doctor`."""
+    from .transcribe import using_local
+
     host, port = api_host(cfg)
-    if not using_relay(cfg):
+    if using_local(cfg):
+        return f"{host}:{port} (local backend)"
+    managed = using_managed_relay(cfg)
+    if managed and not port:
+        return "managed relay (set its URL with `tacheles network --set-relay URL --managed`)"
+    if not managed and host == OPENAI_HOST:
         return f"{host} (OpenAI directly)"
     resolved = settings(cfg)
     gate = "with an access token" if resolved.relay_token else "with no access token set"
-    return f"{host}:{port} (self-hosted endpoint, {gate})"
+    kind = "managed relay" if managed else "self-hosted endpoint"
+    return f"{host}:{port} ({kind}, {gate})"
 
 
 def diagnose(exc: BaseException, cfg: Config) -> str:
@@ -472,11 +609,18 @@ def diagnose(exc: BaseException, cfg: Config) -> str:
     machine behind a corporate proxy is a dead end and "a proxy is configured but refused the
     connection" is not.
     """
-    text = f"{exc}".lower()
+    if detail := http_error(exc, cfg):
+        return detail
+    text = f"{exc} {exc.__cause__ or ''}".lower()
     resolved = settings(cfg)
+    host, _ = api_host(cfg)
     # A 401 means two different things depending on who answered it, and the difference is the
     # whole of the fix: a relay rejects its own access token, OpenAI rejects your API key.
-    if using_relay(cfg) and ("401" in text or "unauthorized" in text or "relay token" in text):
+    if (
+        not using_managed_relay(cfg)
+        and using_relay(cfg)
+        and ("401" in text or "unauthorized" in text or "relay token" in text)
+    ):
         if "relay token" in text or not resolved.relay_token:
             return (
                 "the endpoint refused the access token. Set it with "
@@ -504,8 +648,9 @@ def diagnose(exc: BaseException, cfg: Config) -> str:
             f"(set in {resolved.proxy_origin}); check the address, and whether it needs "
             "credentials."
         )
+    endpoint = "the API" if host == OPENAI_HOST else host
     return (
-        "could not reach the API. If this network uses a proxy, set [network] proxy with "
+        f"could not reach {endpoint}. If this network uses a proxy, set [network] proxy with "
         "`tacheles config edit` — exporting HTTPS_PROXY in a shell does not reach the background "
         "app. See docs/NETWORK.md."
     )
@@ -516,15 +661,137 @@ def diagnose(exc: BaseException, cfg: Config) -> str:
 
 def api_host(cfg: Config) -> tuple[str, int]:
     """The host and port tacheles will actually talk to, following base_url if one is set."""
-    from urllib.parse import urlparse
-
-    if cfg.data.get("local", {}) and str(cfg.general.get("backend", "")).lower() == "local":
-        url = str(cfg.data.get("local", {}).get("base_url") or "")
+    if str(cfg.get("transcription", "backend")).lower() == "local":
+        url = str(cfg.get("local", "base_url") or "http://127.0.0.1:8080/v1")
     else:
-        url = str(cfg.openai.get("base_url") or "") or "https://api.openai.com/v1"
+        url = openai_base_url(cfg)
+        if using_managed_relay(cfg):
+            try:
+                url = managed_base_url(url)
+            except ConfigError:
+                return "managed relay", 0
     parsed = urlparse(url)
     port = parsed.port or (80 if parsed.scheme == "http" else 443)
-    return parsed.hostname or "api.openai.com", port
+    return parsed.hostname or OPENAI_HOST, port
+
+
+def redact_request_values(
+    text: str, request, client=None, *, resolved: Settings | None = None
+) -> str:
+    """Keep credentials echoed by the server out of displayed errors."""
+    headers = getattr(request, "headers", {})
+    authorization = headers.get("Authorization", "")
+    _, _, key = authorization.partition(" ")
+    # The SDK can strip Authorization from the failed response's request.
+    credentials = (authorization, key, headers.get(RELAY_HEADER), getattr(client, "api_key", None))
+    if resolved is not None:
+        credentials += (resolved.relay_token,)
+        with suppress(ValueError):
+            password = urlparse(resolved.proxy).password or ""
+            credentials += (password, unquote(password))
+    for secret in sorted(
+        {s for s in credentials if isinstance(s, str) and s}, key=len, reverse=True
+    ):
+        text = text.replace(secret, "***")
+    return "".join(char for char in text if char.isprintable() or char in "\n\t")
+
+
+_OPENAI_REQUEST_ID = re.compile(r"req_[0-9a-f]{32}", re.I)
+
+
+def _http_error_message(body: dict, error, response) -> str:
+    detail = body.get("detail")
+    if isinstance(detail, list):
+        detail = "; ".join(
+            item["msg"]
+            for item in detail
+            if isinstance(item, dict) and isinstance(item.get("msg"), str)
+        )
+    message = error.get("message") if isinstance(error, dict) else error
+    for candidate in (message, body.get("message"), detail):
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate
+    return response.text
+
+
+def _managed_http_advice(status: int, origin: str, message: str) -> str:
+    """Use the same response evidence for managed advice as for naming the origin."""
+    if origin == "OpenAI" and status in (401, 403, 429):
+        return "Ask the relay operator to check the owner's OpenAI key and limits."
+    if origin != "your relay":
+        return ""
+    text = message.lower()
+    if (status == 401 and "relay token" in text) or (
+        status == 403 and "not enabled for managed mode" in text
+    ):
+        return "Ask the relay operator for a managed token, then set it with `tacheles network --set-relay-token`."
+    if status == 503 and ("no managed key" in text or "could not check its request limits" in text):
+        return "Managed mode is unavailable. Ask the relay operator to check its configuration."
+    if status == 429 and "allowance" in text:
+        return "Wait for the managed relay's request allowance to reset."
+    if status in (401, 403) and "rejected the managed key" in text:
+        return "Ask the relay operator to check the owner's OpenAI key."
+    return ""
+
+
+def http_error(exc: BaseException, cfg: Config, client=None) -> str | None:
+    """Describe the origin indicated by the API error envelope and response headers."""
+    from .transcribe import using_local
+
+    response = getattr(exc, "response", None)
+    if response is None and exc.__cause__ is not None:
+        response = getattr(exc.__cause__, "response", None)
+    if response is None:
+        return None
+
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    fields = body if isinstance(body, dict) else {}
+    error = fields.get("error")
+    error_type = error.get("type") if isinstance(error, dict) else None
+
+    headers = response.headers
+    detail = f"HTTP {response.status_code}"
+    origin = ""
+    if error_type == "relay_error":
+        origin = "your relay"
+    elif (
+        isinstance(error_type, str)
+        and error_type
+        and isinstance(error.get("message"), str)
+        and (
+            _OPENAI_REQUEST_ID.fullmatch(headers.get("x-request-id", ""))
+            or any(name.lower().startswith("openai-") and value for name, value in headers.items())
+        )
+    ):
+        origin = "OpenAI"
+    if origin:
+        detail += f" from {origin}"
+    else:
+        host, _ = api_host(cfg)
+        detail += (
+            f" — something between this machine and {host} answered "
+            "(could be a company proxy or filter, or the endpoint itself)."
+        )
+    resolved = settings(cfg)
+    message = _http_error_message(fields, error, response)
+    safe_message = redact_request_values(message, response.request, client, resolved=resolved)
+    safe_message = " ".join(safe_message.split())
+    if safe_message:
+        excerpt = safe_message[:240] + ("…" if len(safe_message) > 240 else "")
+        detail = f'{detail.rstrip(".")}. Response said "{excerpt}".'
+    if server := headers.get("server"):
+        safe_server = redact_request_values(server, response.request, client, resolved=resolved)
+        detail += f' (server "{safe_server}")'
+    if (
+        using_managed_relay(cfg)
+        and not using_local(cfg)
+        and (advice := _managed_http_advice(response.status_code, origin, message))
+    ):
+        detail = f"{detail} {advice}"
+    return detail
 
 
 def resolve_host(host: str) -> tuple[bool, str]:
