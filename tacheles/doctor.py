@@ -156,6 +156,9 @@ def run(cfg: Config) -> int:
     if transcribe.using_local(cfg):
         out.append(_line(OK, "not needed", "the local backend does not use an API key"))
         key = "local"
+    elif network.using_managed_relay(cfg):
+        out.append(_line(OK, network.MANAGED_RELAY_NOTICE))
+        key = None
     else:
         key, origin = transcribe.find_api_key(cfg)
         if key:
@@ -166,7 +169,7 @@ def run(cfg: Config) -> int:
 
     out.append("")
     out.append("Model")
-    if key:
+    if key or network.using_managed_relay(cfg):
         try:
             client = transcribe.get_client(cfg)
             models = transcribe.transcription_models(client)

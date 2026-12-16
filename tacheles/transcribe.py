@@ -231,8 +231,18 @@ def using_local(cfg: Config) -> bool:
     return str(cfg.data.get("transcription", {}).get("backend", "openai")).lower() == "local"
 
 
+def needs_openai_key(cfg: Config) -> bool:
+    return not using_local(cfg) and not network.using_managed_relay(cfg)
+
+
 def local_model(cfg: Config) -> str:
     return str(cfg.data.get("local", {}).get("model") or "whisper-1")
+
+
+def _strip_managed_credentials(request) -> None:
+    # The SDK requires an API key to build the request. HTTPX can drop it before sending.
+    for header in ("authorization", "openai-organization", "openai-project"):
+        request.headers.pop(header, None)
 
 
 def _transport(cfg: Config, timeout: float) -> dict:
@@ -241,12 +251,22 @@ def _transport(cfg: Config, timeout: float) -> dict:
     Passing no `http_client` leaves the SDK's own in place, which is what nearly every machine
     wants; see network.py for why the two that do not cannot simply export HTTPS_PROXY.
     """
+    managed = network.using_managed_relay(cfg) and not using_local(cfg)
+    headers = network.relay_headers(cfg)
+    if managed and not headers:
+        raise MissingCredentials(
+            "No managed relay token found. Set the token with `tacheles network --set-relay-token`."
+        )
     out: dict = {}
-    if (client := network.http_client(cfg, timeout)) is not None:
+    client = network.http_client(cfg, timeout)
+    if managed:
+        if client is None:
+            raise TranscribeError("Could not initialise the managed relay transport.")
+        client.event_hooks["request"].append(_strip_managed_credentials)
+        client.follow_redirects = False
+    if client is not None:
         out["http_client"] = client
-    # A self-hosted relay gates access on its own header. The API key still goes where it always
-    # went, in Authorization, because such a relay holds no key and forwards the user's own.
-    if headers := network.relay_headers(cfg):
+    if headers:
         out["default_headers"] = headers
     return out
 
@@ -257,13 +277,14 @@ _CLIENT_CACHE: dict[tuple, object] = {}
 
 def _client_identity(cfg: Config) -> tuple:
     """Everything that would make a different client. The key itself is hashed, never stored."""
-    from . import network
-
     net = network.settings(cfg)
-    key, _origin = find_api_key(cfg) if not using_local(cfg) else (None, "")
+    local_backend = using_local(cfg)
+    managed = network.using_managed_relay(cfg)
+    key = find_api_key(cfg)[0] if needs_openai_key(cfg) else None
     local = cfg.data.get("local", {})
     return (
-        using_local(cfg),
+        local_backend,
+        managed,
         str(cfg.openai.get("base_url") or ""),
         str(local.get("base_url") or ""),
         float(cfg.openai.get("timeout", 120)),
@@ -328,12 +349,17 @@ def _build_client(cfg: Config):
         client._voxkey_key_origin = "local backend (no key needed)"  # noqa: SLF001
         return client
 
-    key, origin = find_api_key(cfg)
-    if not key:
-        store = "tacheles setup" if host.active() else "tacheles auth login"
-        raise MissingCredentials(
-            f"No OpenAI API key found. Run `{store}` to store one, or set OPENAI_API_KEY."
-        )
+    base = cfg.openai.get("base_url")
+    if network.using_managed_relay(cfg):
+        base = network.managed_base_url(str(base or ""))
+        key, origin = "managed-relay", network.MANAGED_RELAY_NOTICE
+    else:
+        key, origin = find_api_key(cfg)
+        if not key:
+            store = "tacheles setup" if host.active() else "tacheles auth login"
+            raise MissingCredentials(
+                f"No OpenAI API key found. Run `{store}` to store one, or set OPENAI_API_KEY."
+            )
     timeout = float(cfg.openai.get("timeout", 120))
     kwargs = {
         "api_key": key,
@@ -341,7 +367,7 @@ def _build_client(cfg: Config):
         "max_retries": int(cfg.openai.get("max_retries", 3)),
         **_transport(cfg, timeout),
     }
-    if base := cfg.openai.get("base_url"):
+    if base:
         kwargs["base_url"] = base
     client = OpenAI(**kwargs)
     client._tacheles_key_origin = origin  # noqa: SLF001  (surfaced by `tacheles doctor`)
@@ -501,7 +527,7 @@ def transcribe_file(
                 chosen, params, resolved_once = _fall_back(client, cfg, profile, chosen, dropped)
                 last_exc = exc
                 continue
-            raise TranscribeError(_friendly_error(exc)) from exc
+            raise TranscribeError(_friendly_error(exc, cfg)) from exc
 
         text = (getattr(resp, "text", None) or "").strip()
         return TranscriptResult(
@@ -529,9 +555,13 @@ def _fall_back(client, cfg: Config, profile: Profile, refused: str, dropped: lis
     return chosen, params, True
 
 
-def _friendly_error(exc: Exception) -> str:
+def _friendly_error(exc: Exception, cfg: Config) -> str:
     import openai
 
+    if network.using_managed_relay(cfg) and isinstance(
+        exc, (openai.AuthenticationError, openai.PermissionDeniedError, openai.RateLimitError)
+    ):
+        return str(exc)
     if isinstance(exc, openai.AuthenticationError):
         return "OpenAI rejected the API key. Check `tacheles auth status`."
     if isinstance(exc, openai.PermissionDeniedError):

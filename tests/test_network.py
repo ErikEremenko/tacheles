@@ -155,7 +155,13 @@ def test_the_host_comes_from_base_url_when_one_is_set():
     assert network.api_host(cfg) == ("192.168.1.5", 80)
 
 
-def test_a_name_that_does_not_resolve_is_reported_not_raised():
+def test_a_name_that_does_not_resolve_is_reported_not_raised(monkeypatch):
+    import socket
+
+    def unresolvable(*args, **kwargs):
+        raise socket.gaierror(socket.EAI_NONAME, "Name does not resolve")
+
+    monkeypatch.setattr(socket, "getaddrinfo", unresolvable)
     ok, detail = network.resolve_host("tacheles-does-not-exist.invalid")
     assert ok is False and detail
 

@@ -1045,6 +1045,8 @@ def cmd_network(args, cfg: Config) -> int:
     error" is the same message whether the name does not resolve, the port is blocked, the proxy
     refused, or the certificate was rejected — and each has a different answer.
     """
+    if args.managed and args.set_relay is None:
+        return _err("--managed requires --set-relay URL")
     if args.set_proxy is not None:
         value = args.set_proxy.strip()
         path = cfg_module.set_value("network", "proxy", value)
@@ -1052,15 +1054,18 @@ def cmd_network(args, cfg: Config) -> int:
         print("Restart the background app for it to take effect: tacheles run")
         return 0
     if args.set_relay is not None:
-        return _set_relay(args.set_relay.strip(), cfg)
+        return _set_relay(args.set_relay.strip(), args.config, managed=args.managed)
     if args.set_relay_token is not None:
         value = args.set_relay_token.strip()
         if value and network.store_relay_token(value):
             print("stored the relay token in the OS keychain")
         else:
-            path = cfg_module.set_value("network", "relay_token", value)
+            path = cfg_module.set_value("network", "relay_token", value, args.config)
             print(f"{'set' if value else 'cleared'} [network] relay_token in {path}")
-        print("Your OpenAI key is unchanged: a relay holds none and forwards yours.")
+        if network.using_managed_relay(cfg):
+            print(network.MANAGED_RELAY_NOTICE)
+        else:
+            print("BYOK mode uses your OpenAI key.")
         print("Restart the background app for it to take effect: tacheles run")
         return 0
     if args.set_ca is not None:
@@ -1080,8 +1085,10 @@ def cmd_network(args, cfg: Config) -> int:
         return _network_guide(cfg)
 
     settings = network.settings(cfg)
-    host, port = network.api_host(cfg)
     _network_guide(cfg, brief=True)
+    if network.using_managed_relay(cfg) and not transcribe.using_local(cfg):
+        network.managed_base_url(str(cfg.openai.get("base_url") or ""))
+    host, port = network.api_host(cfg)
     print("Settings")
     if settings.configured:
         for line in settings.summary():
@@ -1146,27 +1153,37 @@ def _network_guide(cfg: Config, brief: bool = False) -> int:
     return 0
 
 
-def _set_relay(url: str, cfg: Config) -> int:
-    """Point tacheles at a self-hosted endpoint and store its access token.
-
-    Two settings, asked for together because they are useless apart: the address, and the token
-    that opens it. The OpenAI key is deliberately not touched — a relay built the way relay/ is
-    holds none and forwards the user's own.
-    """
+def _set_relay(url: str, config_file: Path | None, *, managed: bool = False) -> int:
+    """Configure the relay endpoint and prompt for its access token."""
     import getpass
 
     if not url:
-        cfg_module.set_value("openai", "base_url", "")
+        if managed:
+            return _err("--managed requires a relay URL")
+        cfg_module.set_values(
+            {
+                ("openai", "base_url"): "",
+                ("network", "relay_mode"): "byok",
+                ("network", "relay_token"): "",
+            },
+            config_file,
+        )
         network.store_relay_token("")
-        cfg_module.set_value("network", "relay_token", "")
         print("cleared the relay; tacheles will talk to api.openai.com directly")
         return 0
-    if not url.startswith(("http://", "https://")):
+    if managed:
+        url = network.managed_base_url(url)
+    elif not url.startswith(("http://", "https://")):
         return _err(f"{url!r} is not a URL; it should look like https://relay.example.com/v1")
-    if not url.rstrip("/").endswith("/v1"):
-        print(f"note: most endpoints live under /v1, and {url!r} does not end in it")
+    elif url.rstrip("/").endswith("/v2"):
+        url = f"{url.rstrip('/')[:-3]}/v1"
+    elif not url.rstrip("/").endswith("/v1"):
+        print(f"note: most BYOK endpoints live under /v1, and {url!r} does not end in it")
 
-    cfg_module.set_value("openai", "base_url", url)
+    mode = "managed" if managed else "byok"
+    cfg_module.set_values(
+        {("openai", "base_url"): url, ("network", "relay_mode"): mode}, config_file
+    )
     print(f"base_url set to {url}")
     try:
         token = getpass.getpass("Relay access token (input hidden, blank to skip): ").strip()
@@ -1177,11 +1194,14 @@ def _set_relay(url: str, cfg: Config) -> int:
         if network.store_relay_token(token):
             print("token stored in the OS keychain")
         else:
-            path = cfg_module.set_value("network", "relay_token", token)
+            path = cfg_module.set_value("network", "relay_token", token, config_file)
             print(f"no keychain available, so the token is in {path} (0600)")
     else:
         print("no token stored; set one later with: tacheles network --set-relay-token")
-    print("\nYour OpenAI key is unchanged — a relay holds none and forwards yours.")
+    if managed:
+        print(f"\n{network.MANAGED_RELAY_NOTICE}")
+    else:
+        print("\nBYOK mode uses your OpenAI key.")
     print("Check it with: tacheles network")
     return 0
 
@@ -1604,6 +1624,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--set-relay",
         metavar="URL",
         help='point at a self-hosted endpoint and store its token ("" clears both)',
+    )
+    sp.add_argument(
+        "--managed",
+        action="store_true",
+        help="use the relay owner's OpenAI key at /v2 with --set-relay",
     )
     sp.add_argument(
         "--set-relay-token",

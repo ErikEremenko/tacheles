@@ -18,12 +18,15 @@ Section = tuple[list[str], int, int]
 
 
 def credentials_section(cfg: Config, store, store_label: str) -> tuple[list[str], int, int, str]:
-    """Also returns the key, or "local", so the caller need not look it up twice."""
+    """Also returns the BYOK key if available so the caller need not look it up twice."""
     out = ["", "Credentials"]
     problems = warnings = 0
     if transcribe.using_local(cfg):
         out.append(_line(OK, "not needed", "the local backend does not use an API key"))
         return out, problems, warnings, "local"
+    if network.using_managed_relay(cfg):
+        out.append(_line(OK, network.MANAGED_RELAY_NOTICE))
+        return out, problems, warnings, ""
     key, origin = transcribe.find_api_key(cfg)
     if key:
         out.append(_line(OK, f"API key from {origin}", f"…{key[-4:]}"))
@@ -106,7 +109,7 @@ def transcription_section(cfg: Config, key: str) -> Section:
         else:
             problems += 1
             out.append(_line(BAD, "server unreachable", why))
-    elif key:
+    elif key or network.using_managed_relay(cfg):
         out.append(_line(OK, "OpenAI", "audio is uploaded to api.openai.com"))
         try:
             client = transcribe.get_client(cfg)
@@ -114,7 +117,8 @@ def transcription_section(cfg: Config, key: str) -> Section:
             chosen = transcribe.resolve_model(
                 client, cfg.openai.get("model"), list(cfg.openai.get("fallback_models", []))
             )
-            out.append(_line(OK, "api.openai.com reachable", f"will use {chosen}"))
+            endpoint = "managed relay" if network.using_managed_relay(cfg) else "api.openai.com"
+            out.append(_line(OK, f"{endpoint} reachable", f"will use {chosen}"))
             out.append(_line(OK, f"{len(models)} transcription models visible"))
         except Exception as exc:  # noqa: BLE001
             problems += 1

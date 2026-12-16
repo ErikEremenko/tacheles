@@ -1,0 +1,166 @@
+"""Managed relay setup and requests through the app's normal entry points."""
+
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from tacheles import cli, doctor, macos, network, transcribe, windows
+from tacheles.config import load_config
+from tacheles.desktop import doctor as desktop_doctor
+from tacheles.desktop import setup
+
+RELAY = "https://relay.example.com"
+MODE_NOTICE = "managed relay: the relay owner's key is used"
+
+
+@pytest.fixture
+def managed_cfg(monkeypatch):
+    cfg = load_config()
+    cfg.data["openai"]["base_url"] = f"{RELAY}/v1"
+    cfg.data["network"].update(relay_mode="managed", relay_token="fixture-access")
+    monkeypatch.delenv("TACHELES_RELAY_TOKEN", raising=False)
+    monkeypatch.setattr(network, "relay_token_from_keyring", lambda: None)
+    lookup = Mock(side_effect=AssertionError("managed mode looked up a personal key"))
+    monkeypatch.setattr(transcribe, "find_api_key", lookup)
+    transcribe.reset_client()
+    yield cfg
+    transcribe.reset_client()
+
+
+def test_relay_mode_defaults_to_byok():
+    assert load_config().data["network"]["relay_mode"] == "byok"
+
+
+@pytest.mark.parametrize("alternate_config", [False, True])
+def test_network_command_sets_managed_mode_and_can_restore_byok(
+    monkeypatch, capsys, tmp_path, alternate_config
+):
+    monkeypatch.setattr("getpass.getpass", lambda prompt: "")
+    path = tmp_path / "relay.toml" if alternate_config else None
+    flags = ["--config", str(path)] if path else []
+    assert cli.main([*flags, "network", "--set-relay", RELAY, "--managed"]) == 0
+    cfg = load_config(path)
+    assert cfg.openai["base_url"] == f"{RELAY}/v2"
+    assert cfg.data["network"]["relay_mode"] == "managed"
+    assert MODE_NOTICE in capsys.readouterr().out
+
+    assert cli.main([*flags, "network", "--set-relay", f"{RELAY}/v2"]) == 0
+    cfg = load_config(path)
+    assert cfg.openai["base_url"] == f"{RELAY}/v1"
+    assert cfg.data["network"]["relay_mode"] == "byok"
+
+
+def test_clearing_relay_restores_byok(monkeypatch):
+    monkeypatch.setattr("getpass.getpass", lambda prompt: "")
+    monkeypatch.setattr(network, "store_relay_token", lambda token: True)
+    assert cli.main(["network", "--set-relay", RELAY, "--managed"]) == 0
+    assert cli.main(["network", "--set-relay", ""]) == 0
+    cfg = load_config()
+    assert not cfg.openai["base_url"]
+    assert cfg.data["network"]["relay_mode"] == "byok"
+
+
+def _mock_models(monkeypatch):
+    import httpx2 as httpx
+
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(200, json={"data": [{"id": "whisper-1"}]})
+
+    with_client = httpx.Client(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(network, "http_client", lambda cfg, timeout: with_client)
+    return requests
+
+
+def test_managed_client_uses_only_the_relay_token_for_auth(managed_cfg, monkeypatch):
+    requests = _mock_models(monkeypatch)
+    monkeypatch.setenv("OPENAI_ORG_ID", "fixture-org")
+    monkeypatch.setenv("OPENAI_PROJECT_ID", "fixture-project")
+    client = transcribe.get_client(managed_cfg)
+    assert str(client.base_url).rstrip("/") == f"{RELAY}/v2"
+    assert transcribe.transcription_models(client) == ["whisper-1"]
+    (request,) = requests
+    assert request.headers[network.RELAY_HEADER] == "fixture-access"
+    for header in ("authorization", "openai-organization", "openai-project"):
+        assert header not in request.headers
+
+
+def test_missing_managed_token_points_to_relay_configuration(managed_cfg):
+    managed_cfg.data["network"]["relay_token"] = ""
+    with pytest.raises(transcribe.MissingCredentials, match="--set-relay-token"):
+        transcribe.get_client(managed_cfg)
+
+
+def test_network_checks_managed_models(managed_cfg, monkeypatch, capsys):
+    requests = _mock_models(monkeypatch)
+    monkeypatch.setattr(cli, "load_config", lambda *args: managed_cfg)
+    monkeypatch.setattr(network, "resolve_host", lambda host: (True, "fixture"))
+    monkeypatch.setattr(network, "connect", lambda host, port: (True, "fixture"))
+    assert cli.main(["network"]) == 0
+    (request,) = requests
+    assert str(request.url) == f"{RELAY}/v2/models"
+    assert MODE_NOTICE in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("error", "advice"),
+    [
+        ("401 Unknown relay token", "--set-relay-token"),
+        ("403 This relay token is not enabled for managed mode.", "managed token"),
+        ("503 This relay has no managed key.", "relay operator"),
+        ("401 OpenAI rejected the managed key.", "relay operator"),
+        ("429 This relay has used its daily allowance.", "allowance"),
+    ],
+)
+def test_network_explains_managed_errors(managed_cfg, error, advice):
+    assert advice in network.diagnose(Exception(error), managed_cfg)
+
+
+def test_setup_does_not_prompt_or_verify_a_personal_key(managed_cfg, monkeypatch, capsys):
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-personal")
+    unexpected = Mock(side_effect=AssertionError("setup used a personal key"))
+    credentials = SimpleNamespace(get_key=unexpected, store_key=unexpected)
+    assert (
+        setup.run(
+            managed_cfg,
+            credentials,
+            SimpleNamespace(configured=lambda cfg: {}),
+            None,
+            ask=unexpected,
+            verify=unexpected,
+            start=False,
+        )
+        == 0
+    )
+    unexpected.assert_not_called()
+    assert MODE_NOTICE in capsys.readouterr().out
+
+
+def test_desktop_doctor_checks_managed_models_without_a_personal_key(managed_cfg, monkeypatch):
+    requests = _mock_models(monkeypatch)
+    credentials, problems, _, key = desktop_doctor.credentials_section(
+        managed_cfg, SimpleNamespace(available=lambda: True), "keychain"
+    )
+    transcription, api_problems, _ = desktop_doctor.transcription_section(managed_cfg, key)
+    assert problems == api_problems == 0
+    assert MODE_NOTICE in "\n".join(credentials)
+    assert "1 transcription models visible" in "\n".join(transcription)
+    assert requests
+
+
+def test_linux_doctor_checks_managed_models_without_a_personal_key(
+    managed_cfg, monkeypatch, capsys
+):
+    requests = _mock_models(monkeypatch)
+    monkeypatch.setattr(macos, "ACTIVE", False)
+    monkeypatch.setattr(windows, "ACTIVE", False)
+    monkeypatch.setattr(doctor.audio, "resolve_sources", lambda source: [])
+    doctor.run(managed_cfg)
+    output = capsys.readouterr().out
+    assert MODE_NOTICE in output
+    assert "1 transcription models visible" in output
+    assert "no API key" not in output
+    assert requests

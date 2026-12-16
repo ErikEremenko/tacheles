@@ -23,8 +23,9 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from .config import Config
+from .config import Config, ConfigError
 
 #: The environment variables httpx honours by itself, in the order it prefers them.
 PROXY_VARS = ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
@@ -36,9 +37,9 @@ CA_VARS = ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE")
 #: that audio does not leave the machine.
 ALWAYS_DIRECT = ("localhost", "127.0.0.1", "::1", "0.0.0.0")
 
-#: The header a self-hosted relay uses to gate access. Deliberately not Authorization, which
-#: carries the user's own OpenAI key and is forwarded upstream untouched.
+#: The header a self-hosted relay uses to gate access in either mode.
 RELAY_HEADER = "X-Relay-Token"
+MANAGED_RELAY_NOTICE = "managed relay: the relay owner's key is used"
 
 
 @dataclass(frozen=True)
@@ -260,11 +261,7 @@ def bypasses_proxy(host: str) -> bool:
 
 
 def relay_headers(cfg: Config) -> dict[str, str]:
-    """The extra header a self-hosted relay needs, or nothing.
-
-    Sent alongside the OpenAI key, never instead of it: a relay built the way relay/ is holds no
-    key of its own and forwards the user's, so both have to travel.
-    """
+    """The access header a self-hosted relay needs, or an empty dict."""
     token = settings(cfg).relay_token
     return {RELAY_HEADER: token} if token else {}
 
@@ -290,7 +287,7 @@ def http_client(cfg: Config, timeout: float):
     direct = bypasses_proxy(host)
     # Only a config proxy is ours to apply; an environment one is httpx's to resolve.
     proxy = resolved.proxy if resolved.proxy_origin == "[network] proxy" and not direct else ""
-    if not proxy and not resolved.ca_bundle and resolved.verify:
+    if not proxy and not resolved.ca_bundle and resolved.verify and not using_managed_relay(cfg):
         return None
     try:
         import httpx2 as httpx
@@ -343,16 +340,20 @@ def guide_lines(cfg: Config, brief: bool = False) -> list[str]:
         out.append("      now: not set")
     out.append("")
 
-    out.append("  A relay - an endpoint of your own that forwards to OpenAI, for a network where")
-    out.append(
-        "  no proxy reaches it. It holds no key of its own: yours is sent through it, so the"
-    )
-    out.append("  account and the billing stay yours. On a managed network, check first that this")
-    out.append("  is something you are allowed to use.")
+    out.append("  A relay - a self-hosted endpoint that forwards transcription requests to OpenAI.")
+    out.append("  In BYOK mode it holds no key of its own and forwards yours, so the account and")
+    out.append("  billing stay yours.")
+    out.append("  In managed mode the operator invites users and pays for their requests.")
+    out.append("  On a managed network, check that this is something you are allowed to use.")
     out.append("      tacheles network --set-relay https://relay.example.com/v1")
+    out.append("      tacheles network --set-relay https://relay.example.com/v2 --managed")
+    if using_managed_relay(cfg):
+        out.append(f"      {MANAGED_RELAY_NOTICE}")
     if base_url:
         token = "a token is stored" if resolved.relay_token else "no token stored"
         out.append(f"      now: {base_url} ({token})")
+    elif using_managed_relay(cfg):
+        out.append("      now: no managed relay URL set")
     else:
         out.append("      now: not set - talking to api.openai.com directly")
 
@@ -455,14 +456,48 @@ def using_relay(cfg: Config) -> bool:
     return bool(base) and "api.openai.com" not in base
 
 
+def using_managed_relay(cfg: Config) -> bool:
+    return cfg.get("network", "relay_mode") == "managed"
+
+
+def managed_base_url(url: str) -> str:
+    """Resolve the managed endpoint from an explicit relay URL."""
+    hint = "Set a managed relay URL with `tacheles network --set-relay URL --managed`."
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError as exc:
+        raise ConfigError(hint) from exc
+    if (
+        parts.scheme not in ("http", "https")
+        or not parts.hostname
+        or parts.username is not None
+        or parts.query
+        or parts.fragment
+        or port == 0
+    ):
+        raise ConfigError(hint)
+    path = parts.path.rstrip("/")
+    if path.endswith(("/v1", "/v2")):
+        path = path[:-3]
+    return parts._replace(path=f"{path}/v2").geturl()
+
+
 def endpoint_line(cfg: Config) -> str:
     """One line naming where requests go, for `doctor`."""
+    managed = using_managed_relay(cfg)
+    if managed:
+        try:
+            managed_base_url(str(cfg.openai.get("base_url") or ""))
+        except ConfigError:
+            return "managed relay (set its URL with `tacheles network --set-relay URL --managed`)"
     host, port = api_host(cfg)
-    if not using_relay(cfg):
+    if not managed and not using_relay(cfg):
         return f"{host} (OpenAI directly)"
     resolved = settings(cfg)
     gate = "with an access token" if resolved.relay_token else "with no access token set"
-    return f"{host}:{port} (self-hosted endpoint, {gate})"
+    kind = "managed relay" if managed else "self-hosted endpoint"
+    return f"{host}:{port} ({kind}, {gate})"
 
 
 def diagnose(exc: BaseException, cfg: Config) -> str:
@@ -474,14 +509,30 @@ def diagnose(exc: BaseException, cfg: Config) -> str:
     """
     text = f"{exc}".lower()
     resolved = settings(cfg)
+    managed = using_managed_relay(cfg)
+    if managed:
+        if "not enabled for managed mode" in text:
+            return "ask the relay operator for a managed token, then set it with `tacheles network --set-relay-token`."
+        if "no managed key" in text or "could not check its request limits" in text:
+            return "managed mode is unavailable. Ask the relay operator to check its configuration."
+        if "429" in text and "allowance" in text:
+            return (
+                "the managed relay's request allowance is used up. Wait for the reset stated above."
+            )
+        if "rejected the managed key" in text or "429" in text:
+            return "ask the relay operator to check the owner's OpenAI key and limits."
     # A 401 means two different things depending on who answered it, and the difference is the
     # whole of the fix: a relay rejects its own access token, OpenAI rejects your API key.
-    if using_relay(cfg) and ("401" in text or "unauthorized" in text or "relay token" in text):
+    if (managed or using_relay(cfg)) and (
+        "401" in text or "unauthorized" in text or "relay token" in text
+    ):
         if "relay token" in text or not resolved.relay_token:
             return (
                 "the endpoint refused the access token. Set it with "
                 "`tacheles network --set-relay-token`, or ask whoever runs it for one."
             )
+        if managed:
+            return "OpenAI refused the managed key. Ask the relay operator to check it."
         return (
             "the endpoint accepted the access token and something refused the OpenAI key behind "
             "it. Check the key with `tacheles auth status`; a relay forwards yours rather than "

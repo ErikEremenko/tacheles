@@ -78,11 +78,16 @@ What you can do without asking anyone:
   vocabulary and correction layers exist to cover.
 - **Dictate on a machine you own** and let the text travel rather than the audio.
 
-If you do run your own OpenAI-compatible endpoint somewhere, tacheles needs no special support for
-it — point `[openai] base_url` at it and keep your key there instead of on the client. There is a
-small one in [`relay/`](../relay/README.md) if you want it: a Cloudflare Worker serving only the
-transcription endpoint, with a revocable token per machine, which you deploy yourself and which
-holds no key of its own — your client still sends yours. One command points tacheles at it:
+## 4. The name does not resolve
+
+`tacheles network` says DNS failed. This is not a firewall. On a VPN it usually means the VPN's
+own DNS is not being used; off one, it usually means the machine has no working resolver at all,
+in which case nothing else works either.
+
+## Self-hosted relay
+
+The self-hosted [tacheles relay](../relay/README.md) is a Cloudflare Worker with a revocable
+access token per device. By default, the client uses its own OpenAI key.
 
 ```bash
 tacheles network --set-relay https://your-endpoint.example.com/v1
@@ -90,6 +95,17 @@ tacheles network --set-relay https://your-endpoint.example.com/v1
 
 It is provided as is and without warranty, and it is not a way past anybody's block; its README
 says both.
+
+If the relay operator has issued you a managed token, use this command and enter the token when
+prompted. The relay owner's OpenAI key serves your requests.
+
+```bash
+tacheles network --set-relay https://your-endpoint.example.com/v2 --managed
+tacheles network
+```
+
+The mode is stored as `[network] relay_mode` and defaults to `"byok"`. Choose `"managed"`
+to use the relay's `/v2` API. The URL is stored in `[openai] base_url`.
 
 ```toml
 [openai]
@@ -99,12 +115,6 @@ base_url = "https://your-endpoint.example.com/v1"
 Any server implementing `POST /v1/audio/transcriptions` and `GET /v1/models` works, which includes
 every local backend in `docs/LOCAL.md`.
 
-## 4. The name does not resolve
-
-`tacheles network` says DNS failed. This is not a firewall. On a VPN it usually means the VPN's
-own DNS is not being used; off one, it usually means the machine has no working resolver at all,
-in which case nothing else works either.
-
 ## What the settings look like
 
 ```toml
@@ -112,6 +122,7 @@ in which case nothing else works either.
 proxy = ""          # http://proxy.example.com:8080
 ca_bundle = ""      # /path/to/root.pem
 verify_tls = true   # leave this alone
+relay_mode = "byok"  # use "managed" for a relay that supplies the owner's key
 ```
 
 `tacheles config edit` opens the file; `tacheles doctor` shows which of these is in use and where

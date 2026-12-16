@@ -69,10 +69,9 @@ DEFAULTS: dict[str, Any] = {
         "ca_bundle": "",
         # Last resort, and a bad one: it makes the connection unauthenticated. Prefer ca_bundle.
         "verify_tls": True,
-        # Only for a self-hosted endpoint that asks for one (see relay/). Sent as the
-        # X-Relay-Token header, alongside — not instead of — your OpenAI key. TACHELES_RELAY_TOKEN
-        # overrides it. It opens your own relay and nothing else, so it is a far weaker credential
-        # than the API key, but the config file is still written 0600.
+        # "byok" uses the caller's OpenAI key. "managed" uses the relay owner's key.
+        "relay_mode": "byok",
+        # The self-hosted relay's X-Relay-Token. TACHELES_RELAY_TOKEN overrides it.
         "relay_token": "",
     },
     "local": {
@@ -534,16 +533,23 @@ def render_toml_value(value) -> str:
 
 
 def set_value(section: str, key: str, value, path: Path | None = None) -> Path:
-    """Persist one setting into the user's config.toml, preserving the rest of the file.
+    """Persist one setting into the user's config.toml, preserving the rest of the file."""
+    return set_values({(section, key): value}, path)
 
-    Updates the key in place when present, otherwise appends it under its section (creating the
-    section if needed). Deliberately text-based so comments and layout survive.
-    """
-    import re
 
+def set_values(values: dict[tuple[str, str], Any], path: Path | None = None) -> Path:
+    """Write related settings together, preserving comments and layout."""
     p = path or config_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     text = p.read_text(encoding="utf-8") if p.exists() else ""
+    for (section, key), value in values.items():
+        text = _set_toml_value(text, section, key, value)
+    return write_private(p, text)
+
+
+def _set_toml_value(text: str, section: str, key: str, value) -> str:
+    import re
+
     rendered = render_toml_value(value)
 
     sec_re = re.compile(rf"^\[{re.escape(section)}\]\s*$", re.M)
@@ -562,11 +568,5 @@ def set_value(section: str, key: str, value, path: Path | None = None) -> Path:
             block = key_re.sub(lambda m: m.group(1) + rendered, block, count=1)
         else:
             block = block.rstrip("\n") + f"\n{key} = {rendered}\n\n"
-        text = text[: sec.end()] + block + text[end:]
-    else:
-        text = text.rstrip("\n") + f"\n\n[{section}]\n{key} = {rendered}\n"
-
-    # write_private, not write_text: [network] relay_token is a credential, and a file that is
-    # briefly world-readable is a real leak rather than a theoretical one.
-    write_private(p, text)
-    return p
+        return text[: sec.end()] + block + text[end:]
+    return text.rstrip("\n") + f"\n\n[{section}]\n{key} = {rendered}\n"
