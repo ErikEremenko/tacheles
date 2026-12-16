@@ -221,24 +221,24 @@ def _selection(choice: str) -> list[str]:
     return list(MODELS) if choice == "both" else [choice]
 
 
-def _package_index(env: Mapping[str, str], *, uv: bool) -> str:
-    keys = (
-        ("UV_INDEX", "UV_EXTRA_INDEX_URL", "UV_DEFAULT_INDEX", "UV_INDEX_URL")
-        if uv
-        else ("PIP_INDEX_URL",)
-    )
-    for key in keys:
-        if value := env.get(key, "").strip():
-            url = value.split(maxsplit=1)[0]
+def _package_indexes(env: Mapping[str, str], *, uv: bool) -> str:
+    primary = ("UV_DEFAULT_INDEX", "UV_INDEX_URL") if uv else ("PIP_INDEX_URL", "PIP_PYPI_URL")
+    extra = ("UV_INDEX", "UV_EXTRA_INDEX_URL") if uv else ("PIP_EXTRA_INDEX_URL",)
+    hosts = []
+    for key in (*primary, *extra):
+        for url in env.get(key, "").split():
             # uv also accepts named indexes in the form name=https://host/simple.
             name, separator, address = url.partition("=")
             if uv and separator and "://" not in name:
                 url = address
             try:
-                return urlsplit(url).hostname or "the configured package index"
+                host = urlsplit(url).hostname
             except ValueError:
-                return "the configured package index"
-    return "the configured package index or PyPI (default)"
+                host = None
+            hosts.append(host or "a configured index")
+    if not any(env.get(key, "").strip() for key in primary) and "pypi.org" not in hosts:
+        hosts.append("pypi.org (default)")
+    return ", ".join(dict.fromkeys(hosts))
 
 
 def _plan(root: Path, path: Path, choice: str | None, source: str) -> None:
@@ -254,8 +254,8 @@ def _plan(root: Path, path: Path, choice: str | None, source: str) -> None:
         )
         print(f"Selected: {choice}. Approximate model download: {downloads:.2f} GB.")
     print("Ask for download approval unless --yes was supplied.")
-    index = _package_index(os.environ, uv=bool(shutil.which("uv")))
-    print(f"Install {PACKAGE} and {LANGID} at {root / 'venv'} using {index}.")
+    indexes = _package_indexes(os.environ, uv=bool(shutil.which("uv")))
+    print(f"Install {PACKAGE} and {LANGID} at {root / 'venv'} using {indexes}.")
     print("Use uv if available, or native Python with venv and pip.")
     print(
         f"Download only the selected model snapshots into {root / 'models'} (reuse verified copies)."
@@ -311,18 +311,18 @@ def _download_env(cfg: Config, root: Path) -> dict[str, str]:
     return env
 
 
-def _run(argv: list[str], env: dict[str, str], step: str) -> None:
+def _run(argv: list[str], env: dict[str, str], step: str, *, failure_hint: str = "") -> None:
     # Package tooling can include authenticated proxy or index URLs in its output.
     try:
         result = subprocess.run(
             argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False
         )
     except OSError:
-        raise LocalError(f"{step} failed to start. Check your Python installation.") from None
+        message = f"{step} failed to start. Check your Python installation."
+        raise LocalError(f"{message} {failure_hint}".rstrip()) from None
     if result.returncode:
-        raise LocalError(
-            f"{step} failed (exit {result.returncode}). Check Python and your network settings."
-        )
+        hint = failure_hint or "Check Python and your network settings."
+        raise LocalError(f"{step} failed (exit {result.returncode}). {hint}")
 
 
 def _install_packages(root: Path, env: dict[str, str]) -> None:
@@ -364,8 +364,16 @@ def _install_packages(root: Path, env: dict[str, str]) -> None:
         install = [python, "-m", "pip", "--require-virtualenv", "install"]
     else:
         raise LocalError("Install uv or a native macOS Python 3.11 or newer and try again.")
-    index = _package_index(env, uv=bool(uv))
-    _run([*install, PACKAGE, LANGID], env, f"Installing the mlx-audio package using {index}")
+    indexes = _package_indexes(env, uv=bool(uv))
+    _run(
+        [*install, PACKAGE, LANGID],
+        env,
+        "Installing the mlx-audio package",
+        failure_hint=(
+            f"Package index hosts are {indexes}. "
+            "If one of these was not reachable, check your network settings."
+        ),
+    )
     stamp.write_text(version)
 
 

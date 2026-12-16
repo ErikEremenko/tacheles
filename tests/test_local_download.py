@@ -307,16 +307,36 @@ def test_modelscope_host_error(snapshot, tmp_path, mock_modelscope, status):
 
 
 @pytest.mark.parametrize(
-    ("key", "uv", "prefix", "expected"),
+    ("uv", "env", "expected"),
     [
-        (None, True, "", "PyPI (default)"),
-        ("PIP_INDEX_URL", False, "", "mirror.example"),
-        ("UV_INDEX_URL", True, "", "mirror.example"),
-        ("UV_DEFAULT_INDEX", True, "mirror=", "mirror.example"),
+        (True, {}, "pypi.org (default)"),
+        (
+            False,
+            {"PIP_EXTRA_INDEX_URL": "https://test-user:test-pass@extra.example/private-path"},
+            "extra.example, pypi.org (default)",
+        ),
+        (
+            False,
+            {
+                "PIP_INDEX_URL": "https://test-user:test-pass@mirror.example/private-path",
+                "PIP_EXTRA_INDEX_URL": "https://extra.example https://extra2.example",
+            },
+            "mirror.example, extra.example, extra2.example",
+        ),
+        (
+            True,
+            {
+                "UV_INDEX": "mirror=https://test-user:test-pass@mirror.example/private-path https://mirror2.example",
+                "UV_EXTRA_INDEX_URL": "https://extra.example",
+                "UV_DEFAULT_INDEX": "default=https://default.example",
+                "UV_INDEX_URL": "https://legacy.example",
+            },
+            "default.example, legacy.example, mirror.example, mirror2.example, extra.example",
+        ),
     ],
 )
-def test_package_failure_names_index_without_credentials(
-    tmp_path, monkeypatch, key, uv, prefix, expected
+def test_package_failure_lists_index_hosts_without_credentials(
+    tmp_path, monkeypatch, uv, env, expected
 ):
     monkeypatch.setattr(local.shutil, "which", lambda name: "/mock/uv" if uv else None)
     monkeypatch.setattr(
@@ -324,10 +344,9 @@ def test_package_failure_names_index_without_credentials(
         "run",
         lambda argv, **_: SimpleNamespace(returncode=2 if "install" in argv else 0),
     )
-    env = {key: f"{prefix}https://test-user:test-pass@mirror.example/private-path"} if key else {}
     with pytest.raises(local.LocalError) as exc:
         local._install_packages(tmp_path, env)
     message = str(exc.value)
-    assert f"{expected} failed" in message
+    assert f"Package index hosts are {expected}. If one of these was not reachable" in message
     for private in ("test-user", "test-pass", "private-path"):
         assert private not in message
