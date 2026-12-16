@@ -762,16 +762,29 @@ def cmd_doctor(args, cfg: Config) -> int:
 
 
 def cmd_models(args, cfg: Config) -> int:
+    from . import local
+
+    is_local = transcribe.using_local(cfg)
     try:
         client = transcribe.get_client(cfg)
-        models = transcribe.transcription_models(client)
+        if is_local:
+            chosen = transcribe.local_model(cfg)
+            models = transcribe.list_available_models(client)
+            # mlx-audio reports loaded models. Include downloaded models on a cold server.
+            if (root := local.managed_root(cfg)) is not None:
+                installed = (
+                    str(local.model_path(root, name)) for name in local.installed_models(root)
+                )
+                models = sorted(set(models).union(installed))
+        else:
+            models = transcribe.transcription_models(client)
+            chosen = transcribe.resolve_model(
+                client, cfg.openai.get("model"), list(cfg.openai.get("fallback_models", []))
+            )
     except (transcribe.TranscribeError, transcribe.MissingCredentials) as exc:
         return _err(str(exc))
-    chosen = transcribe.resolve_model(
-        client, cfg.openai.get("model"), list(cfg.openai.get("fallback_models", []))
-    )
     for m in models:
-        price = transcribe.PRICE_PER_MIN.get(m)
+        price = None if is_local else transcribe.PRICE_PER_MIN.get(m)
         cost = f"${price:.4f}/min" if price else ""
         print(f"{'*' if m == chosen else ' '} {m:38s} {cost}")
     print("\n* = selected", file=sys.stderr)

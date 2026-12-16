@@ -21,6 +21,40 @@ from . import keep, local, transcribe
 from .config import Config, ConfigError, Profile, resolve_profile, write_private
 from .macos import local_server
 
+# Names accepted by Qwen3-ASR, mapped to the codes used in benchmark comparisons.
+LANGUAGE_CODES = {
+    "arabic": "ar",
+    "cantonese": "yue",
+    "chinese": "zh",
+    "czech": "cs",
+    "danish": "da",
+    "dutch": "nl",
+    "english": "en",
+    "filipino": "tl",
+    "finnish": "fi",
+    "french": "fr",
+    "german": "de",
+    "greek": "el",
+    "hindi": "hi",
+    "hungarian": "hu",
+    "indonesian": "id",
+    "italian": "it",
+    "japanese": "ja",
+    "korean": "ko",
+    "macedonian": "mk",
+    "malay": "ms",
+    "persian": "fa",
+    "polish": "pl",
+    "portuguese": "pt",
+    "romanian": "ro",
+    "russian": "ru",
+    "spanish": "es",
+    "swedish": "sv",
+    "thai": "th",
+    "turkish": "tr",
+    "vietnamese": "vi",
+}
+
 
 @dataclass(frozen=True)
 class Clip:
@@ -199,15 +233,24 @@ def _expected(cfg: Config, profile: Profile) -> list[str]:
     return list(dict.fromkeys([*langs, pinned])) if pinned else langs
 
 
+def _language_code(language: str) -> str:
+    parts = language.strip().casefold().replace("_", "-").split("-")
+    if parts[:2] == ["zh", "yue"]:
+        return "yue"
+    code = parts[0]
+    return "tl" if code == "fil" else LANGUAGE_CODES.get(code, code)
+
+
 def _output_cell(output: Output, expected: list[str], synthetic: bool) -> str:
     if output.failed:
         return "request failed"
     if not output.text:
         return "*empty*"
     language = output.language or "undetermined"
-    if expected and not synthetic and output.language not in ("", "und", "zxx"):
-        allowed = {lang.lower().replace("_", "-").split("-")[0] for lang in expected}
-        language += ", matches" if output.language in allowed else ", differs"
+    code = _language_code(output.language)
+    if expected and not synthetic and code not in ("", "und", "zxx"):
+        allowed = {_language_code(lang) for lang in expected}
+        language += ", matches" if code in allowed else ", differs"
     return f"{_cell(output.text)} ({language})"
 
 

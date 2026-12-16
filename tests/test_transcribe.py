@@ -293,6 +293,43 @@ def test_transcription_model_precedence(tmp_path, backend, local_setting, overri
     assert cfg.get("local", "base_url") == "http://127.0.0.1:8080/v1"
 
 
+@pytest.mark.parametrize("configured", [True, False])
+def test_models_lists_local_ids_and_marks_the_actual_selection(monkeypatch, capsys, configured):
+    from tacheles import cli
+
+    cfg = config.load_config()
+    cfg.data["transcription"]["backend"] = "local"
+    cfg.data["openai"]["model"] = "whisper-1"
+    if configured:
+        cfg.data["local"]["model"] = "/local/models/qwen3"
+    available = ["/local/models/parakeet", "/local/models/qwen3", "whisper-1"]
+    client = SimpleNamespace(
+        models=SimpleNamespace(list=lambda: [SimpleNamespace(id=model) for model in available])
+    )
+    monkeypatch.setattr(transcribe, "get_client", lambda cfg: client)
+    assert cli.cmd_models(None, cfg) == 0
+    printed = [line.rstrip() for line in capsys.readouterr().out.splitlines()]
+    selected = "/local/models/qwen3" if configured else "whisper-1"
+    assert printed == [f"{'*' if model == selected else ' '} {model}" for model in available]
+
+
+def test_models_lists_installed_managed_models_before_first_request(monkeypatch, tmp_path, capsys):
+    from tacheles import cli, local
+
+    root = tmp_path / "local"
+    local._save_activation(root, config.config_path(), "parakeet", 8001)
+    for name, model in local.MODELS.items():
+        directory = local.model_path(root, name)
+        directory.mkdir(parents=True)
+        for file in ("config.json", "model.safetensors", model.tokenizer):
+            (directory / file).touch()
+    client = SimpleNamespace(models=SimpleNamespace(list=lambda: []))
+    monkeypatch.setattr(transcribe, "get_client", lambda cfg: client)
+    assert cli.main(["models"]) == 0
+    printed = [line.rstrip() for line in capsys.readouterr().out.splitlines()]
+    assert printed == [f"* {root / 'models/parakeet'}", f"  {root / 'models/qwen3'}"]
+
+
 def test_env_file_is_checked_before_the_keyring():
     """Documents the precedence the auth command has to respect when it stores a new key."""
     import inspect

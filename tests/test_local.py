@@ -592,3 +592,21 @@ def test_bench_runs_synthetic_clips_when_store_is_empty(managed, monkeypatch, ca
     assert "No saved recordings found." in capsys.readouterr().out
     (report,) = managed.parent.glob("local-bench-*.md")
     assert "| qwen3 | 3/3 | 2.000 | 3.000 | 1.500 | 1.0 MiB |" in report.read_text()
+
+
+@pytest.mark.parametrize(
+    ("name", "code"),
+    [
+        ("German", "de"),
+        (" DE_at ", "de"),
+        ("Portuguese", "pt-BR"),
+        ("Chinese", "zh-CN"),
+        ("Cantonese", "zh-yue"),
+        ("Filipino", "fil-PH"),
+    ],
+)
+def test_bench_language_comparison_accepts_names_and_codes(name, code):
+    from tacheles.local_bench import Output, _output_cell
+
+    assert _output_cell(Output(text="Text", language=code), [name], False).endswith(", matches)")
+    assert _output_cell(Output(text="Text", language=code), ["se"], False).endswith(", differs)")
