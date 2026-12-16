@@ -21,8 +21,10 @@ outright rather than proxied, no setting here changes that: see docs/NETWORK.md.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlparse
 
 from .config import Config
 
@@ -39,6 +41,7 @@ ALWAYS_DIRECT = ("localhost", "127.0.0.1", "::1", "0.0.0.0")
 #: The header a self-hosted relay uses to gate access. Deliberately not Authorization, which
 #: carries the user's own OpenAI key and is forwarded upstream untouched.
 RELAY_HEADER = "X-Relay-Token"
+OPENAI_HOST = "api.openai.com"
 
 
 @dataclass(frozen=True)
@@ -323,13 +326,21 @@ def guide_lines(cfg: Config, brief: bool = False) -> list[str]:
     a terminal ends up in a scrollback buffer and a screen recording.
     """
     resolved = settings(cfg)
-    base_url = str(cfg.data.get("openai", {}).get("base_url") or "").strip()
+    base_url = _openai_base_url(cfg)
     out: list[str] = ["How tacheles reaches the transcription API", ""]
 
     out.append("  A company proxy - everything goes through a proxy server on this network.")
     out.append("      tacheles network --set-proxy http://proxy.example.com:8080")
     if resolved.proxy:
         out.append(f"      now: {redact_url(resolved.proxy)} (from {resolved.proxy_origin})")
+        relay_host = urlparse(base_url).hostname
+        if (
+            resolved.proxy_origin == "[network] proxy"
+            and relay_host not in (None, OPENAI_HOST)
+            and urlparse(resolved.proxy).hostname == relay_host
+        ):
+            out.append(f"      Warning: the relay is not a proxy ({relay_host}). Clear this proxy:")
+            out.append('      tacheles network --set-proxy ""')
     else:
         out.append("      now: not set")
     out.append("")
@@ -352,7 +363,7 @@ def guide_lines(cfg: Config, brief: bool = False) -> list[str]:
     out.append("      tacheles network --set-relay https://relay.example.com/v1")
     if base_url:
         token = "a token is stored" if resolved.relay_token else "no token stored"
-        out.append(f"      now: {base_url} ({token})")
+        out.append(f"      now: {redact_url(base_url)} ({token})")
     else:
         out.append("      now: not set - talking to api.openai.com directly")
 
@@ -451,15 +462,20 @@ def apply(cfg: Config) -> dict[str, str]:
 
 def using_relay(cfg: Config) -> bool:
     """Whether requests go somewhere other than OpenAI's own API."""
-    base = str(cfg.openai.get("base_url") or "").strip()
-    return bool(base) and "api.openai.com" not in base
+    return urlparse(_openai_base_url(cfg)).hostname not in (None, OPENAI_HOST)
+
+
+def _openai_base_url(cfg: Config) -> str:
+    return str(cfg.get("openai", "base_url") or os.environ.get("OPENAI_BASE_URL") or "").strip()
 
 
 def endpoint_line(cfg: Config) -> str:
     """One line naming where requests go, for `doctor`."""
     host, port = api_host(cfg)
-    if not using_relay(cfg):
+    if host == OPENAI_HOST:
         return f"{host} (OpenAI directly)"
+    if str(cfg.get("transcription", "backend")).lower() == "local":
+        return f"{host}:{port} (local backend)"
     resolved = settings(cfg)
     gate = "with an access token" if resolved.relay_token else "with no access token set"
     return f"{host}:{port} (self-hosted endpoint, {gate})"
@@ -472,8 +488,9 @@ def diagnose(exc: BaseException, cfg: Config) -> str:
     machine behind a corporate proxy is a dead end and "a proxy is configured but refused the
     connection" is not.
     """
-    text = f"{exc}".lower()
+    text = f"{exc} {exc.__cause__ or ''}".lower()
     resolved = settings(cfg)
+    host, _ = api_host(cfg)
     # A 401 means two different things depending on who answered it, and the difference is the
     # whole of the fix: a relay rejects its own access token, OpenAI rejects your API key.
     if using_relay(cfg) and ("401" in text or "unauthorized" in text or "relay token" in text):
@@ -504,8 +521,9 @@ def diagnose(exc: BaseException, cfg: Config) -> str:
             f"(set in {resolved.proxy_origin}); check the address, and whether it needs "
             "credentials."
         )
+    endpoint = "the API" if host == OPENAI_HOST else host
     return (
-        "could not reach the API. If this network uses a proxy, set [network] proxy with "
+        f"could not reach {endpoint}. If this network uses a proxy, set [network] proxy with "
         "`tacheles config edit` — exporting HTTPS_PROXY in a shell does not reach the background "
         "app. See docs/NETWORK.md."
     )
@@ -516,15 +534,78 @@ def diagnose(exc: BaseException, cfg: Config) -> str:
 
 def api_host(cfg: Config) -> tuple[str, int]:
     """The host and port tacheles will actually talk to, following base_url if one is set."""
-    from urllib.parse import urlparse
-
-    if cfg.data.get("local", {}) and str(cfg.general.get("backend", "")).lower() == "local":
-        url = str(cfg.data.get("local", {}).get("base_url") or "")
+    if str(cfg.get("transcription", "backend")).lower() == "local":
+        url = str(cfg.get("local", "base_url") or "http://127.0.0.1:8080/v1")
     else:
-        url = str(cfg.openai.get("base_url") or "") or "https://api.openai.com/v1"
+        url = _openai_base_url(cfg)
     parsed = urlparse(url)
     port = parsed.port or (80 if parsed.scheme == "http" else 443)
-    return parsed.hostname or "api.openai.com", port
+    return parsed.hostname or OPENAI_HOST, port
+
+
+def redact_request_values(text: str, request, client=None) -> str:
+    """Keep echoed API keys and relay tokens out of displayed server errors."""
+    headers = getattr(request, "headers", {})
+    authorization = headers.get("Authorization", "")
+    _, _, key = authorization.partition(" ")
+    # The SDK can strip Authorization from the failed response's request.
+    credentials = (authorization, key, headers.get(RELAY_HEADER), getattr(client, "api_key", None))
+    for secret in sorted(
+        {s for s in credentials if isinstance(s, str) and s}, key=len, reverse=True
+    ):
+        text = text.replace(secret, "***")
+    return "".join(char for char in text if char.isprintable() or char in "\n\t")
+
+
+_PROXY_SERVER = re.compile(r"proxy|filter|squid|zscaler|blue[ -]?coat|fortigate", re.I)
+
+
+def http_error(exc: BaseException, cfg: Config, client=None) -> str | None:
+    """Describe the origin indicated by the API error envelope and response headers."""
+    response = getattr(exc, "response", None)
+    if response is None and exc.__cause__ is not None:
+        response = getattr(exc.__cause__, "response", None)
+    if response is None:
+        return None
+
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    error = body.get("error") if isinstance(body, dict) else None
+    error_type = error.get("type") if isinstance(error, dict) else None
+    message = error.get("message") if isinstance(error, dict) else None
+
+    server = response.headers.get("server", "")
+    via = response.headers.get("via", "")
+    status = response.status_code
+    if error_type == "relay_error":
+        detail = f"HTTP {status} from your relay"
+    elif (
+        isinstance(error_type, str)
+        and error_type
+        and isinstance(message, str)
+        and not _PROXY_SERVER.search(f"{server} {via}")
+    ):
+        detail = f"HTTP {status} from OpenAI"
+        if using_relay(cfg):
+            detail += ", passed through the relay"
+    else:
+        sources = "your relay or from OpenAI" if using_relay(cfg) else "OpenAI"
+        detail = (
+            f"this {status} did not come from {sources}: something on this network answered "
+            "instead (a company proxy or filter). On a managed machine, ask whoever runs the "
+            "network, or use the local backend (docs/NETWORK.md)."
+        )
+        message = None
+    request = response.request
+    if isinstance(message, str) and message:
+        safe_message = redact_request_values(message, request, client)
+        detail += f': "{safe_message}"'
+    if server:
+        safe_server = redact_request_values(server, request, client)
+        detail += f" (server: {safe_server})"
+    return detail
 
 
 def resolve_host(host: str) -> tuple[bool, str]:

@@ -1,8 +1,13 @@
 """Proxy and certificate settings: where they come from, and what they say when they fail."""
 
+from argparse import Namespace
+from contextlib import contextmanager
+
+import httpx2
+import openai
 import pytest
 
-from tacheles import network, transcribe
+from tacheles import cli, network, transcribe
 from tacheles.config import load_config
 
 
@@ -155,7 +160,13 @@ def test_the_host_comes_from_base_url_when_one_is_set():
     assert network.api_host(cfg) == ("192.168.1.5", 80)
 
 
-def test_a_name_that_does_not_resolve_is_reported_not_raised():
+def test_a_name_that_does_not_resolve_is_reported_not_raised(monkeypatch):
+    import socket
+
+    def missing(*_args):
+        raise socket.gaierror(socket.EAI_NONAME, "name does not resolve")
+
+    monkeypatch.setattr(socket, "getaddrinfo", missing)
     ok, detail = network.resolve_host("tacheles-does-not-exist.invalid")
     assert ok is False and detail
 
@@ -170,6 +181,119 @@ def test_a_port_that_is_not_listening_is_not_reachable():
     the operating system's choice, and Windows drops where Linux and macOS refuse."""
     ok, detail = network.connect("127.0.0.1", 9, timeout=1.0)
     assert ok is False and detail
+
+
+@pytest.fixture
+def relay_check(clean_env, no_keyring, monkeypatch):
+    cfg = load_config()
+    cfg.openai["base_url"] = "https://relay.example.com/v1"
+    monkeypatch.setattr(network, "resolve_host", lambda host: (True, "192.0.2.1"))
+    monkeypatch.setattr(network, "connect", lambda host, port: (True, "1 ms"))
+    return cfg, Namespace(
+        set_proxy=None, set_ca=None, set_relay=None, set_relay_token=None, guide=False
+    )
+
+
+@contextmanager
+def mock_api(cfg, monkeypatch, reply):
+    with openai.OpenAI(
+        api_key="mock-key",
+        default_headers={"X-Relay-Token": "mock-relay-token"},
+        max_retries=0,
+        base_url=cfg.openai["base_url"],
+        http_client=httpx2.Client(transport=httpx2.MockTransport(reply)),
+    ) as client:
+        monkeypatch.setattr(transcribe, "get_client", lambda cfg: client)
+        yield client
+
+
+@pytest.mark.parametrize(
+    ("status", "reply", "server", "origin", "message"),
+    [
+        (
+            401,
+            {"type": "relay_error", "message": "Unknown relay token."},
+            "cloudflare",
+            "from your relay",
+            "Unknown relay token.",
+        ),
+        (
+            401,
+            {"type": "invalid_request_error", "message": "Incorrect API key."},
+            "",
+            "from OpenAI, passed through the relay",
+            "Incorrect API key.",
+        ),
+        (
+            400,
+            None,
+            "some-proxy",
+            "this 400 did not come from your relay or from OpenAI",
+            "ask whoever runs the network, or use the local backend (docs/NETWORK.md)",
+        ),
+    ],
+)
+def test_network_reports_who_answered(
+    relay_check, monkeypatch, capsys, status, reply, server, origin, message
+):
+    cfg, args = relay_check
+    headers = {"server": server} if server else {}
+    body = {"json": {"error": reply}} if reply else {"content": b""}
+
+    def reject(request):
+        return httpx2.Response(status, headers=headers, **body)
+
+    with mock_api(cfg, monkeypatch, reject):
+        assert cli.cmd_network(args, cfg) == 1
+    out = capsys.readouterr().out
+    assert origin in out and message in out and str(status) in out
+    assert not server or server in out
+    assert "mock-key" not in out and "mock-relay-token" not in out
+
+
+def test_network_redacts_credentials_echoed_in_a_response(relay_check, monkeypatch, capsys):
+    cfg, args = relay_check
+    body = {"error": {"type": "relay_error", "message": "Rejected mock-key and mock-relay-token."}}
+
+    def reject(request):
+        return httpx2.Response(401, headers={"server": "relay mock-relay-token"}, json=body)
+
+    with mock_api(cfg, monkeypatch, reject):
+        assert cli.cmd_network(args, cfg) == 1
+    out = capsys.readouterr().out
+    assert "Rejected *** and ***." in out
+    assert "mock-key" not in out and "mock-relay-token" not in out
+
+
+def test_network_warns_when_the_relay_is_also_the_configured_proxy(
+    relay_check, monkeypatch, capsys
+):
+    cfg, args = relay_check
+    cfg.data["network"]["proxy"] = "https://RELAY.example.com:8443"
+    monkeypatch.setattr(network, "resolve_host", lambda host: (False, "no DNS"))
+    assert cli.cmd_network(args, cfg) == 1
+    out = capsys.readouterr().out
+    assert "relay is not a proxy" in out
+    assert 'tacheles network --set-proxy ""' in out
+
+
+def test_network_and_desktop_doctor_name_the_endpoint_on_connection_error(
+    relay_check, monkeypatch, capsys
+):
+    from tacheles.desktop import doctor
+
+    cfg, args = relay_check
+
+    def offline(request):
+        raise httpx2.ConnectError("mock connection error", request=request)
+
+    with mock_api(cfg, monkeypatch, offline):
+        assert cli.cmd_network(args, cfg) == 1
+        lines, problems, _ = doctor.transcription_section(cfg, "mock-key")
+    assert problems == 1
+    for report in (capsys.readouterr().out, "\n".join(lines)):
+        assert "could not reach relay.example.com" in report.lower()
+        assert "api.openai.com" not in report
 
 
 def test_a_refusal_and_a_drop_are_reported_differently(monkeypatch):

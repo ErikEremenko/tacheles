@@ -1108,7 +1108,10 @@ def cmd_network(args, cfg: Config) -> int:
         reached, detail = network.connect(p_host, p_port)
         print(f"  {doctor.OK if reached else doctor.BAD} TCP proxy {p_host}:{p_port} — {detail}")
         if not reached:
-            print(f"\n  {doctor.BAD} the proxy itself cannot be reached; check the address.")
+            if host == network.OPENAI_HOST:
+                print(f"\n  {doctor.BAD} the proxy itself cannot be reached; check the address.")
+            else:
+                print(f"\n  {doctor.BAD} Could not reach {host} through the proxy at {p_host}.")
             return 1
     else:
         reached, detail = network.connect(host, port)
@@ -1126,6 +1129,7 @@ def cmd_network(args, cfg: Config) -> int:
     if transcribe.using_local(cfg):
         print(f"  {doctor.OK} the local backend is configured; no API call to make")
         return 0
+    client = None
     try:
         client = transcribe.get_client(cfg)
         models = transcribe.transcription_models(client)
@@ -1133,8 +1137,11 @@ def cmd_network(args, cfg: Config) -> int:
         print(f"  {doctor.WARN} {exc}")
         return 1
     except Exception as exc:  # noqa: BLE001 - the point is to explain whatever came back
-        print(f"  {doctor.BAD} {str(exc)[:160]}")
-        print(f"\n  next step: {network.diagnose(exc, cfg)}")
+        if detail := network.http_error(exc, cfg, client):
+            print(f"  {doctor.BAD} {detail}")
+        else:
+            print(f"  {doctor.BAD} {str(exc)[:160]}")
+            print(f"\n  next step: {network.diagnose(exc, cfg)}")
         return 1
     print(f"  {doctor.OK} reached, {len(models)} transcription model(s) available")
     return 0
