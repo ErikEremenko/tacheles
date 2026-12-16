@@ -343,9 +343,12 @@ def guide_lines(cfg: Config, brief: bool = False) -> list[str]:
         out.append("      now: not set")
     out.append("")
 
-    out.append("  A relay - api.openai.com is blocked outright and no proxy will reach it. A relay")
-    out.append("  is a small endpoint you control that forwards to OpenAI. It holds no key of its")
-    out.append("  own: yours is sent through it, so the account and the billing stay yours.")
+    out.append("  A relay - an endpoint of your own that forwards to OpenAI, for a network where")
+    out.append(
+        "  no proxy reaches it. It holds no key of its own: yours is sent through it, so the"
+    )
+    out.append("  account and the billing stay yours. On a managed network, check first that this")
+    out.append("  is something you are allowed to use.")
     out.append("      tacheles network --set-relay https://relay.example.com/v1")
     if base_url:
         token = "a token is stored" if resolved.relay_token else "no token stored"
@@ -360,8 +363,8 @@ def guide_lines(cfg: Config, brief: bool = False) -> list[str]:
             "    name does not resolve        -> DNS, often a VPN not using the VPN's DNS",
             "    connection refused/timed out -> a proxy is needed, or the API is blocked",
             "    certificate verify failed    -> the inspecting proxy's certificate: --set-ca",
-            "    403 from something that is   -> a filter is intercepting, not OpenAI;",
-            "      not OpenAI                    a relay is the usual answer",
+            "    403 from something other    -> something between you and the API is answering;",
+            "      than OpenAI                   ask whoever runs the network what it allows",
             "",
             "  `tacheles network` with no options runs the checks and says which it found.",
             "  Full write-up, including how to run a relay: docs/NETWORK.md",

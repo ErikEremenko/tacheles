@@ -129,7 +129,11 @@ jobs:
           exit 0
       # One zip, because the release asset is now a folder. install.ps1 downloads and expands it.
       - name: Package
-        run: Compress-Archive -Path dist/tacheles/* -DestinationPath tacheles-windows.zip
+        run: |
+          # The licence travels with the binary, so somebody who downloads the archive and never
+          # sees the repository still has the terms the software is offered under.
+          Copy-Item LICENSE dist/tacheles/LICENSE
+          Compress-Archive -Path dist/tacheles/* -DestinationPath tacheles-windows.zip
       - uses: actions/upload-artifact@v4
         with:
           name: tacheles-windows-exe

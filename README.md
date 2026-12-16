@@ -299,20 +299,20 @@ connection to OpenAI. Everything else in this README (profiles, `fix`, `review`,
 `retry`, `history`) works the same. Recording happens inside the background app, so `toggle`,
 `start`, `stop` and `cancel` are the hotkeys' job here rather than commands.
 
-### The three permissions
+### Permissions: one is needed, two are improvements
 
-macOS will not let any of this happen until you allow it, and each denial fails in its own quiet
-way. `tacheles doctor` reports all three and says where to go.
+**Only Microphone is required**, and macOS prompts for it the first time tacheles records. The
+other two each want an administrator password, which a company-managed Mac will not give you, so
+tacheles works without them and `tacheles doctor` reports them as optional rather than as errors.
 
-| System Settings > Privacy & Security | Without it |
-|---|---|
-| **Microphone** | Core Audio hands over a stream of digital silence. No error, no warning |
-| **Input Monitoring** | The event tap installs and simply never sees a key. The hotkey does nothing |
-| **Accessibility** | Cmd+V is sent and dropped. The transcript stays on the clipboard |
+| System Settings > Privacy & Security | Needed? | Without it |
+|---|---|---|
+| **Microphone** | **yes** | Core Audio hands over a stream of digital silence. No error, no warning |
+| **Input Monitoring** | no | The hotkey is registered with the window server instead, which covers every shortcut tacheles ships. Only a chord that cannot be registered needs this |
+| **Accessibility** | no | Cmd+V cannot be sent, so the transcript is left on the clipboard and the banner says to paste it |
 
-The first two are prompted for the first time tacheles records or starts its tap. Accessibility is
-never prompted automatically — add tacheles by hand, or use `general.output_mode = "clipboard"` and
-press Cmd+V yourself.
+If a hotkey is taken by another application, the menu-bar icon has **Start dictation / Stop and
+transcribe**, which needs no permission at all.
 
 To uninstall:
 

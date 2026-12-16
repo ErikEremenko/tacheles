@@ -4,7 +4,8 @@ The same command and the same menu item should do the same thing on every platfo
 platform genuinely cannot do something, the item stays visible and says why — never silently
 missing.
 
-Read from the code on 15.12.2026 and corrected on 16.12.2026. Items marked with a pull request
+Read from the code on 15.12.2026 and corrected on 16.12.2026, the second time after testing each
+command rather than reading its registration. Items marked with a pull request
 number arrive with it; everything else is in 0.3.10.
 
 **Linux** means a GNOME session with the bundled Shell extension; **Windows** and **macOS** mean the
@@ -37,12 +38,13 @@ on each side.
 | `last` | yes | yes | yes | including `--timings` |
 | `history` | yes | yes | yes | |
 | `transcribe` | yes | yes | yes | |
-| `run` | yes | yes | yes | on Linux foreground only, no icon |
+| `run` | **differs** | yes | yes | does not exist on Linux: there is no background app |
 | `restart` | **differs** | yes | yes | nothing to restart on Linux |
 | `doctor` / `selftest` | yes | yes | yes | |
 | `network` | yes | yes | yes | |
 | `update` | yes | yes | yes | frozen builds fixed in #20 |
-| `setup` / `uninstall` | yes | yes | yes | |
+| `setup` | **differs** | yes | yes | not on Linux; the installer runs `auth login` and `install-hotkeys` |
+| `uninstall` | yes | yes | yes | |
 | `autostart` | yes | yes | yes | systemd / Startup / LaunchAgent |
 | `install-hotkeys` | yes | **differs** | **differs** | GNOME only; elsewhere `run` owns the keys |
 | `install-indicator` | yes | **differs** | **differs** | GNOME extension; elsewhere the icon is built in |

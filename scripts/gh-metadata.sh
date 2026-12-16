@@ -4,7 +4,7 @@ set -euo pipefail
 REPO="${1:-ErikEremenko/tacheles}"
 
 gh repo edit "$REPO" \
-  --description "Push-to-talk dictation for Linux that knows your technical vocabulary and learns the words it gets wrong. OpenAI or fully local." \
+  --description "Push-to-talk dictation for Linux, Windows and macOS that knows your technical vocabulary and learns the words it gets wrong. OpenAI or fully local." \
   --homepage "https://github.com/$REPO#readme"
 
 gh repo edit "$REPO" --add-topic dictation --add-topic speech-to-text --add-topic linux \

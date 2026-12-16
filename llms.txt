@@ -1,6 +1,6 @@
 # tacheles
 
-> Push-to-talk dictation for Linux that knows your technical vocabulary and learns the terms it
+> Push-to-talk dictation for Linux, Windows and macOS that knows your technical vocabulary and learns the terms it
 > gets wrong. Records the microphone on a hotkey, transcribes with the OpenAI API or a local
 > Whisper server, corrects the result against your own word list, and puts the text on the
 > clipboard.
@@ -15,10 +15,12 @@ is" for Redis, "P and PM" for pnpm. Fixing the transcript costs more than typing
 the friction just moves. tacheles sends a vocabulary list with each request, corrects the returned
 text against that same list, and permanently learns any correction the user confirms.
 
-Platform: Linux. First-class on GNOME/Wayland (hotkey installer and a top-bar indicator);
+Platform: Linux, Windows and macOS. First-class on GNOME/Wayland (hotkey installer and a top-bar indicator);
 the core works on X11, KDE, sway and Hyprland with a manually bound hotkey.
-Also Windows 10/11: a self-contained tacheles.exe installed per user with one PowerShell line,
-a tray app with a global hotkey, and the key in Windows Credential Manager. Tested in CI only.
+Windows 10/11: a self-contained tacheles.exe installed per user with one PowerShell line, a tray
+app with a global hotkey, and the key in Windows Credential Manager. macOS (Apple silicon): a
+menu-bar app, the key in the login Keychain, and a hotkey registered with the window server, so it
+needs no Input Monitoring and no administrator. All three are tested in CI on every change.
 Language: Python 3.11+. Single runtime dependency on Linux: the `openai` SDK.
 Licence: MIT.
 
