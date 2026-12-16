@@ -219,6 +219,7 @@ def test_managed_keychain_tokens_are_swapped_by_origin(fake_keychain, tmp_path, 
     assert network.RELAY_HEADER not in probe(byok).headers
     local = load_config(path)
     local.data["transcription"]["backend"] = "local"
+    local.data["local"]["base_url"] = "https://local.example.com/v1"
     assert network.RELAY_HEADER not in probe(local).headers
 
     use(other_port)

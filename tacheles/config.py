@@ -51,7 +51,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "transcription": {
         # "openai" sends audio to api.openai.com. "local" sends it to a server on your own
-        # machine that speaks the same API — whisper.cpp's server, faster-whisper-server,
+        # machine that speaks the same API — mlx-audio, faster-whisper-server,
         # Speaches and LocalAI all do. Nothing else in tacheles changes: the vocabulary and
         # correction layers work identically either way.
         "backend": "openai",
@@ -80,7 +80,7 @@ DEFAULTS: dict[str, Any] = {
         # Where your local transcription server listens. whisper.cpp's `whisper-server`
         # defaults to :8080, faster-whisper-server and Speaches to :8000.
         "base_url": "http://127.0.0.1:8080/v1",
-        "model": "whisper-1",
+        "model": "",  # an unset local model inherits [openai] model for older configs
         # Most local servers ignore auth entirely, but the OpenAI SDK insists on something.
         "api_key": "local",
         "timeout": 300.0,
@@ -574,15 +574,16 @@ def set_value(section: str, key: str, value, path: Path | None = None) -> Path:
 
 
 def set_values(values: dict[tuple[str, str], Any], path: Path | None = None) -> Path:
-    """Write related settings together, removing keys whose value is None."""
+    """Replace the config atomically, removing keys whose value is None."""
     try:
         import tomlkit
     except ImportError:
         tomlkit = None
 
     p = path or config_path()
+    target = p.resolve() if p.is_symlink() else p
     try:
-        original = p.read_text(encoding="utf-8") if p.exists() else ""
+        original = target.read_text(encoding="utf-8") if target.exists() else ""
         doc = tomlkit.parse(original) if tomlkit else tomllib.loads(original)
         for (section, key), value in values.items():
             if value is None:
@@ -596,4 +597,16 @@ def set_values(values: dict[tuple[str, str], Any], path: Path | None = None) -> 
         tomllib.loads(text)
     except (OSError, ValueError, TypeError) as exc:
         raise ConfigError(f"Could not update TOML config {p}") from exc
-    return write_private(p, text)
+
+    secure_dir(p.parent)
+    if target.parent != p.parent:
+        target.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=target.parent)
+    draft = Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(draft, target)
+    finally:
+        draft.unlink(missing_ok=True)
+    return p

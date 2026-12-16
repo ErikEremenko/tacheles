@@ -17,9 +17,11 @@ import os
 import re
 import subprocess
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from urllib.parse import urlparse
 
 from . import host, network
 from .config import Config, Profile, config_dir, write_private
@@ -232,12 +234,22 @@ def using_local(cfg: Config) -> bool:
     return str(cfg.data.get("transcription", {}).get("backend", "openai")).lower() == "local"
 
 
+def managed_local(cfg: Config) -> bool:
+    return using_local(cfg) and "managed" in cfg.data.get("local", {})
+
+
 def needs_openai_key(cfg: Config) -> bool:
     return not using_local(cfg) and not network.using_managed_relay(cfg)
 
 
+def _explicit_local_model(cfg: Config) -> str | None:
+    model = cfg.get("local", "model")
+    # Older generated configs set whisper-1 while transcription used [openai] model.
+    return str(model) if model and model != "whisper-1" else None
+
+
 def local_model(cfg: Config) -> str:
-    return str(cfg.data.get("local", {}).get("model") or "whisper-1")
+    return _explicit_local_model(cfg) or str(cfg.openai.get("model", "gpt-transcribe"))
 
 
 def _authorize_managed_request(request, *, origin: str, token: str) -> None:
@@ -285,15 +297,18 @@ _CLIENT_CACHE: dict[tuple, object] = {}
 def _client_identity(cfg: Config) -> tuple:
     """Everything that would make a different client. The key itself is hashed, never stored."""
     net = network.settings(cfg)
-    local_backend = using_local(cfg)
-    managed = network.using_managed_relay(cfg)
     key = find_api_key(cfg)[0] if needs_openai_key(cfg) else None
     local = cfg.data.get("local", {})
     return (
-        local_backend,
-        managed,
+        using_local(cfg),
+        managed_local(cfg),
+        repr(local.get("managed")),
+        repr(local.get("launch_agent")),
+        repr(local.get("server_root")),
+        network.using_managed_relay(cfg),
         network.openai_base_url(cfg),
         str(local.get("base_url") or ""),
+        str(local.get("model") or ""),
         float(cfg.openai.get("timeout", 120)),
         float(local.get("timeout", 300)),
         int(cfg.openai.get("max_retries", 3)),
@@ -332,23 +347,46 @@ def get_client(cfg: Config):
 
 
 def _build_client(cfg: Config):
-    """Build the API client.
+    """Select the transcription backend before resolving its credentials.
 
-    A local backend is the same client pointed at a different base_url: whisper.cpp's server,
-    faster-whisper-server, Speaches and LocalAI all implement /v1/audio/transcriptions. That is
-    why local support costs almost nothing here — and why the vocabulary and correction layers,
-    which are the parts that actually make dictation usable for technical speech, work exactly
-    the same with a local model. If anything they matter more, because small local models are
-    worse at rare terms than gpt-transcribe is.
+    Local takes precedence over relay settings. A local managed marker requires the
+    verified mlx-audio transport. Otherwise local uses its configured server.
+    For cloud transcription, managed mode requires its relay URL and access token.
+    BYOK uses a personal OpenAI key with the default API or the configured endpoint.
     """
     from openai import OpenAI
 
     if using_local(cfg):
+        from .local import managed_root
+        from .macos.local_server import ServerError
+
         local = cfg.data.get("local", {})
         timeout = float(local.get("timeout", 300))
+        base_url = str(local.get("base_url") or "http://127.0.0.1:8080/v1")
+        try:
+            root = managed_root(cfg)
+        except ServerError as exc:
+            raise TranscribeError(str(exc)) from exc
+        if root is not None:
+            return loopback_client(
+                base_url,
+                timeout,
+                str(local.get("api_key") or "local"),
+                managed_root=root,
+                guard_operations=True,
+            )
+        # A local dictation must bypass even an explicit proxy and redirects.
+        parsed = urlparse(base_url)
+        if parsed.scheme == "http" and parsed.hostname in network.ALWAYS_DIRECT:
+            return loopback_client(
+                base_url,
+                timeout,
+                str(local.get("api_key") or "local"),
+                max_retries=int(cfg.openai.get("max_retries", 3)),
+            )
         client = OpenAI(
             api_key=str(local.get("api_key") or "local"),
-            base_url=str(local.get("base_url") or "http://127.0.0.1:8080/v1"),
+            base_url=base_url,
             timeout=timeout,
             max_retries=int(cfg.openai.get("max_retries", 3)),
             **_transport(cfg, timeout),
@@ -356,11 +394,9 @@ def _build_client(cfg: Config):
         client._voxkey_key_origin = "local backend (no key needed)"  # noqa: SLF001
         return client
 
-    base = cfg.openai.get("base_url")
+    base = network.openai_base_url(cfg)
     if network.using_managed_relay(cfg):
-        base = network.managed_base_url(
-            str(base or ""), verify_tls=cfg.get("network", "verify_tls", True)
-        )
+        base = network.managed_base_url(base, verify_tls=cfg.get("network", "verify_tls", True))
         key, origin = "managed-relay", network.MANAGED_RELAY_NOTICE
     else:
         key, origin = find_api_key(cfg)
@@ -383,20 +419,108 @@ def _build_client(cfg: Config):
     return client
 
 
+def loopback_client(
+    base_url: str,
+    timeout: float,
+    api_key: str = "local",
+    max_retries: int = 0,
+    *,
+    managed_root: Path | None = None,
+    guard_operations: bool = False,
+):
+    from openai import DefaultHttpxClient, OpenAI
+
+    client = OpenAI(
+        base_url=base_url,
+        api_key=api_key,
+        timeout=timeout,
+        max_retries=max_retries,
+        http_client=DefaultHttpxClient(
+            trust_env=False,
+            follow_redirects=False,
+            transport=_managed_transport(managed_root, base_url, guard_operations)
+            if managed_root
+            else None,
+        ),
+    )
+    client._voxkey_key_origin = "local backend (no key needed)"  # noqa: SLF001
+    return client
+
+
+def _managed_transport(root: Path, base_url: str, guard_operations: bool):
+    try:
+        import httpcore2 as httpcore
+        import httpx2 as httpx
+    except ImportError:
+        import httpcore
+        import httpx
+
+    from .macos import local_server
+
+    class ManagedBackend(httpcore.SyncBackend):
+        def connect_tcp(self, host, port, **kwargs):
+            pid = local_server.verify_listener(root, base_url)
+            stream = super().connect_tcp(host, port, **kwargs)
+            try:
+                local_server.verify_connection(pid, port, stream.get_extra_info("client_addr"))
+            except BaseException:
+                stream.close()
+                raise
+            return stream
+
+    class ManagedTransport(httpx.BaseTransport):
+        def __init__(self):
+            self.pool = httpcore.ConnectionPool(
+                network_backend=ManagedBackend(), max_keepalive_connections=0
+            )
+
+        def handle_request(self, request):
+            if (
+                request.url.scheme != "http"
+                or request.url.host != local_server.HOST
+                or base_url != local_server.base_url(request.url.port or 80)
+            ):
+                raise local_server.ServerError(
+                    "Invalid tacheles mlx-audio URL. Check `tacheles local status`."
+                )
+            # Normal dictation must not load a model while a local command is
+            # switching models or benchmarking. Those commands own the lock already.
+            with local_server.operation(shared=True) if guard_operations else nullcontext():
+                response = self.pool.request(
+                    request.method,
+                    str(request.url),
+                    headers=request.headers.raw,
+                    content=request.stream,
+                    extensions=request.extensions,
+                )
+            return httpx.Response(
+                response.status, headers=response.headers, content=response.content
+            )
+
+        def close(self):
+            self.pool.close()
+
+    return ManagedTransport()
+
+
 # --------------------------------------------------------------------------- model choice
 
 
 def list_available_models(client) -> list[str]:
     from openai import APIConnectionError
 
+    from .macos.local_server import ServerError
+
     try:
         return sorted(m.id for m in client.models.list())
-    except APIConnectionError as exc:
-        host = exc.request.url.host
-        if host and host != network.OPENAI_HOST:
-            raise TranscribeError(_connection_message(host)) from exc
-        raise TranscribeError(f"Could not list models: {exc}") from exc
     except Exception as exc:  # noqa: BLE001 - surfaced to the user, never fatal
+        server_error = exc if isinstance(exc, ServerError) else exc.__cause__
+        if isinstance(server_error, ServerError):
+            raise TranscribeError(str(server_error)) from exc
+        if isinstance(exc, APIConnectionError):
+            host = exc.request.url.host
+            if host and host != network.OPENAI_HOST:
+                raise TranscribeError(_connection_message(host)) from exc
         detail = network.redact_request_values(str(exc), getattr(exc, "request", None), client)
         raise TranscribeError(f"Could not list models: {detail}") from exc
 
@@ -519,10 +643,12 @@ def transcribe_file(
 
     # The preferred model is tried directly. Asking /v1/models first told us nothing we could not
     # learn from the attempt itself, and cost a round trip on every single dictation.
-    chosen = model or str(cfg.openai.get("model", "gpt-transcribe"))
+    local = using_local(cfg)
+    preferred = local_model(cfg) if local else str(cfg.openai.get("model", "gpt-transcribe"))
+    chosen = model or preferred
     params = _build_params(cfg, profile, chosen)
     dropped: list[str] = []
-    resolved_once = model is not None  # an explicit model is the caller's business, not ours
+    resolved_once = model is not None or (local and _explicit_local_model(cfg) is not None)
 
     started = time.monotonic()
     last_exc: Exception | None = None
@@ -597,6 +723,11 @@ def _connection_message(host: str) -> str:
 def _friendly_error(exc: Exception, cfg: Config, client) -> str:
     import openai
 
+    from .macos.local_server import ServerError
+
+    server_error = exc if isinstance(exc, ServerError) else exc.__cause__
+    if isinstance(server_error, ServerError):
+        return str(server_error)
     if (
         network.using_managed_relay(cfg)
         and not using_local(cfg)

@@ -82,7 +82,9 @@ def uninstall() -> bool:
 
 def _launchctl(*args: str) -> tuple[bool, str]:
     try:
-        done = subprocess.run(["launchctl", *args], capture_output=True, timeout=20, check=False)
+        done = subprocess.run(
+            ["/bin/launchctl", *args], capture_output=True, timeout=20, check=False
+        )
     except (OSError, subprocess.SubprocessError) as exc:
         return False, str(exc)
     detail = (done.stderr or done.stdout).decode("utf-8", "replace").strip()
