@@ -25,6 +25,7 @@ classifiers = [
 ]
 dependencies = [
   "openai>=3.6,<4",
+  "tomlkit>=0.13",
   # Neither Windows nor macOS has a recorder, clipboard tool or shortcut runner to shell out
   # to, so these do those jobs there. Linux installs none of them.
   "sounddevice>=0.5; sys_platform == 'win32' or sys_platform == 'darwin'",

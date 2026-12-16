@@ -539,34 +539,17 @@ def set_value(section: str, key: str, value, path: Path | None = None) -> Path:
 
 def set_values(values: dict[tuple[str, str], Any], path: Path | None = None) -> Path:
     """Write related settings together, preserving comments and layout."""
+    import tomlkit
+
     p = path or config_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    text = p.read_text(encoding="utf-8") if p.exists() else ""
-    for (section, key), value in values.items():
-        text = _set_toml_value(text, section, key, value)
+    try:
+        doc = tomlkit.parse(p.read_text(encoding="utf-8")) if p.exists() else tomlkit.document()
+        for (section, key), value in values.items():
+            if section not in doc:
+                doc[section] = tomlkit.table()
+            doc[section][key] = tomlkit.value(render_toml_value(value))
+        text = doc.as_string()
+        tomllib.loads(text)
+    except (OSError, ValueError, TypeError) as exc:
+        raise ConfigError(f"Could not update TOML config {p}") from exc
     return write_private(p, text)
-
-
-def _set_toml_value(text: str, section: str, key: str, value) -> str:
-    import re
-
-    rendered = render_toml_value(value)
-
-    sec_re = re.compile(rf"^\[{re.escape(section)}\]\s*$", re.M)
-    key_re = re.compile(rf"^(\s*{re.escape(key)}\s*=\s*).*$", re.M)
-
-    sec = sec_re.search(text)
-    if sec:
-        nxt = re.compile(r"^\[", re.M).search(text, sec.end())
-        end = nxt.start() if nxt else len(text)
-        block = text[sec.end() : end]
-        if key_re.search(block):
-            # A function, not a template string. re.sub reads backslashes in a replacement as
-            # escapes, so a Windows path went in as `\U...` and raised "bad escape \U" before it
-            # ever reached the file -- `tacheles config --set-ca-bundle C:\Users\...` died with a
-            # traceback from inside the regex engine.
-            block = key_re.sub(lambda m: m.group(1) + rendered, block, count=1)
-        else:
-            block = block.rstrip("\n") + f"\n{key} = {rendered}\n\n"
-        return text[: sec.end()] + block + text[end:]
-    return text.rstrip("\n") + f"\n\n[{section}]\n{key} = {rendered}\n"

@@ -32,6 +32,30 @@ def test_relay_mode_defaults_to_byok():
     assert load_config().data["network"]["relay_mode"] == "byok"
 
 
+def test_setting_relay_mode_preserves_commented_toml(tmp_path, monkeypatch):
+    monkeypatch.setattr("getpass.getpass", lambda prompt: "")
+    path = tmp_path / "relay.toml"
+    original = (
+        "# user settings\n"
+        "[network] # proxy settings\n"
+        'proxy = "http://proxy.example.com:8080" # corporate proxy\n'
+        'relay_mode = "byok" # billing mode\n'
+        "verify_tls = true\n\n"
+        "[audio]\nrate = 16000\n"
+    )
+    path.write_text(original, encoding="utf-8")
+
+    assert cli.main(["--config", str(path), "network", "--set-relay", RELAY, "--managed"]) == 0
+
+    cfg = load_config(path)
+    assert cfg.openai["base_url"] == f"{RELAY}/v2"
+    assert cfg.get("network", "relay_mode") == "managed"
+    assert cfg.get("network", "proxy") == "http://proxy.example.com:8080"
+    assert cfg.get("network", "verify_tls") is True
+    assert cfg.get("audio", "rate") == 16000
+    assert original.replace('"byok"', '"managed"') in path.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("alternate_config", [False, True])
 def test_network_command_sets_managed_mode_and_can_restore_byok(
     monkeypatch, capsys, tmp_path, alternate_config
