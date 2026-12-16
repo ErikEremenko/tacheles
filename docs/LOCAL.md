@@ -1,17 +1,63 @@
 # Running without the cloud
 
-tacheles can send your audio to OpenAI, or to a transcription server on your own machine. The
-second option is a two-line config change, and everything that makes tacheles useful works
-identically either way: the vocabulary, the corrections, the learning.
+tacheles can send your audio to OpenAI or to a transcription server on your own machine.
+Both backends use the same local vocabulary corrections and learning.
 
-> **Experimental.** The parts below that concern tacheles are tested; the servers are not, and one
-> claim here was wrong until 16.12.2026 — see *Which servers actually work* before choosing one.
+## One-step install (macOS)
 
-## Why this works so cheaply
+Run these commands from a logged-in session on an Apple Silicon Mac with macOS 14 or newer.
 
-faster-whisper-server, Speaches and LocalAI implement the same `/v1/audio/transcriptions` endpoint
-that OpenAI does. So the local backend is not a second implementation; it is the same client
-pointed somewhere else, with no credential.
+```bash
+tacheles local install --dry-run --model both
+tacheles local install
+```
+
+The installer asks which model to download and waits for approval. Use
+`tacheles local install --model both` to install both, or pass `--model qwen3` or
+`--model parakeet` to specify one. `--yes` approves the downloads and selects Qwen3
+if you omit `--model`.
+
+| Choice | Download and model disk space | Estimated free RAM to budget | When to pick it |
+|---|---:|---:|---|
+| [`qwen3`](https://huggingface.co/mlx-community/Qwen3-ASR-1.7B-8bit/tree/a8379a2e2f9e313c9292cdf1af4055ab56d50d55) | 2.47 GB | 4 GB | Recommended for multilingual dictation, including profiles that specify a language. |
+| [`parakeet`](https://huggingface.co/mlx-community/parakeet-tdt-0.6b-v3/tree/ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15) | 2.51 GB | 5 GB | Try it for lower latency when automatic language detection works well for you. |
+
+These are the MLX snapshots. Allow about 2 GB of additional disk space for the shared
+runtime and installation overhead. The RAM figures are planning estimates for one model.
+Compare actual resource use and transcripts with the benchmark.
+
+The installer uses a dedicated Python environment under the tacheles data directory.
+It downloads through the proxy and CA bundle in `[network]`, when configured, and
+runs mlx-audio as a per-user LaunchAgent on `127.0.0.1:8000` or the next available port.
+It checks each selected model with silence and a tone, writes the active model's path
+and URL to your settings, and restarts the tacheles background app. Both models support
+inference offline after installation. Dictation audio stays on the Mac.
+
+```bash
+tacheles local status
+tacheles local use parakeet
+tacheles local bench --recordings 30 --models qwen3 parakeet
+tacheles local stop
+tacheles local start
+tacheles local uninstall
+```
+
+The benchmark runs the newest saved WAVs (including failed recordings) plus three
+non-speech clips through the selected models. It reloads the server between models
+to measure each one's memory use in a fresh process. The Markdown report in the
+tacheles data directory contains timings, peak server RSS, language guesses and
+transcripts side by side for your own review. `--reference openai` explicitly sends
+the benchmark clips to your configured OpenAI backend if an API key is available.
+
+`local stop` unloads the server for the current login session. To remove the
+LaunchAgent, runtime and logs, run `local uninstall`. It asks whether to delete the
+downloaded models too. Choose another backend explicitly in your configuration if
+you want to resume dictation after uninstalling.
+
+## Connecting to an existing server
+
+mlx-audio, faster-whisper-server, Speaches and LocalAI implement the
+`/v1/audio/transcriptions` endpoint. Point tacheles at the server's base URL.
 
 ```toml
 [transcription]
@@ -31,6 +77,7 @@ that listens on another port.
 
 | Server | OpenAI-compatible path | Works with tacheles as configured above |
 |---|---|---|
+| **mlx-audio** | yes | yes — use its local model path or Hugging Face model ID |
 | **faster-whisper-server** | yes | yes — defaults to port 8000 |
 | **Speaches** | yes | yes |
 | **LocalAI** | yes | yes |
@@ -86,21 +133,12 @@ number and not one measured through tacheles. Expect to benchmark your own box.
 
 The roadmap, in the order it is likely to happen:
 
-1. **A bundled local option.** `tacheles setup-local` fetches a model and writes the config,
-   so privacy-first users are not asked to compile anything.
-2. **Automatic fallback.** Cloud when reachable, local when not, chosen per dictation.
-3. **Learning from the difference.** When the same audio is available to both backends, the
+1. **Automatic fallback.** Cloud when reachable, local when not, chosen per dictation.
+2. **Learning from the difference.** When the same audio is available to both backends, the
    corrections needed locally are exactly the aliases worth teaching. That feedback loop is the
    interesting part, and it only exists because correction is separate from transcription.
 
-## Status: built, not yet proven
+## Test status
 
-Be aware of exactly how far this has been tested. The client correctly targets a configured
-`base_url` without requiring a credential, and that is covered by a test. **No transcript in this
-project has yet been produced by a local server** - every dictation behind the accuracy and
-latency numbers elsewhere in these docs came from `gpt-transcribe`.
-
-So the wiring is real and the endpoint is a published standard that four separate servers
-implement, but nobody has yet run the whole path end to end and reported back. If you do, an issue
-saying which server, which model, which hardware and how it went is the single most valuable
-contribution to this feature right now - including if it does not work.
+Automated tests mock the managed server and downloads. The Apple Silicon installation,
+launchd lifecycle and real model inference still need an end-to-end run on a Mac.

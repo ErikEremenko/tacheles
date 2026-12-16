@@ -57,6 +57,9 @@ artifacts = ["tacheles/data/*.toml", "tacheles/data/local-silence.wav", "tachele
 [tool.hatch.build.targets.wheel.shared-data]
 "data/tacheles.desktop" = "share/applications/tacheles.desktop"
 
+[tool.hatch.build.targets.sdist]
+artifacts = ["tacheles/data/local-silence.wav"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"
