@@ -8,11 +8,14 @@ endpoint a corporate NAT will have already exhausted.
 
 from __future__ import annotations
 
+import platform
 import sys
+import tarfile
 
 import pytest
 
 from tacheles import update
+from tacheles.config import Config
 
 # --------------------------------------------------------------------------- which install
 
@@ -169,14 +172,122 @@ def test_an_unknown_newest_version_is_reported_not_assumed(monkeypatch, capsys):
     assert "could not find out" in capsys.readouterr().out
 
 
-def test_a_frozen_build_is_told_to_rerun_the_installer(monkeypatch, capsys):
-    monkeypatch.setattr(sys, "frozen", True, raising=False)
+@pytest.fixture
+def frozen_update(tmp_path, monkeypatch):
+    parent = tmp_path / "data"
+    app = parent / "app"
+    (app / "_internal").mkdir(parents=True)
+    (app / "tacheles").write_text("old executable")
+    (app / "_internal" / "library").write_text("old library")
+    (parent / "settings.toml").write_text("keep me")
+    staging = tmp_path / "release"
+    (staging / "_internal").mkdir(parents=True)
+    (staging / "tacheles").write_text("new executable")
+    (staging / "_internal" / "library").write_text("new library")
+    archive = tmp_path / "release.tar.gz"
+    with tarfile.open(archive, "w:gz") as bundle:
+        bundle.add(staging, arcname=".")
+
+    monkeypatch.setattr(
+        update, "detect", lambda: update.Install(update.FROZEN, str(app / "tacheles"))
+    )
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(platform, "machine", lambda: "arm64")
     monkeypatch.setattr(update, "latest_version", lambda **_: "99.0.0")
-    ran = []
-    monkeypatch.setattr(update, "_run", lambda argv, timeout=0: ran.append(argv) or (True, ""))
+    return app, archive
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="exercises POSIX bundle replacement")
+@pytest.mark.parametrize(
+    ("system", "machine", "asset"),
+    [
+        ("Darwin", "arm64", "tacheles-macos-arm64.tar.gz"),
+        ("Linux", "x86_64", "tacheles-linux-x86_64.tar.gz"),
+        ("Linux", "aarch64", "tacheles-linux-aarch64.tar.gz"),
+    ],
+)
+def test_a_frozen_build_is_replaced_and_restarted(
+    frozen_update, monkeypatch, capsys, system, machine, asset
+):
+    app, archive = frozen_update
+    monkeypatch.setattr(platform, "system", lambda: system)
+    monkeypatch.setattr(platform, "machine", lambda: machine)
+    downloaded = []
+    restarted = []
+    cfg = Config(
+        {"network": {"proxy": "http://proxy.example.com:8080"}}, app.parent / "settings.toml"
+    )
+    context = update.tls_context(cfg)
+    monkeypatch.setattr(update, "tls_context", lambda c: context if c is cfg else None)
+
+    def download(url, timeout):
+        downloaded.append(url)
+        return archive.open("rb")
+
+    def opener(*handlers):
+        assert any(getattr(h, "_context", None) is context for h in handlers)
+        assert any(
+            getattr(h, "proxies", {}).get("https") == cfg.data["network"]["proxy"] for h in handlers
+        )
+        return type("Opener", (), {"open": staticmethod(download)})()
+
+    def restart(argv, **kwargs):
+        restarted.append(argv)
+        assert kwargs["env"]["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
+        assert (app / "tacheles").read_text() == "new executable"
+        assert (app / "_internal" / "library").read_text() == "new library"
+        return True, "restarted"
+
+    monkeypatch.setattr(update.urllib.request, "build_opener", opener)
+    monkeypatch.setattr(update, "_run", restart)
+    assert update.run(cfg=cfg) == 0
+    assert downloaded == [f"{update.LATEST_URL}/download/{asset}"]
+    assert (app.parent / "settings.toml").read_text() == "keep me"
+    assert restarted == [[str(app / "tacheles"), "--config", str(cfg.source_path), "restart"]]
+    assert "installed 99.0.0" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="exercises POSIX bundle replacement")
+def test_a_failed_frozen_replacement_restores_the_build_and_prints_the_installer(
+    frozen_update, monkeypatch, capsys
+):
+    app, archive = frozen_update
+    monkeypatch.setattr(
+        update.urllib.request,
+        "build_opener",
+        lambda *_: type(
+            "Opener", (), {"open": staticmethod(lambda *_a, **_kw: archive.open("rb"))}
+        )(),
+    )
+    replace = update.os.replace
+
+    def fail_install(src, dst):
+        if dst == app and src.name != "previous":
+            raise PermissionError("test location is read-only")
+        replace(src, dst)
+
+    monkeypatch.setattr(update.os, "replace", fail_install)
+    monkeypatch.setattr(update, "_run", lambda *a, **kw: pytest.fail("the update did not install"))
     assert update.run() == 0
-    assert ran == [], "pip must not be used to update a self-contained build"
-    assert "installer again" in capsys.readouterr().out
+    assert (app / "tacheles").read_text() == "old executable"
+    out = capsys.readouterr().out
+    assert "test location is read-only" in out
+    assert (
+        f"curl -fsSL https://raw.githubusercontent.com/{update.REPO}/main/install.sh | bash" in out
+    )
+
+
+def test_frozen_windows_prints_the_installer_without_trying_to_replace_the_exe(
+    frozen_update, monkeypatch, capsys, on_windows
+):
+    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    monkeypatch.setattr(
+        update.urllib.request, "build_opener", lambda *_: pytest.fail("Windows uses the installer")
+    )
+    assert update.run() == 0
+    out = capsys.readouterr().out
+    assert "running executable" in out
+    assert f"irm https://raw.githubusercontent.com/{update.REPO}/main/install.ps1 | iex" in out
 
 
 def test_a_failed_upgrade_says_what_to_run_by_hand(monkeypatch, capsys):

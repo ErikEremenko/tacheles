@@ -1221,7 +1221,7 @@ def cmd_restart(args, cfg: Config) -> int:
     """Stop the background app and start it again."""
     from . import update
 
-    worked, why = update.restart()
+    worked, why = update.restart(cfg)
     print(f"tacheles: {why}")
     return 0 if worked else 1
 

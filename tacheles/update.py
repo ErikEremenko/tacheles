@@ -21,10 +21,14 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import platform
 import re
+import shutil
 import socket
 import subprocess
 import sys
+import tarfile
+import tempfile
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -34,6 +38,7 @@ from . import __version__
 
 REPO = "ErikEremenko/tacheles"
 LATEST_URL = f"https://github.com/{REPO}/releases/latest"
+DOWNLOAD_URL = f"{LATEST_URL}/download"
 #: Long enough for a slow corporate proxy, short enough that `update` is not a hang.
 TIMEOUT = 20
 
@@ -155,6 +160,13 @@ def _proxy_handler(cfg):
     return None
 
 
+def _release_opener(cfg, *handlers):
+    handlers = [*handlers, urllib.request.HTTPSHandler(context=tls_context(cfg))]
+    if (proxy := _proxy_handler(cfg)) is not None:
+        handlers.append(proxy)
+    return urllib.request.build_opener(*handlers)
+
+
 def latest_version(
     url: str = LATEST_URL, timeout: int = TIMEOUT, cfg=None, reason: list | None = None
 ) -> str | None:
@@ -174,10 +186,7 @@ def latest_version(
         def __init__(self, location: str):
             self.location = location
 
-    handlers = [_NoRedirect, urllib.request.HTTPSHandler(context=tls_context(cfg))]
-    if (proxy := _proxy_handler(cfg)) is not None:
-        handlers.append(proxy)
-    opener = urllib.request.build_opener(*handlers)
+    opener = _release_opener(cfg, _NoRedirect)
     try:
         with opener.open(url, timeout=timeout) as response:
             final = response.geturl()
@@ -247,9 +256,9 @@ def is_newer(candidate: str, current: str = __version__) -> bool:
 # --------------------------------------------------------------------------- doing it
 
 
-def _run(argv: list[str], timeout: int = 600) -> tuple[bool, str]:
+def _run(argv: list[str], timeout: int = 600, env=None) -> tuple[bool, str]:
     try:
-        done = subprocess.run(argv, capture_output=True, timeout=timeout, check=False)
+        done = subprocess.run(argv, capture_output=True, timeout=timeout, check=False, env=env)
     except (OSError, subprocess.SubprocessError) as exc:
         return False, str(exc)
     output = (done.stdout + done.stderr).decode("utf-8", "replace").strip()
@@ -265,6 +274,148 @@ def upgrade_command(install: Install, version: str) -> list[str]:
     # refuses --user inside a virtualenv, where it is also unnecessary.
     user = [] if sys.prefix != sys.base_prefix else ["--user"]
     return [sys.executable, "-m", "pip", "install", *user, "--upgrade", archive]
+
+
+def _frozen_asset(system: str) -> str:
+    machine = platform.machine().lower()
+    if system == "Darwin" and machine == "arm64":
+        return "tacheles-macos-arm64"
+    if system == "Linux" and machine in ("x86_64", "aarch64"):
+        return f"tacheles-linux-{machine}"
+    if system == "Windows":
+        raise OSError("the running executable cannot be replaced safely on Windows")
+    raise OSError(f"the installer has no self-contained release for {system} {machine}")
+
+
+def _download_asset(opener, asset: str, dest: Path) -> None:
+    with (
+        opener.open(f"{DOWNLOAD_URL}/{asset}", timeout=TIMEOUT) as response,
+        dest.open("wb") as file,
+    ):
+        shutil.copyfileobj(response, file)
+        size = getattr(response, "headers", {}).get("Content-Length")
+        if size and file.tell() != int(size):
+            raise OSError(f"the download of {asset} ended before the complete file arrived")
+
+
+def _unpack_bundle(archive: Path, dest: Path) -> None:
+    # PyInstaller bundles can contain relative symlinks. Keep their targets inside the bundle,
+    # including on Python 3.11 builds that predate tarfile's data filter.
+    dest.mkdir()
+    options = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
+    with tarfile.open(archive, "r:gz") as bundle:
+        for member in bundle:
+            path = dest / member.name
+            if Path(member.name).is_absolute() or not path.resolve().is_relative_to(dest):
+                raise OSError("the release archive contains a path outside the build directory")
+            if member.issym() or member.islnk():
+                root = path.parent if member.issym() else dest
+                target = Path(member.linkname)
+                if target.is_absolute() or not (root / target).resolve().is_relative_to(dest):
+                    raise OSError("the release archive contains a link outside the build directory")
+            elif not member.isfile() and not member.isdir():
+                raise OSError("the release archive contains an unsupported file type")
+            bundle.extract(member, dest, set_attrs=False, **options)
+            if member.isfile():
+                path.chmod(member.mode & 0o755)
+
+
+def _replace_bundle(staged: Path, app: Path, previous: Path) -> None:
+    os.replace(app, previous)
+    try:
+        os.replace(staged, app)
+    except BaseException:
+        try:
+            os.replace(previous, app)
+        except OSError as exc:
+            raise OSError(f"could not restore the build from {previous}: {exc}") from exc
+        raise
+
+
+def _install_frozen(install: Install, system: str, cfg) -> None:
+    asset = _frozen_asset(system)
+
+    import fcntl
+
+    from .config import data_dir
+
+    exe = Path(install.executable).resolve(strict=True)
+    app = exe.parent
+    onedir = (app / "_internal").is_dir() or app == (data_dir() / "app").resolve()
+    # Keep staging on the target filesystem, and lock a directory that survives the swap.
+    parent = app.parent if onedir else app
+    lock = os.open(parent, os.O_RDONLY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        staging = Path(tempfile.mkdtemp(prefix=".tacheles-update-", dir=parent))
+        previous = staging / "previous"
+        try:
+            _stage_frozen(asset, system, exe, onedir, staging, cfg)
+        except BaseException:
+            if not previous.exists():
+                shutil.rmtree(staging, ignore_errors=True)
+            raise
+        else:
+            shutil.rmtree(staging, ignore_errors=True)
+    finally:
+        os.close(lock)
+
+
+def _stage_frozen(asset: str, system: str, exe: Path, onedir: bool, staging: Path, cfg) -> None:
+    opener = _release_opener(cfg)
+    archive = staging / "release.tar.gz"
+    candidate = staging / "app"
+    try:
+        _download_asset(opener, f"{asset}.tar.gz", archive)
+    except urllib.error.HTTPError as exc:
+        if system != "Darwin" or exc.code != 404:
+            raise
+        # Older macOS releases used one executable under this name, as in install.sh.
+        candidate.mkdir()
+        _download_asset(opener, asset, candidate / "tacheles")
+    else:
+        if not onedir:
+            raise OSError("the folder build needs a dedicated application directory")
+        _unpack_bundle(archive, candidate)
+    binary = candidate / "tacheles"
+    if binary.is_symlink() or not binary.is_file() or binary.stat().st_size == 0:
+        raise OSError("the release did not contain a tacheles executable")
+    binary.chmod(0o755)
+    if onedir:
+        if exe.name != binary.name:
+            raise OSError(f"the release executable is named {binary.name}, expected {exe.name}")
+        _replace_bundle(candidate, exe.parent, staging / "previous")
+    else:
+        os.replace(binary, exe)
+
+
+def _update_frozen(install: Install, version: str, restart_after: bool, cfg) -> int:
+    system = platform.system()
+    try:
+        _install_frozen(install, system, cfg)
+    except (OSError, tarfile.TarError, EOFError, RuntimeError, ValueError) as exc:
+        print(f"\n  Could not replace the build in place: {_explain(exc)}")
+        print("  Run the installer again to update and keep your settings:")
+        if system == "Windows":
+            print(f"      irm https://raw.githubusercontent.com/{REPO}/main/install.ps1 | iex")
+        else:
+            print(
+                f"      curl -fsSL https://raw.githubusercontent.com/{REPO}/main/install.sh | bash"
+            )
+        return 0
+
+    print(f"  installed {version}")
+    if restart_after:
+        argv = [install.executable]
+        if cfg is not None and cfg.source_path:
+            argv += ["--config", str(cfg.source_path)]
+        # Start from the new runtime instead of importing from a bundle that just moved.
+        env = {**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"}
+        worked, detail = _run([*argv, "restart"], timeout=30, env=env)
+        print(
+            f"\n  {detail or ('restarted' if worked else 'could not restart; run: tacheles restart')}"
+        )
+    return 0
 
 
 def run(check_only: bool = False, restart_after: bool = True, cfg=None) -> int:
@@ -295,16 +446,7 @@ def run(check_only: bool = False, restart_after: bool = True, cfg=None) -> int:
         return 0
 
     if install.kind == FROZEN:
-        print("")
-        print("  This is a self-contained build, so updating means running the installer again:")
-        if os.name == "nt":
-            print(f"      irm https://raw.githubusercontent.com/{REPO}/main/install.ps1 | iex")
-        else:
-            print(
-                f"      curl -fsSL https://raw.githubusercontent.com/{REPO}/main/install.sh | bash"
-            )
-        print("  It keeps your settings, and replaces the build in place.")
-        return 0
+        return _update_frozen(install, newest, restart_after, cfg)
 
     argv = upgrade_command(install, newest)
     print(f"  running: {' '.join(argv)}")
@@ -340,7 +482,7 @@ def run(check_only: bool = False, restart_after: bool = True, cfg=None) -> int:
     return 0
 
 
-def restart() -> tuple[bool, str]:
+def restart(cfg=None) -> tuple[bool, str]:
     """Stop the background app if it is running, and start it again. (worked, what happened)."""
     from . import host
 
@@ -352,7 +494,8 @@ def restart() -> tuple[bool, str]:
 
     from .config import load_config
 
-    cfg = load_config()
+    if cfg is None:
+        cfg = load_config()
     was_running = agent.is_running()
     if was_running and not stop(agent):
         return False, "the running copy would not stop; quit it from its icon and run: tacheles run"
