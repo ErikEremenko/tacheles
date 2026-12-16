@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 from ..config import config_dir, data_dir, state_dir
-from . import launchd
+from . import launchd, local_server
 
 
 def app_dir() -> Path:
@@ -47,6 +47,17 @@ def run(keep_data: bool = True, dry_run: bool = False) -> int:
         elif launchd.uninstall():
             removed.append(f"removed the login item at {launchd.plist_path()}")
 
+    server_failed = False
+    server_plist = local_server.plist_path()
+    if server_plist.exists() or local_server.job_state()[0]:
+        try:
+            if not dry_run:
+                local_server.uninstall()
+            removed.append(f"{verb} the mlx-audio LaunchAgent at {server_plist}")
+        except (OSError, local_server.ServerError) as exc:
+            server_failed = True
+            problems.append(f"could not remove the mlx-audio LaunchAgent: {exc}")
+
     target = app_dir()
     if target.is_dir():
         if dry_run:
@@ -72,7 +83,7 @@ def run(keep_data: bool = True, dry_run: bool = False) -> int:
     elif link.exists():
         problems.append(f"{link} is not a symlink this installer made; left alone")
 
-    if not keep_data:
+    if not keep_data and not server_failed:
         for folder in (config_dir(), data_dir(), state_dir()):
             if folder.is_dir():
                 if dry_run:

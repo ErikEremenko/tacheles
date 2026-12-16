@@ -223,6 +223,11 @@ def restart(port: int) -> int:
     return start(port)
 
 
+def uninstall() -> None:
+    stop()
+    plist_path().unlink(missing_ok=True)
+
+
 def _write_plist(path: Path, contents: bytes) -> None:
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
         temporary = Path(handle.name)

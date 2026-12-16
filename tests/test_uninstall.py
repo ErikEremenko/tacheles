@@ -119,7 +119,7 @@ def test_linux_is_told_what_to_do_instead(monkeypatch, capsys):
 def test_macos_removes_the_login_item_and_only_its_own_symlink(tmp_path, monkeypatch, on_macos):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "share"))
     monkeypatch.setattr("pathlib.Path.home", staticmethod(lambda: tmp_path))
-    from tacheles.macos import launchd, uninstall
+    from tacheles.macos import launchd, local_server, uninstall
 
     app = uninstall.app_dir()
     app.mkdir(parents=True)
@@ -129,6 +129,7 @@ def test_macos_removes_the_login_item_and_only_its_own_symlink(tmp_path, monkeyp
     link.symlink_to(app / "tacheles")
     monkeypatch.setattr(uninstall, "stop_running", lambda: None)
     monkeypatch.setattr(launchd, "installed", lambda: False)
+    monkeypatch.setattr(local_server, "job_state", lambda: (False, None))
 
     assert uninstall.run(keep_data=True) == 0
     assert not app.exists()
@@ -140,17 +141,60 @@ def test_macos_leaves_a_binary_it_did_not_put_there(tmp_path, monkeypatch, on_ma
     """Someone's pipx shim lives at the same path; deleting it would be rude and confusing."""
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "share"))
     monkeypatch.setattr("pathlib.Path.home", staticmethod(lambda: tmp_path))
-    from tacheles.macos import launchd, uninstall
+    from tacheles.macos import launchd, local_server, uninstall
 
     real = uninstall.link_path()
     real.parent.mkdir(parents=True, exist_ok=True)
     real.write_text("somebody else's tacheles")
     monkeypatch.setattr(uninstall, "stop_running", lambda: None)
     monkeypatch.setattr(launchd, "installed", lambda: False)
+    monkeypatch.setattr(local_server, "job_state", lambda: (False, None))
 
     assert uninstall.run(keep_data=True) == 1
     assert real.exists()
     assert "not a symlink" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the macOS half")
+@pytest.mark.parametrize("keep_data", [True, False])
+def test_macos_uninstall_removes_mlx_agent_before_app_data(
+    tmp_path, monkeypatch, on_macos, capsys, keep_data
+):
+    import plistlib
+
+    from tacheles.macos import launchd, local_server, uninstall
+
+    monkeypatch.setattr("pathlib.Path.home", staticmethod(lambda: tmp_path))
+    monkeypatch.setattr(uninstall, "stop_running", lambda: None)
+    root = uninstall.data_dir() / "local"
+    model = root / "models/qwen3"
+    model.mkdir(parents=True)
+    runtime = local_server.python(root)
+    runtime.parent.mkdir(parents=True)
+    runtime.touch()
+    agent = local_server.plist_path()
+    agent.parent.mkdir(parents=True)
+    agent.write_bytes(plistlib.dumps(local_server.plist(root, 8001)))
+    loaded = True
+
+    def launchctl(action, target):
+        nonlocal loaded
+        assert target == local_server.target()
+        if action == "bootout":
+            assert agent.exists() and runtime.exists()
+            loaded = False
+            return True, ""
+        assert action == "print"
+        return loaded, "pid = 123" if loaded else ""
+
+    monkeypatch.setattr(launchd, "_launchctl", launchctl)
+    assert uninstall.run(keep_data=keep_data, dry_run=True) == 0
+    assert f"would remove the mlx-audio LaunchAgent at {agent}" in capsys.readouterr().out
+    assert loaded and agent.exists() and model.exists()
+    assert uninstall.run(keep_data=keep_data) == 0
+    assert not loaded and not agent.exists()
+    assert model.exists() is keep_data
+    assert runtime.exists() is keep_data
 
 
 def test_load_config_still_works_after_all_this():

@@ -420,8 +420,7 @@ def _uninstall(root: Path, yes: bool) -> int:
     remove_models = models.exists() and (
         yes or _ask(f"Also delete the downloaded models in {models}? [y/N] ") in {"y", "yes"}
     )
-    local_server.stop()
-    local_server.plist_path().unlink(missing_ok=True)
+    local_server.uninstall()
     for folder in ("venv", "python", "hub", "logs"):
         target = root / folder
         if target.exists():
