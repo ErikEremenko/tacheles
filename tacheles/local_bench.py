@@ -131,8 +131,7 @@ def _transcripts(client, cfg: Config, clips: list[Clip], model: str | None = Non
 def _trial(cfg: Config, root: Path, port: int, name: str, clips: list[Clip]) -> Trial:
     # The server retains loaded models. A fresh process makes the sampled RSS
     # attributable to this model and gives every model the same cold first request.
-    local_server.stop()
-    pid = local_server.start(port)
+    pid = local_server.restart(port)
     trial = Trial([])
     with (
         transcribe.loopback_client(
@@ -313,9 +312,10 @@ def run(args, cfg: Config, root: Path, port: int, installed: list[str]) -> int:
                     print(f"{name}: {exc}")
                     trials[name] = Trial([Output(failed=True) for _ in clips])
         finally:
-            if was_loaded and not local_server.job_state()[0]:
-                local_server.start(port)
-            elif not was_loaded:
+            if was_loaded:
+                # Discard the last benchmark model before normal dictation resumes.
+                local_server.restart(port)
+            else:
                 local_server.stop()
         if args.reference == "openai":
             reference = _reference(cfg, clips)

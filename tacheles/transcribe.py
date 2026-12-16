@@ -17,6 +17,7 @@ import os
 import re
 import subprocess
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
@@ -326,7 +327,11 @@ def _build_client(cfg: Config):
         root = data_dir().absolute() / "local"
         if managed_model(cfg, root):
             return loopback_client(
-                base_url, timeout, str(local.get("api_key") or "local"), managed_root=root
+                base_url,
+                timeout,
+                str(local.get("api_key") or "local"),
+                managed_root=root,
+                guard_operations=True,
             )
         # A local dictation must bypass even an explicit proxy and redirects.
         parsed = urlparse(base_url)
@@ -374,6 +379,7 @@ def loopback_client(
     max_retries: int = 0,
     *,
     managed_root: Path | None = None,
+    guard_operations: bool = False,
 ):
     from openai import DefaultHttpxClient, OpenAI
 
@@ -385,14 +391,16 @@ def loopback_client(
         http_client=DefaultHttpxClient(
             trust_env=False,
             follow_redirects=False,
-            transport=_managed_transport(managed_root, base_url) if managed_root else None,
+            transport=_managed_transport(managed_root, base_url, guard_operations)
+            if managed_root
+            else None,
         ),
     )
     client._voxkey_key_origin = "local backend (no key needed)"  # noqa: SLF001
     return client
 
 
-def _managed_transport(root: Path, base_url: str):
+def _managed_transport(root: Path, base_url: str, guard_operations: bool):
     try:
         import httpcore2 as httpcore
         import httpx2 as httpx
@@ -400,6 +408,7 @@ def _managed_transport(root: Path, base_url: str):
         import httpcore
         import httpx
 
+    from .local import _operation, supported
     from .macos import local_server
 
     class ManagedBackend(httpcore.SyncBackend):
@@ -428,13 +437,20 @@ def _managed_transport(root: Path, base_url: str):
                 raise local_server.ServerError(
                     "Invalid tacheles mlx-audio URL. Check `tacheles local status`."
                 )
-            response = self.pool.request(
-                request.method,
-                str(request.url),
-                headers=request.headers.raw,
-                content=request.stream,
-                extensions=request.extensions,
-            )
+            # Normal dictation must not load a model while a local command is
+            # switching models or benchmarking. Those commands own the lock already.
+            with (
+                _operation(root.parent, shared=True)
+                if guard_operations and supported()
+                else nullcontext()
+            ):
+                response = self.pool.request(
+                    request.method,
+                    str(request.url),
+                    headers=request.headers.raw,
+                    content=request.stream,
+                    extensions=request.extensions,
+                )
             return httpx.Response(
                 response.status, headers=response.headers, content=response.content
             )

@@ -306,8 +306,7 @@ def _smoke(root: Path, port: int, names: list[str], cfg: Config) -> None:
         write_clip(tone, (int(2000 * math.sin(2 * math.pi * 440 * i / RATE)) for i in range(RATE)))
         for index, name in enumerate(reversed(names)):
             if index:
-                local_server.stop()
-                local_server.start(port)
+                local_server.restart(port)
             with transcribe.loopback_client(
                 local_server.base_url(port), float(cfg.get("local", "timeout")), managed_root=root
             ) as client:
@@ -368,13 +367,18 @@ def _activate(root: Path, path: Path, name: str, port: int) -> None:
 
 
 @contextmanager
-def _operation(data: Path):
+def _operation(data: Path, *, shared: bool = False):
     # Serialize installers and other service changes. Keep this lock outside the
     # installation directory so uninstall cannot remove the lock of a waiting process.
     import fcntl
 
     with (secure_dir(data) / "local.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB if shared else fcntl.LOCK_EX)
+        except BlockingIOError:
+            raise local_server.ServerError(
+                "A tacheles local command is changing the server. Retry once it finishes."
+            ) from None
         yield
 
 
@@ -474,7 +478,7 @@ def _manage(args, cfg: Config, root: Path, path: Path) -> int:
             raise LocalError(
                 f"{args.model} is not installed. Run tacheles local install --model {args.model}."
             )
-        local_server.start(port)
+        local_server.restart(port)
         _activate(root, path, args.model, port)
         return 0
 

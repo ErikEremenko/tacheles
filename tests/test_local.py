@@ -68,7 +68,10 @@ def test_server_plist_is_loopback_only(managed):
         assert Path(plist[key]).is_relative_to(managed)
 
 
-@pytest.mark.parametrize("listener", ["other process", "replaced after health check", "managed"])
+@pytest.mark.parametrize(
+    "listener",
+    ["other process", "replaced after health check", "managed", "server changing models"],
+)
 def test_dictation_upload_requires_managed_connection(managed, monkeypatch, tmp_path, listener):
     try:
         import httpcore2 as httpcore
@@ -114,7 +117,14 @@ def test_dictation_upload_requires_managed_connection(managed, monkeypatch, tmp_
     monkeypatch.setattr(output, "deliver", deliver)
 
     dictation = session.Session(cfg, Mock())
-    if listener == "managed":
+    if listener == "server changing models":
+        with (
+            local._operation(root.parent),
+            pytest.raises(transcribe.TranscribeError, match="Retry once it finishes"),
+        ):
+            dictation._transcribe(recording, 1, None)
+        stream.write.assert_not_called()
+    elif listener == "managed":
         result, _ = dictation._transcribe(recording, 1, None)
         assert result.text == "hello"
         assert b"RIFF" in b"".join(call.args[0] for call in stream.write.call_args_list)
@@ -123,7 +133,7 @@ def test_dictation_upload_requires_managed_connection(managed, monkeypatch, tmp_
             dictation._transcribe(recording, 1, None)
         stream.write.assert_not_called()
         deliver.assert_not_called()
-    if listener == "other process":
+    if listener in {"other process", "server changing models"}:
         health.request.assert_not_called()
         connect.assert_not_called()
     else:
@@ -136,6 +146,7 @@ def test_use_switches_only_to_installed_models(managed, monkeypatch, tmp_path):
     settings.write_text('[openai]\nmodel = "cloud"\n')
     monkeypatch.setattr(local_server, "installed_port", lambda: 8001)
     monkeypatch.setattr(local_server, "start", Mock(return_value=123))
+    monkeypatch.setattr(local_server, "stop", Mock())
     monkeypatch.setattr(local, "installed_models", lambda root: ["qwen3"])
     assert cli.main(["--config", str(settings), "local", "use", "parakeet"]) != 0
     assert config.load_config(settings).get("transcription", "backend") == "openai"
@@ -146,6 +157,37 @@ def test_use_switches_only_to_installed_models(managed, monkeypatch, tmp_path):
     assert cfg.get("local", "model") == str(managed / "models/qwen3")
     assert cfg.openai["model"] == "cloud"
     local._restart_app.assert_called_once_with(settings)
+
+
+def test_use_restarts_the_server_before_activating_the_new_model(managed, monkeypatch):
+    settings = config.config_path()
+    url = local_server.base_url(8001)
+    previous_model = str(managed / "models/qwen3")
+    config.set_values(
+        {
+            ("transcription", "backend"): "local",
+            ("local", "base_url"): url,
+            ("local", "model"): previous_model,
+        },
+        settings,
+    )
+    monkeypatch.setattr(local_server, "installed_port", lambda: 8001)
+    monkeypatch.setattr(local, "installed_models", lambda root: ["qwen3", "parakeet"])
+    calls = Mock()
+
+    def start(port):
+        assert config.load_config(settings).get("local", "model") == previous_model
+        return 123
+
+    calls.start.side_effect = start
+    monkeypatch.setattr(local_server, "stop", calls.stop)
+    monkeypatch.setattr(local_server, "start", calls.start)
+    monkeypatch.setattr(local, "_restart_app", calls.restart_app)
+
+    assert cli.main(["local", "use", "parakeet"]) == 0
+    assert [call[0] for call in calls.mock_calls] == ["stop", "start", "restart_app"]
+    calls.start.assert_called_once_with(8001)
+    assert config.load_config(settings).get("local", "model") == str(managed / "models/parakeet")
 
 
 @pytest.mark.parametrize(("system", "machine"), [("linux", "arm64"), ("darwin", "x86_64")])
@@ -301,6 +343,7 @@ def test_bench_report_with_mocked_recordings_and_server(
     )
     assert direct.call_count == 2
     assert all(call.args[0] == "http://127.0.0.1:8001/v1" for call in direct.call_args_list)
+    assert local_server.start.call_count == local_server.stop.call_count == 3
     assert openai.call_count == int(reference)
     assert [name for _, name, _ in calls[:4]] == [
         "newest.wav",
@@ -337,6 +380,7 @@ def test_bench_runs_synthetic_clips_when_store_is_empty(managed, monkeypatch, ca
     monkeypatch.setattr(local_bench.keep, "entries", lambda: [])
     monkeypatch.setattr(local_server, "installed_port", lambda: 8001)
     monkeypatch.setattr(local_server, "job_state", lambda: (True, 123))
+    monkeypatch.setattr(local_server, "restart", Mock(return_value=123))
     monkeypatch.setattr(local, "installed_models", lambda root: ["qwen3"])
 
     def trial(cfg, root, port, name, clips):

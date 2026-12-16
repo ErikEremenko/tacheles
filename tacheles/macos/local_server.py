@@ -218,6 +218,11 @@ def stop() -> None:
             raise ServerError("Could not unload the mlx-audio LaunchAgent.")
 
 
+def restart(port: int) -> int:
+    stop()
+    return start(port)
+
+
 def _write_plist(path: Path, contents: bytes) -> None:
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
         temporary = Path(handle.name)
