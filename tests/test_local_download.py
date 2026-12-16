@@ -34,7 +34,7 @@ def mock_modelscope(monkeypatch):
             local.httpx2,
             "Client",
             lambda **kwargs: client(
-                **kwargs, transport=httpx2.MockTransport(requests), trust_env=False
+                **{**kwargs, "transport": httpx2.MockTransport(requests)}, trust_env=False
             ),
         )
         return requests
@@ -96,6 +96,31 @@ def test_modelscope_resumes_a_partial_file(snapshot, tmp_path, mock_modelscope, 
     ]
     assert weight_requests == (["bytes=5-", None] if reply == "wrong_206" else ["bytes=5-"])
     assert not partial.exists()
+    for path, data in snapshot.files.items():
+        assert (snapshot.folder / path).read_bytes() == data
+
+
+@pytest.mark.parametrize("no_proxy", ["NO_PROXY", "no_proxy"])
+def test_modelscope_applies_proxy_exclusion_to_redirect(snapshot, tmp_path, monkeypatch, no_proxy):
+    cdn = "cdn-lfs-cn-1.modelscope.cn"
+    proxy = "http://proxy.example:8080"
+
+    def redirect(request):
+        assert request.url.host == "modelscope.cn"
+        path = request.url.params["FilePath"]
+        return httpx2.Response(302, headers={"Location": f"https://{cdn}/{path}"})
+
+    def download(request):
+        assert request.url.host == cdn
+        data = snapshot.files[request.url.path.lstrip("/")]
+        return httpx2.Response(200, stream=httpx2.ByteStream(data))
+
+    transports = {None: httpx2.MockTransport(download), proxy: httpx2.MockTransport(redirect)}
+    monkeypatch.setattr(
+        local.httpx2, "HTTPTransport", lambda *, verify, proxy=None: transports[proxy]
+    )
+    env = {"HTTPS_PROXY": proxy, no_proxy: cdn}
+    assert local._download_model(tmp_path, "qwen3", env, "modelscope") == "modelscope"
     for path, data in snapshot.files.items():
         assert (snapshot.folder / path).read_bytes() == data
 

@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 from urllib.parse import quote, urlencode
+from urllib.request import proxy_bypass_environment
 
 import httpx2
 
@@ -451,8 +452,32 @@ def _modelscope_file(client: httpx2.Client, url: str, target: Path, pin: ModelFi
     partial.replace(target)
 
 
+class _ModelScopeProxyTransport(httpx2.BaseTransport):
+    def __init__(self, proxy: str, no_proxy: str, verify: ssl.SSLContext | bool) -> None:
+        self.proxy = proxy
+        self.exclusions = {"no": no_proxy}
+        self.bypass_all = "*" in {host.strip() for host in no_proxy.split(",")}
+        self.verify = verify
+        self.direct = httpx2.HTTPTransport(verify=verify)
+        self.proxied: httpx2.HTTPTransport | None = None
+
+    def handle_request(self, request: httpx2.Request) -> httpx2.Response:
+        # HTTPX calls the transport for each redirect as well as the original request.
+        if self.bypass_all or proxy_bypass_environment(
+            request.url.netloc.decode(), self.exclusions
+        ):
+            return self.direct.handle_request(request)
+        if self.proxied is None:
+            self.proxied = httpx2.HTTPTransport(proxy=self.proxy, verify=self.verify)
+        return self.proxied.handle_request(request)
+
+    def close(self) -> None:
+        self.direct.close()
+        if self.proxied is not None:
+            self.proxied.close()
+
+
 def _download_modelscope(model: Model, staging: Path, env: dict[str, str]) -> None:
-    host = SOURCE_HOSTS["modelscope"]
     proxy = next((env[key] for key in network.PROXY_VARS if env.get(key)), None)
     bundle = next((env[key] for key in network.CA_VARS if env.get(key)), None)
 
@@ -461,13 +486,16 @@ def _download_modelscope(model: Model, staging: Path, env: dict[str, str]) -> No
             raise LocalError("ModelScope redirected a model file download away from HTTPS.")
 
     try:
+        verify = ssl.create_default_context(cafile=bundle) if bundle else True
+        no_proxy = env.get("no_proxy", env.get("NO_PROXY", ""))
+        transport = _ModelScopeProxyTransport(proxy, no_proxy, verify) if proxy else None
         with httpx2.Client(
             timeout=30,
             follow_redirects=True,
             event_hooks={"request": [require_https]},
             headers={"Accept-Encoding": "identity"},
-            proxy=None if network.bypasses_proxy(host) else proxy,
-            verify=ssl.create_default_context(cafile=bundle) if bundle else True,
+            transport=transport,
+            verify=verify,
         ) as client:
             for path, pin in model.files.items():
                 _modelscope_file(client, _modelscope_url(model.repo, path), staging / path, pin)
