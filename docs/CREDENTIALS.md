@@ -36,6 +36,11 @@ request came from — that is the one outbound thing this project does not opera
 for. `tacheles update --check` is the only way it happens on Linux; on Windows and macOS the
 background app also checks at most once a day.
 
+**What stays on your machine:** every recording, in
+`~/.local/share/tacheles/recordings`, successful ones included and deleted after 14 days
+(`[audio] keep_days`); and every transcript in `~/.local/share/tacheles/history.jsonl`, mode
+`0600`, trimmed to the newest 5000 entries once it passes 2 MB.
+
 **What is sent to OpenAI on each dictation:** the recorded audio, your profile's `prompt` text,
 and your profile's `keywords` list. That last one matters. If your vocabulary contains names of
 colleagues or clients, those names are transmitted with every request. Treat the vocabulary as
@@ -52,9 +57,24 @@ Create one at [platform.openai.com/api-keys](https://platform.openai.com/api-key
 separate from a ChatGPT subscription, and a Plus or Pro plan does not cover API usage. At
 $0.0045/minute, ten minutes of dictation a day costs about **$1.40/month**.
 
-## Four ways to supply it
+## Where the key can live, and which one wins
 
-Pick one. They are tried in the order listed.
+Four places. tacheles tries them **in this order** and uses the first that answers:
+
+| | Source | Stored in | Set with |
+|---|---|---|---|
+| 1 | Environment variable | your shell or service unit | `OPENAI_API_KEY=...` |
+| 2 | Secret manager | your vault | `[openai] api_key_command` |
+| 3 | File | `~/.config/tacheles/.env`, mode `0600` | editing it |
+| 4 | OS keystore | GNOME keyring · the login Keychain on macOS · Windows Credential Manager | `tacheles auth login` |
+
+`tacheles doctor` prints which one supplied the key it is using.
+
+The order matters if you set more than one. A secret-manager command wins over the keystore, so
+`api_key_command` plus `tacheles auth login` gives you the vault as the key of record and the
+keystore as a fallback when the vault is unreachable.
+
+The sections below are in the same order.
 
 ### 1. Environment variable
 
@@ -65,26 +85,7 @@ export OPENAI_API_KEY="sk-..."
 Fine for trying it out in a terminal. **It will not work with the hotkey**: a GNOME shortcut runs
 without your shell profile, so it never sees your exports. Use one of the others for real use.
 
-### 2. GNOME keyring, the recommended default
-
-```bash
-tacheles auth login
-```
-
-Prompts without echoing, stores the key in the login keyring via `secret-tool`, and immediately
-verifies it against the API. This is what `install.sh` offers. The key is encrypted at rest and
-unlocked with your login password.
-
-Lookup takes about 23 ms, so it costs nothing noticeable per dictation.
-
-On Windows the same place is Windows Credential Manager. `tacheles setup`, which the installer
-runs, prompts without echoing, checks the key with one call to the API, and stores it as a
-generic credential named `tacheles` (Control Panel > Credential Manager > Windows Credentials),
-kept on that machine rather than roaming with a domain profile. There is no plain-file option on
-Windows. The environment variable and `api_key_command` (in `%APPDATA%\tacheles\config.toml`) work
-there as described here, and the environment variable still wins.
-
-### 3. A secret manager, if you already use one
+### 2. A secret manager, if you already use one
 
 Set `api_key_command` in `~/.config/tacheles/config.toml`. Its stdout is used as the key, so any
 secret manager works without tacheles knowing anything about it:
@@ -111,7 +112,7 @@ The command runs through your shell, so it can only be set by editing the config
 command-line flag. That file is `0600` and owned by you, which makes it exactly as privileged as
 your shell profile.
 
-### 4. A plain file
+### 3. A plain file
 
 ```bash
 tacheles auth login --store file      # writes ~/.config/tacheles/env
@@ -121,6 +122,25 @@ The fallback when there is no keyring: a headless box, or a desktop without gnom
 file is created `0600` before it contains anything, so the key is never briefly world-readable.
 
 Least secure of the four: anything running as you can read it. Prefer 2 or 3 where possible.
+
+### 4. The OS keystore, and the recommended default
+
+```bash
+tacheles auth login
+```
+
+Prompts without echoing, stores the key in the login keyring via `secret-tool`, and immediately
+verifies it against the API. This is what `install.sh` offers. The key is encrypted at rest and
+unlocked with your login password.
+
+Lookup takes about 23 ms, so it costs nothing noticeable per dictation.
+
+On Windows the same place is Windows Credential Manager. `tacheles setup`, which the installer
+runs, prompts without echoing, checks the key with one call to the API, and stores it as a
+generic credential named `tacheles` (Control Panel > Credential Manager > Windows Credentials),
+kept on that machine rather than roaming with a domain profile. There is no plain-file option on
+Windows. The environment variable and `api_key_command` (in `%APPDATA%\tacheles\config.toml`) work
+there as described here, and the environment variable still wins.
 
 ## Bitwarden Secrets Manager in detail
 

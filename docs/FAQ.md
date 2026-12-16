@@ -28,14 +28,15 @@ toward those terms, and it corrects the returned text against the same list afte
 
 ## Can I run speech-to-text locally, without sending audio to a cloud service?
 
-Yes. Set `backend = "local"` and point tacheles at whisper.cpp, faster-whisper-server, Speaches or
-LocalAI. They all speak the same API. No audio leaves your machine. The vocabulary and correction
+Yes, and it is experimental. Set `backend = "local"` and point tacheles at faster-whisper-server,
+Speaches or LocalAI, which implement the same `/v1/audio/transcriptions` endpoint. **whisper.cpp's
+own `whisper-server` does not** — it serves `/inference`. No audio leaves your machine. The vocabulary and correction
 layers work identically, and matter more locally, because smaller models make more of exactly the
 errors those layers fix.
 
 Worth knowing before you rely on it: the client and config are done and tested, but no transcript
 in this project has yet been produced by a local server, so treat the path as unproven rather than
-broken. [LOCAL.md](LOCAL.md#status-built-not-yet-proven) says exactly how far it has been taken.
+broken. [LOCAL.md](LOCAL.md#which-servers-actually-work) says exactly how far it has been taken.
 
 ## It records nothing, or only sometimes. Why?
 
