@@ -468,7 +468,17 @@ def transcribe_file(
 
     # The preferred model is tried directly. Asking /v1/models first told us nothing we could not
     # learn from the attempt itself, and cost a round trip on every single dictation.
-    chosen = model or str(cfg.openai.get("model", "gpt-transcribe"))
+    #
+    # The local backend has its own model name. `local_model` read `[local] model` and nothing
+    # called it, so a documented setting sent `[openai] model` to the server instead -- a name a
+    # local server is likely to reject, while the user looks at a config file that appears to set
+    # it. An explicit `--model` still wins on either backend, because that is the caller's business.
+    if model:
+        chosen = model
+    elif using_local(cfg):
+        chosen = local_model(cfg)
+    else:
+        chosen = str(cfg.openai.get("model", "gpt-transcribe"))
     params = _build_params(cfg, profile, chosen)
     dropped: list[str] = []
     resolved_once = model is not None  # an explicit model is the caller's business, not ours
