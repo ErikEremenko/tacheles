@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.13 (2026-12-16)
+
+### Added
+
+- Managed relay mode. A relay owner can let invited devices transcribe with the owner's OpenAI key:
+  the relay serves `/v2/audio/transcriptions` and `/v2/models`, devices send only their relay token,
+  and the relay adds the key from its own secret. Hard limits protect the owner's key (per device
+  60 an hour, 200 a day, 1,500 a month; 500 a day for the whole relay). On a device:
+  `tacheles network --set-relay https://<relay>/v2 --managed`. `/v1` (bring your own key) is unchanged.
+- Self-contained macOS builds update themselves in place with `tacheles update`: the exact checked
+  release, verified download, the app stopped first, an atomic swap, rollback on failure.
+
+### Fixed
+
+- With a relay or custom endpoint configured, errors name that host instead of api.openai.com.
+- `tacheles network` says who answered a failed request (your relay, OpenAI, or something else on the
+  network) only when the response shows it, and warns when the proxy setting points at the relay.
+- Credentials in proxy or endpoint URLs are kept out of the network guide.
+
 ## 0.3.12 (2026-12-16)
 
 ### Security

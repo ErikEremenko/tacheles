@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "tacheles"
-version = "0.3.12"
+version = "0.3.13"
 description = "Push-to-talk dictation for Linux, Windows and macOS that knows your technical vocabulary and learns the words it gets wrong. OpenAI or fully local."
 readme = "README.md"
 license = { file = "LICENSE" }
