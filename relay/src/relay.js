@@ -5,6 +5,10 @@
 export const ROUTES = {
   'POST /v1/audio/transcriptions': { forward: true, kind: 'transcription' },
   'GET /v1/models': { forward: true, kind: 'models' },
+  'POST /v2/audio/transcriptions': {
+    forward: true, kind: 'transcription', managedPath: '/v1/audio/transcriptions',
+  },
+  'GET /v2/models': { forward: true, kind: 'models', managedPath: '/v1/models' },
   'GET /healthz': { forward: false, kind: 'health' },
   'GET /': { forward: false, kind: 'about' },
 };
@@ -51,7 +55,7 @@ export const UPSTREAM = 'https://api.openai.com';
  * Headers never passed upstream.
  *
  * `authorization` is deliberately NOT in here: it carries the caller's own OpenAI key, which is
- * the whole point — this relay holds no key and forwards theirs untouched. `x-relay-token` is,
+ * the whole point on v1, which forwards it untouched. `x-relay-token` is,
  * because it is this relay's own access gate and means nothing to OpenAI.
  */
 const DROP_REQUEST_HEADERS = new Set([

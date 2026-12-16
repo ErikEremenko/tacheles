@@ -1,4 +1,4 @@
-// An optional self-hosted transcription endpoint for Tacheles clients.
+// The v1 BYOK transcription endpoint for Tacheles clients. Managed v2 has its own handler.
 //
 // It holds no OpenAI key. Every caller sends their own, as `Authorization: Bearer sk-...`, and it
 // is forwarded to api.openai.com untouched — never read, never stored, never logged. So the
@@ -29,6 +29,9 @@ import {
   tokenHash,
   tooLarge,
 } from './relay.js';
+import { handleManaged } from './managed.js';
+
+export { ManagedLimits } from './managed.js';
 
 export default {
   async fetch(request, env, ctx) {
@@ -40,6 +43,9 @@ export default {
       // Deliberately a 404 and not a 403: this relay serves two endpoints and nothing else, so
       // there is nothing here to have been forbidden.
       return problem(404, 'This relay serves POST /v1/audio/transcriptions and GET /v1/models.');
+    }
+    if (matched.managedPath) {
+      return handleManaged(request, env, ctx, url, matched, started);
     }
     if (matched.kind === 'health') {
       return new Response('ok\n', { headers: { 'content-type': 'text/plain; charset=utf-8' } });
