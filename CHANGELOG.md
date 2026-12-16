@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `tacheles local install --source auto|huggingface|modelscope` selects the model download host.
+  The default `auto` tries `huggingface.co` and falls back to `modelscope.cn` on connection
+  failures. Set the default with `[local] model_source` or check the hosts with `--dry-run`.
+  Both sources verify the size and pinned SHA-256 of every required model file.
+
+### Fixed
+
+- Local install errors identify the model download host or the mlx-audio package step on PyPI.
+
 ## 0.3.14 (2026-12-16)
 
 ### Added

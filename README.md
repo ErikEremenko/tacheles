@@ -7,6 +7,10 @@ identifiers, your colleagues' names — and learns the ones you correct by hand.
 Needs an OpenAI API key, or a local transcription server
 ([docs/LOCAL.md](docs/LOCAL.md), experimental).
 On Apple Silicon Macs, [`tacheles local install`](docs/LOCAL.md#one-step-install-macos) sets up on-device dictation.
+Model downloads default to `--source auto`, which tries `huggingface.co` first and falls back
+to `modelscope.cn` on connection failures. Choose either host explicitly with
+`--source huggingface` or `--source modelscope`, or set `model_source` under `[local]` in
+your config. Add `--dry-run` to preview the hosts, including PyPI for the mlx-audio package.
 
 **Linux** — Python 3.11+. GNOME shortcuts are registered for you; other desktops need them set by
 hand ([docs/HOTKEYS.md](docs/HOTKEYS.md)).
