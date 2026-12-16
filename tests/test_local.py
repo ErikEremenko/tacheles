@@ -1,4 +1,5 @@
 import plistlib
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -208,7 +209,7 @@ def test_confirmed_install_only_downloads_selected_model(managed, monkeypatch, c
     install = Mock()
     download = Mock()
     check = Mock()
-    setup = Mock()
+    setup = Mock(return_value=nullcontext())
     monkeypatch.setattr(local, "_install_packages", install)
     monkeypatch.setattr(local, "_download_model", download)
     monkeypatch.setattr(local, "_smoke", check)
@@ -223,6 +224,85 @@ def test_confirmed_install_only_downloads_selected_model(managed, monkeypatch, c
     assert cfg.get("local", "base_url") == "http://127.0.0.1:8001/v1"
     assert cfg.get("local", "model") == str(managed / "models/parakeet")
     assert "recommended" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("failure", "previous_port", "was_loaded"),
+    [
+        ("smoke", None, False),
+        ("smoke", 8000, True),
+        ("smoke", 8001, False),
+        ("config", 8001, True),
+    ],
+)
+def test_install_rolls_back_server_and_config_on_failure(
+    managed, monkeypatch, capsys, failure, previous_port, was_loaded
+):
+    from tacheles.macos import launchd
+
+    settings = config.config_path()
+    path = local_server.plist_path()
+    previous_plist = None
+    if previous_port:
+        previous_plist = plistlib.dumps(local_server.plist(managed, previous_port))
+        path.parent.mkdir()
+        path.write_bytes(previous_plist)
+        config.set_values(
+            {
+                ("local", "base_url"): local_server.base_url(previous_port),
+                ("local", "model"): str(managed / "models/parakeet"),
+                ("transcription", "backend"): "local",
+            },
+            settings,
+        )
+    else:
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text('[transcription]\nbackend = "openai"\n')
+    previous_config = settings.read_bytes()
+    loaded_port = previous_port if was_loaded else None
+    registrations = []
+
+    def launchctl(action, *args):
+        nonlocal loaded_port
+        if action == "print":
+            return loaded_port is not None, "pid = 123" if loaded_port else ""
+        if action == "bootout":
+            registrations.append(("stop", loaded_port))
+            loaded_port = None
+        elif action == "bootstrap":
+            loaded_port = local_server.installed_port()
+            registrations.append(("start", loaded_port))
+        else:
+            pytest.fail(f"unexpected launchctl action {action}")
+        return True, ""
+
+    def smoke(root, port, names, cfg):
+        assert loaded_port == port == 8001
+        assert settings.read_bytes() == previous_config
+        if failure == "smoke":
+            raise local.LocalError("smoke failed")
+
+    monkeypatch.setattr(launchd, "_launchctl", launchctl)
+    monkeypatch.setattr(local_server, "wait_ready", Mock(return_value=123))
+    monkeypatch.setattr(local, "_download_env", Mock(return_value={}))
+    monkeypatch.setattr(local, "_install_packages", Mock())
+    monkeypatch.setattr(local, "_download_model", Mock())
+    monkeypatch.setattr(local, "_smoke", smoke)
+    if failure == "config":
+        monkeypatch.setattr(
+            local, "set_values", Mock(side_effect=config.ConfigError("config failed"))
+        )
+
+    assert cli.main(["local", "install", "--yes", "--model", "qwen3"]) == 1
+    assert f"{failure} failed" in capsys.readouterr().err
+    assert settings.read_bytes() == previous_config
+    assert loaded_port == (previous_port if was_loaded else None)
+    assert ("start", 8001) in registrations and ("stop", 8001) in registrations
+    if previous_plist is None:
+        assert not path.exists()
+    else:
+        assert path.read_bytes() == previous_plist
+    local._restart_app.assert_not_called()
 
 
 @pytest.mark.parametrize(("flag", "removed"), [([], False), (["--yes"], True)])
@@ -269,8 +349,6 @@ def test_smoke_checks_use_bundled_silence_and_generated_tone(managed, monkeypatc
 
     client = Mock()
     context = Mock()
-    from contextlib import nullcontext
-
     monkeypatch.setattr(
         local.transcribe, "loopback_client", lambda *args, **kwargs: nullcontext(client)
     )
@@ -287,7 +365,6 @@ def test_bench_report_with_mocked_recordings_and_server(
     managed, monkeypatch, tmp_path, capsys, reference
 ):
     import stat
-    from contextlib import nullcontext
     from types import SimpleNamespace
 
     from tacheles import local_bench, transcribe

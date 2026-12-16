@@ -352,17 +352,19 @@ def _restart_app(path: Path) -> None:
     print("Tacheles background app restarted.")
 
 
-def _activate(root: Path, path: Path, name: str, port: int) -> None:
-    url = local_server.base_url(port)
+def _save_activation(root: Path, path: Path, name: str, port: int) -> None:
     set_values(
         {
-            ("local", "base_url"): url,
+            ("local", "base_url"): local_server.base_url(port),
             ("local", "model"): str(model_path(root, name)),
             ("transcription", "backend"): "local",
         },
         path,
     )
-    print(f"Active local model: {name} ({url}).")
+
+
+def _finish_activation(path: Path, name: str, port: int) -> None:
+    print(f"Active local model: {name} ({local_server.base_url(port)}).")
     _restart_app(path)
 
 
@@ -409,9 +411,10 @@ def _install(args, cfg: Config, root: Path, path: Path) -> int:
         for name in names:
             _download_model(root, name, env)
         port = local_server.choose_port()
-        local_server.install(root, port)
-        _smoke(root, port, names, cfg)
-        _activate(root, path, names[0], port)
+        with local_server.install(root, port):
+            _smoke(root, port, names, cfg)
+            _save_activation(root, path, names[0], port)
+        _finish_activation(path, names[0], port)
     return 0
 
 
@@ -478,7 +481,8 @@ def _manage(args, cfg: Config, root: Path, path: Path) -> int:
                 f"{args.model} is not installed. Run tacheles local install --model {args.model}."
             )
         local_server.restart(port)
-        _activate(root, path, args.model, port)
+        _save_activation(root, path, args.model, port)
+        _finish_activation(path, args.model, port)
         return 0
 
     from . import local_bench

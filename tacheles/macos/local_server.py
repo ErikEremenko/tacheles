@@ -10,6 +10,7 @@ import socket
 import subprocess
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import launchd
@@ -238,26 +239,32 @@ def _write_plist(path: Path, contents: bytes) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def install(root: Path, port: int) -> None:
+@contextmanager
+def install(root: Path, port: int):
+    """Keep the replacement provisional until its caller finishes activation checks."""
     path = plist_path()
     spec = plistlib.dumps(plist(root, port))
     path.parent.mkdir(parents=True, exist_ok=True)
     (root / "logs").mkdir(exist_ok=True)
     previous = path.read_bytes() if path.exists() else None
-    if previous == spec:
-        start(port)
-        return
     was_loaded, _ = job_state()
     stop()
     try:
-        _write_plist(path, spec)
+        if previous != spec:
+            _write_plist(path, spec)
         start(port)
-    except (OSError, ServerError, KeyboardInterrupt):
+        yield
+    except BaseException as exc:
         stop()
         if previous is None:
             path.unlink(missing_ok=True)
         else:
-            _write_plist(path, previous)
+            if previous != spec:
+                _write_plist(path, previous)
             if was_loaded:
-                launchd._launchctl("bootstrap", launchd._domain(), str(path))
+                ok, _ = launchd._launchctl("bootstrap", launchd._domain(), str(path))
+                if not ok:
+                    raise ServerError(
+                        "Could not restore the previous mlx-audio LaunchAgent."
+                    ) from exc
         raise
