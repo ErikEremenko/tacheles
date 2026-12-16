@@ -22,9 +22,10 @@ base_url = "http://127.0.0.1:8000/v1"
 model = "whisper-1"
 ```
 
-**`[local] model` is currently ignored.** The setting is read by a helper that nothing calls, so
-the model name sent to your server is the one from `[openai] model`. If your server is particular
-about the name, set that one until this is wired up.
+`[local] model` is the name sent to your server. It defaults to `whisper-1`, which is what most
+OpenAI-compatible servers accept; faster-whisper-server wants a Hugging Face name such as
+`Systran/faster-whisper-small`. `[openai] model` is not used while the local backend is selected,
+and `tacheles transcribe --model X` overrides both.
 
 ## Which servers actually work
 
