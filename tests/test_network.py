@@ -210,37 +210,58 @@ def mock_api(cfg, monkeypatch, reply):
 
 
 @pytest.mark.parametrize(
-    ("status", "reply", "server", "origin", "message"),
+    ("status", "reply", "headers", "origin", "message"),
     [
         (
             401,
-            {"type": "relay_error", "message": "Unknown relay token."},
-            "cloudflare",
-            "from your relay",
+            {"error": {"type": "relay_error", "message": "Unknown relay token."}},
+            {"server": "cloudflare", "openai-processing-ms": "25"},
+            " from your relay",
             "Unknown relay token.",
         ),
         (
             401,
-            {"type": "invalid_request_error", "message": "Incorrect API key."},
-            "",
-            "from OpenAI, passed through the relay",
+            {"error": {"type": "invalid_request_error", "message": "Incorrect API key."}},
+            {"x-request-id": "req_0123456789abcdef0123456789abcdef"},
+            " from OpenAI",
             "Incorrect API key.",
         ),
         (
-            400,
-            None,
-            "some-proxy",
-            "this 400 did not come from your relay or from OpenAI",
-            "ask whoever runs the network, or use the local backend (docs/NETWORK.md)",
+            429,
+            {"error": {"type": "rate_limit_error", "message": "Rate limit reached."}},
+            {"openai-processing-ms": "25"},
+            " from OpenAI",
+            "Rate limit reached.",
+        ),
+        (
+            401,
+            {"error": {"type": "invalid_request_error", "message": "Incorrect API key."}},
+            {"x-request-id": "some-endpoint-id"},
+            " — something between",
+            "Incorrect API key.",
+        ),
+        (
+            422,
+            {"detail": [{"loc": ["body", "model"], "msg": "Field required."}]},
+            {},
+            " — something between",
+            "Field required.",
+        ),
+        (
+            403,
+            "Access denied. Sent mock-key, mock-relay-token and mock-proxy-secret.",
+            {"server": "some-proxy", "openai-processing-ms": "25"},
+            " — something between",
+            "Access denied. Sent ***, *** and ***.",
         ),
     ],
 )
 def test_network_reports_who_answered(
-    relay_check, monkeypatch, capsys, status, reply, server, origin, message
+    relay_check, monkeypatch, capsys, status, reply, headers, origin, message
 ):
     cfg, args = relay_check
-    headers = {"server": server} if server else {}
-    body = {"json": {"error": reply}} if reply else {"content": b""}
+    cfg.data["network"]["proxy"] = "http://user:mock-proxy-secret@proxy.example.com"
+    body = {"text": reply} if isinstance(reply, str) else {"json": reply}
 
     def reject(request):
         return httpx2.Response(status, headers=headers, **body)
@@ -248,24 +269,25 @@ def test_network_reports_who_answered(
     with mock_api(cfg, monkeypatch, reject):
         assert cli.cmd_network(args, cfg) == 1
     out = capsys.readouterr().out
-    assert origin in out and message in out and str(status) in out
-    assert not server or server in out
-    assert "mock-key" not in out and "mock-relay-token" not in out
+    assert f"HTTP {status}{origin}" in out and message in out
+    if origin == " — something between":
+        assert (
+            "something between this machine and relay.example.com answered "
+            "(could be a company proxy or filter, or the endpoint itself)"
+        ) in out
+    if server := headers.get("server"):
+        assert server in out
+    assert all(value not in out for value in ("mock-key", "mock-relay-token", "mock-proxy-secret"))
 
 
 @pytest.mark.parametrize(
-    ("base_url", "origin"),
+    "base_url",
     [
-        (
-            "https://compatible.example.com:8443/v1",
-            "the configured endpoint (compatible.example.com)",
-        ),
-        ("https://api.openai.com/v1", "OpenAI"),
+        "https://compatible.example.com:8443/v1",
+        "https://api.openai.com/v1",
     ],
 )
-def test_network_attributes_openai_shaped_errors_to_the_endpoint(
-    relay_check, monkeypatch, capsys, base_url, origin
-):
+def test_network_requires_response_evidence_for_openai(relay_check, monkeypatch, capsys, base_url):
     cfg, args = relay_check
     cfg.openai["base_url"] = base_url
     cfg.data["network"]["relay_token"] = ""
@@ -277,7 +299,10 @@ def test_network_attributes_openai_shaped_errors_to_the_endpoint(
 
     with mock_api(cfg, monkeypatch, reject):
         assert cli.cmd_network(args, cfg) == 1
-    assert f'HTTP 401 from {origin}: "Invalid API key."' in capsys.readouterr().out
+    out = capsys.readouterr().out
+    host, _ = network.api_host(cfg)
+    assert f"HTTP 401 — something between this machine and {host} answered" in out
+    assert 'Response said "Invalid API key."' in out
 
 
 def test_network_redacts_credentials_echoed_in_a_response(relay_check, monkeypatch, capsys):
@@ -294,16 +319,27 @@ def test_network_redacts_credentials_echoed_in_a_response(relay_check, monkeypat
     assert "mock-key" not in out and "mock-relay-token" not in out
 
 
-def test_network_warns_when_the_relay_is_also_the_configured_proxy(
-    relay_check, monkeypatch, capsys
+@pytest.mark.parametrize(
+    ("relay", "proxy", "warns"),
+    [
+        ("https://relay.example.com/v1", "https://RELAY.example.com:8443", False),
+        ("https://relay.example.com/v1", "https://RELAY.example.com:443", True),
+        ("https://relay.example.com:8443/v1", "https://relay.example.com:8443", True),
+        ("http://relay.example.com:80/v1", "http://relay.example.com", True),
+        ("https://relay.example.com/v1", "http://relay.example.com", False),
+    ],
+)
+def test_network_proxy_hint_compares_host_and_effective_port(
+    relay_check, monkeypatch, capsys, relay, proxy, warns
 ):
     cfg, args = relay_check
-    cfg.data["network"]["proxy"] = "https://RELAY.example.com:8443"
+    cfg.openai["base_url"] = relay
+    cfg.data["network"]["proxy"] = proxy
     monkeypatch.setattr(network, "resolve_host", lambda host: (False, "no DNS"))
     assert cli.cmd_network(args, cfg) == 1
     out = capsys.readouterr().out
-    assert "relay is not a proxy" in out
-    assert 'tacheles network --set-proxy ""' in out
+    assert ("possible misconfiguration" in out) == warns
+    assert ('tacheles network --set-proxy ""' in out) == warns
 
 
 def test_network_and_desktop_doctor_name_the_endpoint_on_connection_error(
