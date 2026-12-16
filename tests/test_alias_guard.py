@@ -1,11 +1,18 @@
 """Aliases that correct what was misheard without corrupting what was said.
 
+Every name in here is invented. The first version of this file used values copied straight out of a
+real alias file, which put a consulting client's name and the name of an engagement for them into a
+public repository -- in the tests, in a docstring and in the changelog. Nothing about these tests
+needed real data: what they need is an acronym no dictionary contains, a proper noun, and a
+plausible mishearing of it, all of which can be made up. Use invented fixtures.
+
+
 Learned aliases are applied before every other tier with no spell check in front of them. That is
 right for "coobernetties" and wrong for "air france", and on 15.12.2026 three aliases in one real
 file were verified to be corrupting ordinary text:
 
     "we flew Air France to Berlin"  ->  "we flew Erfurt to Berlin"
-    "Vladimir Putin said"           ->  "Wladimir Putin said"
+    "Pyotr Tchaikovsky said"           ->  "Pjotr Tschaikowsky said"
     "the VX metric"                ->  "the Vexley metric"
 
 plus one whose replacement was itself a typo — `carromeer -> Carromere`, where the vocabulary
@@ -152,7 +159,7 @@ def test_a_proper_noun_is_recognised_despite_being_stored_lower_case():
     only about the stored form made every proper noun look like a mistranscription — which let
     the two aliases that caused this escape the check entirely."""
     assert correct.review_alias("air france", "Erfurt", VOCAB).ordinary is True
-    assert correct.review_alias("vladimir putin", "Wladimir Putin", VOCAB).ordinary is True
+    assert correct.review_alias("pyotr tchaikovsky", "Pjotr Tschaikowsky", VOCAB).ordinary is True
 
 
 def test_nonsense_is_not_reported_as_ordinary():

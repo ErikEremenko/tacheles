@@ -30,7 +30,7 @@ pytestmark = pytest.mark.platform_agnostic
 
 #: Paths of the kind an IT department hands out, plus the ones that broke in a quieter way.
 WINDOWS_PATHS = [
-    r"C:\Users\erik\certs\corp-root.pem",
+    r"C:\Users\alex\certs\corp-root.pem",
     r"C:\temp\ca.pem",  # \t is a valid escape: this one parsed, wrongly
     r"C:\new\root.pem",  # \n likewise
     r"\\fileserver\share\ca.pem",  # a UNC path
@@ -82,9 +82,9 @@ def test_a_windows_path_is_written_as_a_literal_string(tmp_path):
     path, and someone opening config.toml should see the path they typed."""
     path = tmp_path / "config.toml"
     path.write_text('[network]\nproxy = ""\n', encoding="utf-8")
-    set_value("network", "ca_bundle", r"C:\Users\erik\ca.pem", path=path)
+    set_value("network", "ca_bundle", r"C:\Users\alex\ca.pem", path=path)
     line = next(ln for ln in path.read_text(encoding="utf-8").splitlines() if "ca_bundle" in ln)
-    assert line.strip() == r"ca_bundle = 'C:\Users\erik\ca.pem'"
+    assert line.strip() == r"ca_bundle = 'C:\Users\alex\ca.pem'"
 
 
 # --------------------------------------------------------------------------- the renderer alone
@@ -134,7 +134,7 @@ def test_defect_one_a_certificate_path_no_longer_destroys_the_config(tmp_path):
     """`"C:\\Users\\..."` -- `\\U` begins a unicode escape, so the file stopped parsing entirely."""
     path = tmp_path / "config.toml"
     path.write_text('[network]\nproxy = ""\n', encoding="utf-8")
-    set_value("network", "ca_bundle", r"C:\Users\erik\certs\corp-root.pem", path=path)
+    set_value("network", "ca_bundle", r"C:\Users\alex\certs\corp-root.pem", path=path)
     tomllib.loads(path.read_text(encoding="utf-8"))  # raised TOMLDecodeError before
 
 
@@ -149,9 +149,9 @@ def test_defect_three_replacing_an_existing_key_does_not_crash(tmp_path):
     `PatternError: bad escape \\U` before anything was written."""
     path = tmp_path / "config.toml"
     path.write_text('[network]\nca_bundle = "previous.pem"\n', encoding="utf-8")
-    set_value("network", "ca_bundle", r"C:\Users\erik\ca.pem", path=path)
+    set_value("network", "ca_bundle", r"C:\Users\alex\ca.pem", path=path)
     assert tomllib.loads(path.read_text(encoding="utf-8"))["network"]["ca_bundle"] == (
-        r"C:\Users\erik\ca.pem"
+        r"C:\Users\alex\ca.pem"
     )
 
 

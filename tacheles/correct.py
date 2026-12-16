@@ -435,7 +435,7 @@ def _unrecognised(words: list[str], dicts: list[str]) -> frozenset[str] | None:
 
     An alias key is stored lower-cased, and hunspell knows "France" but not "france". Asking only
     about the stored form makes every proper noun look like a mistranscription — which let
-    `air france` and `vladimir putin`, the two aliases that started this, escape the careful tier
+    `air france` and `pyotr tchaikovsky`, the two aliases that started this, escape the careful tier
     entirely. Both forms are asked, and a word counts as unknown only if neither is recognised.
     """
     if not words:
@@ -626,7 +626,7 @@ def _is_ordinary(
 
     Two ways for it to count, because a dictionary alone is not enough:
 
-    * Every word is recognised by the spell checker. That covers "air france" and "Vladimir
+    * Every word is recognised by the spell checker. That covers "air france" and "Tchaikovsky
       Putin" — real text an alias must not quietly rewrite.
     * It is in the vocabulary. No dictionary contains "VX", "pnpm" or "Dokploy", so the spell
       check cannot defend them; the profile is the list of words this person says on purpose, and
