@@ -244,3 +244,53 @@ def test_reachability_is_measured_by_opening_the_file(tmp_path):
     readable.write_text("x", encoding="utf-8")
     assert acl._can_read(readable) is True
     assert acl._can_read(tmp_path / "not-there") is False
+
+
+# --------------------------------------------------------------------------- owner rights
+
+
+OWNER_RIGHTS = "S-1-3-4"
+
+
+def test_owner_rights_is_fine_when_the_owner_is_this_user():
+    """S-1-3-4 is not an account or a group: it says what the file's owner may do *as* owner, so it
+    hands access to nobody who is not already the owner. The first version reported it as a
+    stranger, which names a SID that grants nothing and sends somebody hunting an intruder that is
+    not there."""
+    ok, detail = acl.verdict([ME, OWNER_RIGHTS], me=ME, owner=ME)
+    assert ok, detail
+
+
+def test_owner_rights_is_fine_when_administrators_own_the_file():
+    """The Windows runner's case: files created by an administrator are owned by the group."""
+    ok, detail = acl.verdict([SYSTEM, ADMINISTRATORS, OWNER_RIGHTS], me=ME, owner=ADMINISTRATORS)
+    assert ok, detail
+
+
+def test_owner_rights_is_not_fine_when_somebody_else_owns_the_file():
+    """Then it is a real grant to a real other person."""
+    ok, detail = acl.verdict([ME, OWNER_RIGHTS], me=ME, owner=SOMEBODY_ELSE)
+    assert not ok
+    assert SOMEBODY_ELSE in detail
+    assert "owner rights" in detail
+
+
+def test_owner_rights_with_an_unknown_owner_is_not_called_private():
+    """Fails closed: if the owner could not be read, what S-1-3-4 grants is unknown."""
+    ok, detail = acl.verdict([ME, OWNER_RIGHTS], me=ME, owner="")
+    assert not ok
+    assert "could not be read" in detail
+
+
+def test_owner_rights_does_not_excuse_a_real_stranger():
+    """It is removed from the comparison, not treated as a pass for everything else."""
+    ok, detail = acl.verdict([ME, OWNER_RIGHTS, EVERYONE], me=ME, owner=ME)
+    assert not ok
+    assert EVERYONE in detail
+
+
+@windows_only
+def test_the_owner_of_a_file_can_be_read(tmp_path):
+    path = tmp_path / "owned"
+    path.write_text("x", encoding="utf-8")
+    assert acl.file_owner(path).startswith("S-1-"), acl.file_owner(path)

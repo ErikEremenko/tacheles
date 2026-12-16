@@ -27,9 +27,15 @@ SYSTEM_SID = "S-1-5-18"
 ADMINISTRATORS_SID = "S-1-5-32-544"
 ALWAYS_ALLOWED = frozenset({SYSTEM_SID, ADMINISTRATORS_SID})
 
+#: OWNER RIGHTS. Not an account and not a group: it defines what the file's owner may do by virtue
+#: of being the owner, so it grants nobody who is not already the owner. Whether it is acceptable
+#: therefore depends entirely on who the owner is, which is why it is handled apart from the rest.
+OWNER_RIGHTS_SID = "S-1-3-4"
+
 #: SE_FILE_OBJECT, DACL_SECURITY_INFORMATION.
 _SE_FILE_OBJECT = 1
 _DACL_SECURITY_INFORMATION = 0x00000004
+_OWNER_SECURITY_INFORMATION = 0x00000001
 #: ACCESS_ALLOWED_ACE_TYPE and the two callback variants that also grant.
 _GRANTING_ACE_TYPES = (0x0, 0x9, 0x5)
 #: TokenUser.
@@ -62,12 +68,17 @@ def _advapi32():
     lib.GetTokenInformation.restype = ctypes.c_int
     lib.ConvertSidToStringSidW.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar_p))
     lib.ConvertSidToStringSidW.restype = ctypes.c_int
+    # All four of ppsidOwner, ppsidGroup, ppDacl and ppSacl are pointers to a pointer. Declaring
+    # the first two as plain c_void_p worked only while None was passed for them; file_owner passes
+    # a byref, and an argtype that happens to accept it today is the same class of mistake as the
+    # undeclared restype that truncated a handle earlier. ctypes accepts None for a POINTER argtype,
+    # so the calls that want nothing there still read the same.
     lib.GetNamedSecurityInfoW.argtypes = (
         ctypes.c_wchar_p,
         ctypes.c_int,
         ctypes.c_ulong,
-        ctypes.c_void_p,
-        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
         ctypes.POINTER(ctypes.c_void_p),
         ctypes.POINTER(ctypes.c_void_p),
         ctypes.POINTER(ctypes.c_void_p),
@@ -96,7 +107,9 @@ def _kernel32():
     return lib
 
 
-def verdict(grantees: list[str], me: str, reachable: bool = True) -> tuple[bool, str]:
+def verdict(
+    grantees: list[str], me: str, reachable: bool = True, owner: str = ""
+) -> tuple[bool, str]:
     """Whether a DACL granting these SIDs describes a file only this user can reach.
 
     Two questions, and the answer names every way either one fails rather than stopping at the
@@ -116,11 +129,23 @@ def verdict(grantees: list[str], me: str, reachable: bool = True) -> tuple[bool,
     ctypes.
     """
     problems: list[str] = []
+    # OWNER RIGHTS says what the owner may do as owner; it hands access to nobody else. So it is
+    # acceptable exactly when the owner is, and reporting it as a stranger -- which is what the
+    # first version did on the Windows runner -- names a SID that grants nothing and sends somebody
+    # looking for an intruder that is not there.
+    remaining = list(grantees)
+    if OWNER_RIGHTS_SID in remaining:
+        remaining = [sid for sid in remaining if sid != OWNER_RIGHTS_SID]
+        if owner and owner not in ({me} | ALWAYS_ALLOWED):
+            problems.append(f"the file is owned by {owner}, who therefore has owner rights to it")
+        elif not owner:
+            problems.append("the file grants owner rights and its owner could not be read")
+
     if not grantees:
         # An empty DACL denies everyone, but a DACL that could not be read arrives here the same
         # way, and "I could not tell" must never be reported as "it is safe".
         problems.append("the file has no access-control entries, so nothing could be verified")
-    strangers = sorted(set(grantees) - {me} - ALWAYS_ALLOWED)
+    strangers = sorted(set(remaining) - {me} - ALWAYS_ALLOWED)
     if strangers:
         problems.append("these can also reach it: " + ", ".join(strangers))
     if not reachable:
@@ -177,6 +202,34 @@ def _sid_to_string(sid_pointer) -> str:
         return str(out.value)
     finally:
         kernel32.LocalFree(out)
+
+
+def file_owner(path: Path) -> str:
+    """The file's owner, as a string SID.
+
+    Needed because OWNER RIGHTS in a DACL is only as safe as whoever owns the file.
+    """
+    advapi32 = _advapi32()
+    kernel32 = _kernel32()
+    owner = ctypes.c_void_p()
+    descriptor = ctypes.c_void_p()
+    status = advapi32.GetNamedSecurityInfoW(
+        ctypes.c_wchar_p(str(path)),
+        _SE_FILE_OBJECT,
+        _OWNER_SECURITY_INFORMATION,
+        ctypes.byref(owner),
+        None,
+        None,
+        None,
+        ctypes.byref(descriptor),
+    )
+    if status != 0:
+        raise OSError(f"the owner of {path} could not be read: {status}")
+    try:
+        return _sid_to_string(owner) if owner else ""
+    finally:
+        if descriptor:
+            kernel32.LocalFree(descriptor)
 
 
 def file_grantees(path: Path) -> list[str]:
@@ -247,7 +300,10 @@ def only_the_user_can_reach(path: Path) -> tuple[bool, str]:
         return False, f"{path} does not exist, so its permissions could not be read"
     try:
         return verdict(
-            file_grantees(Path(path)), me=current_user_sid(), reachable=_can_read(Path(path))
+            file_grantees(Path(path)),
+            me=current_user_sid(),
+            reachable=_can_read(Path(path)),
+            owner=file_owner(Path(path)),
         )
     except OSError as exc:
         log.debug("the ACL of %s could not be read: %s", path, exc)
