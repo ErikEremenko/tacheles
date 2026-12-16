@@ -1,5 +1,12 @@
 """Aliases that correct what was misheard without corrupting what was said.
 
+Every name in here is invented. The first version of this file used values copied straight out of a
+real alias file, which put a consulting client's name and the name of an engagement for them into a
+public repository -- in the tests, in a docstring and in the changelog. Nothing about these tests
+needed real data: what they need is an acronym no dictionary contains, a proper noun, and a
+plausible mishearing of it, all of which can be made up. Use invented fixtures.
+
+
 Learned aliases are applied before every other tier with no spell check in front of them. That is
 right for "coobernetties" and wrong for "air france", and on 15.12.2026 three aliases in one real
 file were verified to be corrupting ordinary text:
