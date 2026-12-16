@@ -344,6 +344,69 @@ def test_executable_download_rejects_an_http_redirect():
         redirects.redirect_request(request, None, 302, "Found", {}, "http://example.com/asset")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="exercises the POSIX agent lock")
+@pytest.mark.parametrize(
+    ("restart_after", "stoppable", "events"),
+    [
+        (False, True, []),
+        (True, False, ["stop"]),
+        (True, True, ["stop", "swap", "restart"]),
+    ],
+)
+def test_frozen_update_waits_for_the_running_agent_to_stop(
+    frozen_update, frozen_release, monkeypatch, capsys, restart_after, stoppable, events
+):
+    import fcntl
+
+    from tacheles.macos import agent
+
+    app, archive = frozen_update
+    launcher = Path.home() / ".local/bin/tacheles"
+    happened = []
+
+    def stop_running_agent(platform_agent):
+        assert platform_agent is agent and agent.is_running()
+        assert launcher.read_text() == "old executable"
+        happened.append("stop")
+        if stoppable:
+            fcntl.flock(running_agent, fcntl.LOCK_UN)
+        return stoppable
+
+    def exchange(staged, installed):
+        assert happened == ["stop"]
+        assert staged.joinpath("tacheles").read_text() == "new executable"
+        with agent.lock_path().open("a+") as contender, pytest.raises(BlockingIOError):
+            fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        happened.append("swap")
+
+    def run_binary(argv, **kwargs):
+        if argv[1:] == ["--version"]:
+            return True, "tacheles 99.0.0"
+        happened.append("restart")
+        return True, "restarted"
+
+    monkeypatch.setattr(
+        update.urllib.request,
+        "build_opener",
+        lambda *_: SimpleNamespace(open=lambda *_a, **_kw: archive.open("rb")),
+    )
+    monkeypatch.setattr(update, "stop", stop_running_agent)
+    monkeypatch.setattr(update, "_replace_bundle", exchange)
+    monkeypatch.setattr(update, "_run", run_binary)
+    with agent.lock_path().open("a+") as running_agent:
+        fcntl.flock(running_agent, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        result = update.run(restart_after=restart_after)
+        assert agent.is_running() == ("swap" not in events)
+
+    assert happened == events
+    out = capsys.readouterr().out
+    if "swap" in events:
+        assert result == 0 and "installed 99.0.0" in out
+    else:
+        assert result == 1 and "Update deferred" in out
+        assert launcher.read_text() == "old executable"
+
+
 def test_frozen_restart_resolves_the_config_path(monkeypatch, tmp_path):
     work = tmp_path.resolve() / "project"
     work.mkdir()
@@ -354,7 +417,7 @@ def test_frozen_restart_resolves_the_config_path(monkeypatch, tmp_path):
     install = update.Install(update.FROZEN, "tacheles")
     monkeypatch.setattr(update, "detect", lambda: install)
     monkeypatch.setattr(update, "latest_release", lambda **_: update.Release("v99.0.0"))
-    monkeypatch.setattr(update, "_install_frozen", lambda *a: None)
+    monkeypatch.setattr(update, "_install_frozen", lambda *a: True)
     restarted = []
 
     def restart(argv, **kwargs):

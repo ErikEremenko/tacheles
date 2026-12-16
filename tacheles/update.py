@@ -409,10 +409,14 @@ def _installer_app(install: Install) -> Path:
     return app
 
 
-def _install_frozen(install: Install, system: str, release: Release, cfg) -> None:
+def _install_frozen(
+    install: Install, system: str, release: Release, cfg, restart_after: bool
+) -> bool:
     asset = _frozen_asset(system)
 
     import fcntl
+
+    from .macos import agent
 
     app = _installer_app(install)
     # Keep staging on the target filesystem, and lock a directory that survives the swap.
@@ -424,7 +428,16 @@ def _install_frozen(install: Install, system: str, release: Release, cfg) -> Non
         try:
             candidate = _stage_frozen(asset, staging, release, cfg)
             _installer_app(install)
-            _replace_bundle(candidate, app)
+            if agent.is_running() and (not restart_after or not stop(agent)):
+                return False
+            # Keep a launch or a launchd restart from claiming the agent during the exchange.
+            with agent.lock_path().open("a+") as agent_lock:
+                try:
+                    fcntl.flock(agent_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return False
+                _replace_bundle(candidate, app)
+            return True
         finally:
             shutil.rmtree(staging, ignore_errors=True)
     finally:
@@ -461,7 +474,7 @@ def _stage_frozen(asset: str, staging: Path, release: Release, cfg) -> Path:
 def _update_frozen(install: Install, release: Release, restart_after: bool, cfg) -> int:
     system = platform.system()
     try:
-        _install_frozen(install, system, release, cfg)
+        installed = _install_frozen(install, system, release, cfg, restart_after)
     except (OSError, tarfile.TarError, zlib.error, EOFError, RuntimeError, ValueError) as exc:
         print(f"\n  Could not replace the build in place: {_explain(exc)}")
         print("  Run the installer again to update and keep your settings:")
@@ -472,6 +485,10 @@ def _update_frozen(install: Install, release: Release, restart_after: bool, cfg)
                 f"      curl -fsSL https://raw.githubusercontent.com/{REPO}/main/install.sh | bash"
             )
         return 0
+
+    if not installed:
+        print("  Update deferred. Quit tacheles from its menu-bar icon, then rerun the update.")
+        return 1
 
     print(f"  installed {release.version}")
     if restart_after:
