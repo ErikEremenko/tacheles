@@ -369,6 +369,22 @@ def test_managed_login_preserves_personal_key_for_byok(
     assert sent.headers["authorization"] == "Bearer fixture-original"
 
 
+def test_managed_auth_status_reports_token_configuration(managed_cfg, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "load_config", lambda *args: managed_cfg)
+
+    assert cli.main(["auth", "status"]) == 0
+    output = capsys.readouterr().out
+    assert "Managed relay token configured" in output
+    assert "tacheles network" in output
+    assert "fixture-access" not in output
+
+    managed_cfg.data["network"]["managed_relay_token"] = ""
+    assert cli.main(["auth", "status"]) == 1
+    output = capsys.readouterr().out
+    assert "No token configured for the managed relay" in output
+    assert "tacheles network --guide" in output
+
+
 def test_desktop_doctor_checks_managed_models_without_a_personal_key(managed_cfg, monkeypatch):
     managed_cfg.openai.update(model="unavailable", fallback_models=["custom-fallback"])
     requests = _mock_models(monkeypatch, models=("custom-fallback", "whisper-1"))

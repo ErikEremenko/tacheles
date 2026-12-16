@@ -946,6 +946,17 @@ def cmd_auth(args, cfg: Config) -> int:
     if args.action == "login" and network.using_managed_relay(cfg):
         return _err("Select BYOK mode before logging in with a personal OpenAI key.")
     if args.action == "status":
+        if network.using_managed_relay(cfg):
+            if transcribe.using_local(cfg):
+                print("The local backend needs no OpenAI key.")
+                return 0
+            if network.settings(cfg).relay_token:
+                print(
+                    "Managed relay token configured. Check the connection with `tacheles network`."
+                )
+                return 0
+            print("No token configured for the managed relay. See `tacheles network --guide`.")
+            return 1
         key, origin = transcribe.find_api_key(cfg)
         if not key:
             print("no API key found")
