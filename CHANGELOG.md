@@ -54,7 +54,7 @@
 ## 0.3.11 (never released; its changes ship in 0.3.12)
 
 - **Fixed: setting a Windows certificate path destroyed the config file.**
-  `tacheles config --set-ca-bundle C:\Users\erik\certs\corp-root.pem` is the documented remedy for
+  `tacheles config --set-ca-bundle C:\Users\alex\certs\corp-root.pem` is the documented remedy for
   a corporate proxy that inspects HTTPS — the single reason `[network] ca_bundle` exists — on the
   one platform where paths contain backslashes. Three separate defects:
   - The value went into a TOML basic string unescaped, where `\U` begins a unicode escape, so the
@@ -201,7 +201,7 @@
   applied before every other tier with no spell check in front of them, which is right for
   "coobernetties" and wrong for "air france". Three corrections in one real alias file were
   verified to be rewriting ordinary text: `we flew Air France to Berlin` became `we flew Erfurt
-  to Berlin`, `Vladimir Putin said` became `Wladimir Putin said`, and `the VX metric` became
+  to Berlin`, `Pyotr Tchaikovsky said` became `Pjotr Tschaikowsky said`, and `the VX metric` became
   `the Vexley metric`.
 - **An alias can now be `careful`**: applied only where the words around it show a
   mistranscription. `tacheles fix --careful` sets it, and a correction held back is *offered* for
