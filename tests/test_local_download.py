@@ -269,12 +269,28 @@ def test_modelscope_host_error(snapshot, tmp_path, mock_modelscope, status):
     assert not snapshot.folder.exists()
 
 
-def test_package_failure_names_pypi(tmp_path, monkeypatch):
-    monkeypatch.setattr(local.shutil, "which", lambda name: "/mock/uv")
+@pytest.mark.parametrize(
+    ("key", "uv", "prefix", "expected"),
+    [
+        (None, True, "", "PyPI (default)"),
+        ("PIP_INDEX_URL", False, "", "mirror.example"),
+        ("UV_INDEX_URL", True, "", "mirror.example"),
+        ("UV_DEFAULT_INDEX", True, "mirror=", "mirror.example"),
+    ],
+)
+def test_package_failure_names_index_without_credentials(
+    tmp_path, monkeypatch, key, uv, prefix, expected
+):
+    monkeypatch.setattr(local.shutil, "which", lambda name: "/mock/uv" if uv else None)
     monkeypatch.setattr(
         local.subprocess,
         "run",
-        Mock(side_effect=[SimpleNamespace(returncode=0), SimpleNamespace(returncode=2)]),
+        lambda argv, **_: SimpleNamespace(returncode=2 if "install" in argv else 0),
     )
-    with pytest.raises(local.LocalError, match=r"mlx-audio package from PyPI \(pypi\.org\) failed"):
-        local._install_packages(tmp_path, {})
+    env = {key: f"{prefix}https://test-user:test-pass@mirror.example/private-path"} if key else {}
+    with pytest.raises(local.LocalError) as exc:
+        local._install_packages(tmp_path, env)
+    message = str(exc.value)
+    assert f"{expected} failed" in message
+    for private in ("test-user", "test-pass", "private-path"):
+        assert private not in message

@@ -14,10 +14,11 @@ import sys
 import tempfile
 import time
 import wave
+from collections.abc import Mapping
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import proxy_bypass_environment
 
 import httpx2
@@ -220,6 +221,26 @@ def _selection(choice: str) -> list[str]:
     return list(MODELS) if choice == "both" else [choice]
 
 
+def _package_index(env: Mapping[str, str], *, uv: bool) -> str:
+    keys = (
+        ("UV_INDEX", "UV_EXTRA_INDEX_URL", "UV_DEFAULT_INDEX", "UV_INDEX_URL")
+        if uv
+        else ("PIP_INDEX_URL",)
+    )
+    for key in keys:
+        if value := env.get(key, "").strip():
+            url = value.split(maxsplit=1)[0]
+            # uv also accepts named indexes in the form name=https://host/simple.
+            name, separator, address = url.partition("=")
+            if uv and separator and "://" not in name:
+                url = address
+            try:
+                return urlsplit(url).hostname or "the configured package index"
+            except ValueError:
+                return "the configured package index"
+    return "the configured package index or PyPI (default)"
+
+
 def _plan(root: Path, path: Path, choice: str | None, source: str) -> None:
     print("Apple Silicon local transcription install plan")
     _show_models()
@@ -233,7 +254,8 @@ def _plan(root: Path, path: Path, choice: str | None, source: str) -> None:
         )
         print(f"Selected: {choice}. Approximate model download: {downloads:.2f} GB.")
     print("Ask for download approval unless --yes was supplied.")
-    print(f"Install {PACKAGE} and {LANGID} from PyPI (pypi.org) at {root / 'venv'}.")
+    index = _package_index(os.environ, uv=bool(shutil.which("uv")))
+    print(f"Install {PACKAGE} and {LANGID} at {root / 'venv'} using {index}.")
     print("Use uv if available, or native Python with venv and pip.")
     print(
         f"Download only the selected model snapshots into {root / 'models'} (reuse verified copies)."
@@ -342,7 +364,8 @@ def _install_packages(root: Path, env: dict[str, str]) -> None:
         install = [python, "-m", "pip", "--require-virtualenv", "install"]
     else:
         raise LocalError("Install uv or a native macOS Python 3.11 or newer and try again.")
-    _run([*install, PACKAGE, LANGID], env, "Installing the mlx-audio package from PyPI (pypi.org)")
+    index = _package_index(env, uv=bool(uv))
+    _run([*install, PACKAGE, LANGID], env, f"Installing the mlx-audio package using {index}")
     stamp.write_text(version)
 
 

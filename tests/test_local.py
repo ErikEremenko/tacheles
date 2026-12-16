@@ -32,6 +32,8 @@ def managed(monkeypatch, tmp_path):
 
 
 def test_install_plan_does_not_prompt_or_make_changes(managed, monkeypatch, capsys):
+    monkeypatch.setattr(local.shutil, "which", lambda name: None)
+    monkeypatch.delenv("PIP_INDEX_URL", raising=False)
     monkeypatch.setattr("builtins.input", Mock(side_effect=AssertionError))
     install = Mock(side_effect=AssertionError)
     monkeypatch.setattr(local, "_install_packages", install)
@@ -46,7 +48,7 @@ def test_install_plan_does_not_prompt_or_make_changes(managed, monkeypatch, caps
         "Model source: auto",
         "https://huggingface.co",
         "https://modelscope.cn",
-        "pypi.org",
+        "PyPI (default)",
         "LaunchAgent",
         "8000",
         "tone",
@@ -56,6 +58,19 @@ def test_install_plan_does_not_prompt_or_make_changes(managed, monkeypatch, caps
     install.assert_not_called()
     assert not managed.exists()
     assert not local_server.plist_path().exists()
+
+
+@pytest.mark.parametrize("uv", [False, True])
+def test_install_plan_shows_only_the_package_index_host(managed, monkeypatch, capsys, uv):
+    monkeypatch.setattr(local.shutil, "which", lambda name: "/mock/uv" if uv else None)
+    monkeypatch.setenv("PIP_INDEX_URL", "https://test-user:test-pass@pip.example/private-path")
+    monkeypatch.setenv("UV_INDEX", "mirror=https://test-user:test-pass@uv.example/private-path")
+    assert cli.main(["local", "install", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    index = "uv.example" if uv else "pip.example"
+    assert f"using {index}." in out
+    for private in ("test-user", "test-pass", "private-path"):
+        assert private not in out
 
 
 @pytest.mark.parametrize(
