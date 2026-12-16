@@ -225,7 +225,9 @@ def test_a_transcription_through_the_agent_refreshes_the_tray(monkeypatch, tmp_p
 
     class FakeSession:
         def toggle(self, profile=None):
-            result = type("R", (), {"text": "x", "audio_seconds": 1.0, "model": "m", "latency_s": 0.1})()
+            result = type(
+                "R", (), {"text": "x", "audio_seconds": 1.0, "model": "m", "latency_s": 0.1}
+            )()
             delivery = type("D", (), {"detail": "copied"})()
             return result, delivery
 
