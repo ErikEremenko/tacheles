@@ -1054,10 +1054,15 @@ def cmd_network(args, cfg: Config) -> int:
         print("Restart the background app for it to take effect: tacheles run")
         return 0
     if args.set_relay is not None:
-        return _set_relay(args.set_relay, args.config, managed=args.managed)
+        return _set_relay(args.set_relay, cfg, args.config, managed=args.managed)
     if args.set_relay_token is not None:
         value = args.set_relay_token.strip()
-        if value and network.store_relay_token(value):
+        if network.using_managed_relay(cfg):
+            origin = network.managed_relay_origin(str(cfg.openai.get("base_url") or ""))
+            values = _managed_token_values(origin, value)
+            path = cfg_module.set_values(values, args.config)
+            _report_managed_token(value, values, path)
+        elif value and network.store_relay_token(value):
             print("stored the relay token in the OS keychain")
         else:
             path = cfg_module.set_value("network", "relay_token", value, args.config)
@@ -1153,7 +1158,25 @@ def _network_guide(cfg: Config, brief: bool = False) -> int:
     return 0
 
 
-def _set_relay(url: str, config_file: Path | None, *, managed: bool = False) -> int:
+def _managed_token_values(origin: str, token: str) -> dict[tuple[str, str], str]:
+    if origin and network.store_relay_token(token, origin=origin):
+        origin, token = "", ""
+    return {
+        ("network", "managed_relay_token_origin"): origin,
+        ("network", "managed_relay_token"): token,
+    }
+
+
+def _report_managed_token(token: str, values: dict[tuple[str, str], str], path: Path) -> None:
+    if not token:
+        print("cleared the managed relay token")
+    elif values[("network", "managed_relay_token")]:
+        print(f"no keychain available, so the token is in {path} (0600)")
+    else:
+        print("token stored in the OS keychain for this relay")
+
+
+def _set_relay(url: str, cfg: Config, config_file: Path | None, *, managed: bool = False) -> int:
     """Configure the relay endpoint and prompt for its access token."""
     import getpass
     from urllib.parse import urlsplit
@@ -1161,15 +1184,17 @@ def _set_relay(url: str, config_file: Path | None, *, managed: bool = False) -> 
     if not url.strip():
         if managed:
             return _err("--managed requires a relay URL")
-        cfg_module.set_values(
-            {
-                ("openai", "base_url"): "",
-                ("network", "relay_mode"): "byok",
-                ("network", "relay_token"): "",
-            },
-            config_file,
-        )
-        network.store_relay_token("")
+        values = {("openai", "base_url"): "", ("network", "relay_mode"): "byok"}
+        if network.using_managed_relay(cfg):
+            try:
+                origin = network.managed_relay_origin(str(cfg.openai.get("base_url") or ""))
+            except ConfigError:
+                origin = ""
+            values.update(_managed_token_values(origin, ""))
+        else:
+            values[("network", "relay_token")] = ""
+            network.store_relay_token("")
+        cfg_module.set_values(values, config_file)
         print("cleared the relay; tacheles will talk to api.openai.com directly")
         return 0
     if managed:
@@ -1190,22 +1215,30 @@ def _set_relay(url: str, config_file: Path | None, *, managed: bool = False) -> 
         elif not path.endswith("/v1"):
             print("note: most BYOK endpoints live under /v1")
 
-    mode = "managed" if managed else "byok"
-    cfg_module.set_values(
-        {("openai", "base_url"): url, ("network", "relay_mode"): mode}, config_file
-    )
-    print("relay URL saved")
+    origin = network.managed_relay_origin(url) if managed else ""
+    values = {
+        ("openai", "base_url"): url,
+        ("network", "relay_mode"): "managed" if managed else "byok",
+    }
     try:
         token = getpass.getpass("Relay access token (input hidden, blank to skip): ").strip()
     except (EOFError, KeyboardInterrupt):
         print()
         token = ""
-    if token:
+    if origin and token:
+        values.update(_managed_token_values(origin, token))
+    path = cfg_module.set_values(values, config_file)
+    print("relay URL saved")
+    if origin and token:
+        _report_managed_token(token, values, path)
+    elif token:
         if network.store_relay_token(token):
             print("token stored in the OS keychain")
         else:
             path = cfg_module.set_value("network", "relay_token", token, config_file)
             print(f"no keychain available, so the token is in {path} (0600)")
+    elif managed and network.settings(cfg_module.load_config(config_file)).relay_token:
+        print("using the token already stored for this relay")
     else:
         print("no token stored; set one later with: tacheles network --set-relay-token")
     if managed:

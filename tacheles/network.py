@@ -133,6 +133,8 @@ def settings(cfg: Config) -> Settings:
     The config wins because it is the only one the background app can rely on seeing. The
     environment is still read so that a machine already set up for a proxy needs no new config.
     """
+    from .transcribe import using_local
+
     network = cfg.data.get("network", {})
 
     proxy = str(network.get("proxy") or "").strip()
@@ -153,9 +155,11 @@ def settings(cfg: Config) -> Settings:
     if ca and not Path(ca).expanduser().is_file():
         ca, ca_origin = "", ""  # a path that is not there would fail every request
 
-    # Environment first (a one-off override), then the keychain, then the config file.
     relay, relay_origin = "", ""
-    if env_relay := os.environ.get("TACHELES_RELAY_TOKEN", "").strip():
+    if using_managed_relay(cfg):
+        if not using_local(cfg):
+            relay, relay_origin = _managed_token(cfg)
+    elif env_relay := os.environ.get("TACHELES_RELAY_TOKEN", "").strip():
         relay, relay_origin = env_relay, "$TACHELES_RELAY_TOKEN"
     elif stored := relay_token_from_keyring():
         relay, relay_origin = stored, "the OS keychain"
@@ -177,17 +181,35 @@ def settings(cfg: Config) -> Settings:
 _RELAY_KEYRING_ATTRS = ("service", "tacheles", "key", "relay")
 
 
-def relay_token_from_keyring() -> str | None:
-    """The relay token out of the OS keychain, or None.
+def _managed_token(cfg: Config) -> tuple[str, str]:
+    try:
+        origin = managed_relay_origin(str(cfg.openai.get("base_url") or ""))
+    except ConfigError:
+        return "", ""
+    section = cfg.data["network"]
+    if section.get("managed_relay_token_origin") == origin:
+        # A file entry also takes precedence when replacing or clearing an inaccessible keychain.
+        token = str(section.get("managed_relay_token") or "").strip()
+        return (token, "[network] managed_relay_token") if token else ("", "")
+    token = relay_token_from_keyring(origin=origin)
+    return (token, "the OS keychain") if token else ("", "")
 
-    Preferred over the config file because it is a credential, even if a weak one: it opens one
-    person's relay and reaches nothing at OpenAI. The config file is written 0600 and remains a
-    perfectly reasonable place for it on a machine with no keyring at all.
-    """
+
+def _relay_keyring_attrs(origin: str) -> tuple[str, ...]:
+    if origin:
+        # Secret Service lookups match a subset of attributes. Use a distinct key so a BYOK
+        # lookup cannot match a managed entry.
+        return ("service", "tacheles", "key", "managed-relay", "origin", origin)
+    return _RELAY_KEYRING_ATTRS
+
+
+def relay_token_from_keyring(*, origin: str = "") -> str | None:
+    """Read the BYOK slot or the managed slot for the supplied origin."""
     from . import host
 
     if (credentials := host.module("credentials")) is not None:
-        return credentials.STORE.get_key(account=credentials.RELAY_USERNAME)
+        account = f"managed-relay:{origin}" if origin else credentials.RELAY_USERNAME
+        return credentials.STORE.get_key(account=account)
 
     import shutil
     import subprocess
@@ -196,7 +218,7 @@ def relay_token_from_keyring() -> str | None:
         return None
     try:
         out = subprocess.run(
-            ["secret-tool", "lookup", *_RELAY_KEYRING_ATTRS],
+            ["secret-tool", "lookup", *_relay_keyring_attrs(origin)],
             capture_output=True,
             timeout=10,
             check=False,
@@ -206,13 +228,16 @@ def relay_token_from_keyring() -> str | None:
     return out.stdout.decode("utf-8", "replace").strip() or None
 
 
-def store_relay_token(token: str) -> bool:
-    """Put the relay token in the OS keychain. False when there is none to put it in."""
+def store_relay_token(token: str, *, origin: str = "") -> bool:
+    """Store a relay token in the keychain, or delete a managed token when empty."""
     from . import host
 
     if (credentials := host.module("credentials")) is not None:
+        account = f"managed-relay:{origin}" if origin else credentials.RELAY_USERNAME
+        if origin and not token:
+            return credentials.STORE.delete_key(account=account)
         try:
-            credentials.STORE.store_key(token, account=credentials.RELAY_USERNAME)
+            credentials.STORE.store_key(token, account=account)
         except credentials.CredentialError:
             return False
         return True
@@ -222,9 +247,15 @@ def store_relay_token(token: str) -> bool:
 
     if not shutil.which("secret-tool"):
         return False
+    attrs = _relay_keyring_attrs(origin)
+    cmd = (
+        ["secret-tool", "clear", *attrs]
+        if origin and not token
+        else ["secret-tool", "store", "--label=tacheles relay token", *attrs]
+    )
     try:
         done = subprocess.run(
-            ["secret-tool", "store", "--label=tacheles relay token", *_RELAY_KEYRING_ATTRS],
+            cmd,
             input=token.encode("utf-8"),
             capture_output=True,
             timeout=15,
@@ -485,6 +516,18 @@ def managed_base_url(url: str) -> str:
     if path.endswith(("/v1", "/v2")):
         path = path[:-3]
     return parts._replace(path=f"{path}/v2").geturl()
+
+
+def managed_relay_origin(url: str) -> str:
+    """Normalize the origin the HTTP client will actually connect to."""
+    from httpx2 import URL, InvalidURL
+
+    try:
+        return str(URL(managed_base_url(url)).copy_with(raw_path=b""))
+    except InvalidURL as exc:
+        raise ConfigError(
+            "Invalid managed relay URL. Set it with `tacheles network --set-relay`."
+        ) from exc
 
 
 def endpoint_line(cfg: Config) -> str:

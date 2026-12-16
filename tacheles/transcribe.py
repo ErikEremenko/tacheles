@@ -18,6 +18,7 @@ import re
 import subprocess
 import time
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from . import host, network
@@ -239,10 +240,13 @@ def local_model(cfg: Config) -> str:
     return str(cfg.data.get("local", {}).get("model") or "whisper-1")
 
 
-def _strip_managed_credentials(request) -> None:
+def _authorize_managed_request(request, *, origin: str, token: str) -> None:
+    if str(request.url.copy_with(raw_path=b"", fragment=None)) != origin:
+        raise TranscribeError("The managed relay request must stay on the configured origin.")
     # The SDK requires an API key to build the request. HTTPX can drop it before sending.
     for header in ("authorization", "openai-organization", "openai-project"):
         request.headers.pop(header, None)
+    request.headers[network.RELAY_HEADER] = token
 
 
 def _transport(cfg: Config, timeout: float) -> dict:
@@ -262,11 +266,14 @@ def _transport(cfg: Config, timeout: float) -> dict:
     if managed:
         if client is None:
             raise TranscribeError("Could not initialise the managed relay transport.")
-        client.event_hooks["request"].append(_strip_managed_credentials)
+        origin = network.managed_relay_origin(str(cfg.openai.get("base_url") or ""))
+        client.event_hooks["request"].append(
+            partial(_authorize_managed_request, origin=origin, token=headers[network.RELAY_HEADER])
+        )
         client.follow_redirects = False
     if client is not None:
         out["http_client"] = client
-    if headers:
+    if headers and not managed:
         out["default_headers"] = headers
     return out
 

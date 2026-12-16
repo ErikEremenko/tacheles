@@ -107,6 +107,12 @@ tacheles network
 The mode is stored as `[network] relay_mode` and defaults to `"byok"`. Choose `"managed"`
 to use the relay's `/v2` API. The URL is stored in `[openai] base_url`.
 
+Managed relays require HTTPS, with HTTP allowed for `localhost` and `127.0.0.1` during
+local development. A managed token is stored for the relay's scheme, host, and port in the
+OS keychain or, if unavailable, in the private config file. To upgrade from an earlier
+managed relay build, re-enter the token at the hidden prompt. The unscoped
+`TACHELES_RELAY_TOKEN` variable is for BYOK.
+
 ```toml
 [openai]
 base_url = "https://your-endpoint.example.com/v1"

@@ -18,9 +18,11 @@ MODE_NOTICE = "managed relay: the relay owner's key is used"
 def managed_cfg(monkeypatch):
     cfg = load_config()
     cfg.data["openai"]["base_url"] = f"{RELAY}/v1"
-    cfg.data["network"].update(relay_mode="managed", relay_token="fixture-access")
+    cfg.data["network"].update(
+        relay_mode="managed", managed_relay_token_origin=RELAY, managed_relay_token="fixture-access"
+    )
     monkeypatch.delenv("TACHELES_RELAY_TOKEN", raising=False)
-    monkeypatch.setattr(network, "relay_token_from_keyring", lambda: None)
+    monkeypatch.setattr(network, "relay_token_from_keyring", lambda **kwargs: None)
     lookup = Mock(side_effect=AssertionError("managed mode looked up a personal key"))
     monkeypatch.setattr(transcribe, "find_api_key", lookup)
     transcribe.reset_client()
@@ -118,7 +120,7 @@ def test_managed_http_is_allowed_on_local_development_hosts(host):
 
 def test_clearing_relay_restores_byok(monkeypatch):
     monkeypatch.setattr("getpass.getpass", lambda prompt: "")
-    monkeypatch.setattr(network, "store_relay_token", lambda token: True)
+    monkeypatch.setattr(network, "store_relay_token", lambda token, **kwargs: True)
     assert cli.main(["network", "--set-relay", RELAY, "--managed"]) == 0
     assert cli.main(["network", "--set-relay", ""]) == 0
     cfg = load_config()
@@ -126,17 +128,20 @@ def test_clearing_relay_restores_byok(monkeypatch):
     assert cfg.data["network"]["relay_mode"] == "byok"
 
 
-def _mock_models(monkeypatch):
+def _mock_models(monkeypatch, *, models=("whisper-1",)):
     import httpx2 as httpx
 
     requests = []
 
     def respond(request):
         requests.append(request)
-        return httpx.Response(200, json={"data": [{"id": "whisper-1"}]})
+        return httpx.Response(200, json={"data": [{"id": model} for model in models]})
 
-    with_client = httpx.Client(transport=httpx.MockTransport(respond))
-    monkeypatch.setattr(network, "http_client", lambda cfg, timeout: with_client)
+    monkeypatch.setattr(
+        network,
+        "http_client",
+        lambda cfg, timeout: httpx.Client(transport=httpx.MockTransport(respond)),
+    )
     return requests
 
 
@@ -154,9 +159,81 @@ def test_managed_client_uses_only_the_relay_token_for_auth(managed_cfg, monkeypa
 
 
 def test_missing_managed_token_points_to_relay_configuration(managed_cfg):
-    managed_cfg.data["network"]["relay_token"] = ""
+    managed_cfg.data["network"]["managed_relay_token"] = ""
     with pytest.raises(transcribe.MissingCredentials, match="--set-relay-token"):
         transcribe.get_client(managed_cfg)
+
+
+def test_managed_keychain_tokens_are_swapped_by_origin(fake_keychain, tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-personal")
+    monkeypatch.delenv("TACHELES_RELAY_TOKEN", raising=False)
+    answers = iter(("fixture-first", "", "fixture-second", "", ""))
+    monkeypatch.setattr("getpass.getpass", lambda prompt: next(answers))
+    requests = _mock_models(monkeypatch)
+    path = tmp_path / "relay.toml"
+    cli_args = ["--config", str(path), "network"]
+    other_port = f"{RELAY}:8443"
+
+    def use(url):
+        assert cli.main([*cli_args, "--set-relay", url, "--managed"]) == 0
+
+    def probe(cfg):
+        transcribe.transcription_models(transcribe.get_client(cfg))
+        return requests[-1]
+
+    use(RELAY)
+    assert probe(load_config(path)).headers[network.RELAY_HEADER] == "fixture-first"
+    assert network.RELAY_HEADER not in probe(load_config()).headers  # direct OpenAI
+    byok = load_config()
+    byok.openai["base_url"] = f"{RELAY}/v1"
+    assert network.RELAY_HEADER not in probe(byok).headers
+    local = load_config(path)
+    local.data["transcription"]["backend"] = "local"
+    assert network.RELAY_HEADER not in probe(local).headers
+
+    use(other_port)
+    with pytest.raises(transcribe.MissingCredentials):
+        probe(load_config(path))
+    use(other_port)
+    assert probe(load_config(path)).headers[network.RELAY_HEADER] == "fixture-second"
+    use("https://RELAY.example.com:443/custom/v2")
+    assert probe(load_config(path)).headers[network.RELAY_HEADER] == "fixture-first"
+    assert cli.main([*cli_args, "--set-relay", ""]) == 0
+    use(RELAY)
+    with pytest.raises(transcribe.MissingCredentials):
+        probe(load_config(path))
+    assert network.relay_token_from_keyring(origin=other_port) == "fixture-second"
+
+
+def test_managed_file_token_is_bound_to_origin_and_can_be_cleared(monkeypatch):
+    monkeypatch.setattr(network, "store_relay_token", lambda *args, **kwargs: False)
+    monkeypatch.setattr(network, "relay_token_from_keyring", lambda **kwargs: None)
+    monkeypatch.setenv("TACHELES_RELAY_TOKEN", "fixture-unscoped")
+    monkeypatch.setattr("getpass.getpass", lambda prompt: "")
+    cli_args = ["network"]
+    assert cli.main([*cli_args, "--set-relay", RELAY, "--managed"]) == 0
+    assert cli.main([*cli_args, "--set-relay-token", "fixture-managed"]) == 0
+    cfg = load_config()
+    assert network.relay_headers(cfg) == {network.RELAY_HEADER: "fixture-managed"}
+    assert network.redact_config(cfg.data)["network"]["managed_relay_token"] == "***"
+
+    for other in ("https://another.example.com", f"{RELAY}:8080"):
+        assert cli.main([*cli_args, "--set-relay", other, "--managed"]) == 0
+        assert network.relay_headers(load_config()) == {}
+    assert cli.main([*cli_args, "--set-relay", RELAY, "--managed"]) == 0
+    assert network.relay_headers(load_config()) == {network.RELAY_HEADER: "fixture-managed"}
+    assert cli.main([*cli_args, "--set-relay-token", ""]) == 0
+    assert network.relay_headers(load_config()) == {}
+
+
+def test_managed_token_cannot_be_sent_to_an_absolute_url_on_another_origin(
+    managed_cfg, monkeypatch
+):
+    requests = _mock_models(monkeypatch)
+    client = transcribe.get_client(managed_cfg)
+    with pytest.raises(transcribe.TranscribeError, match="stay on the configured origin"):
+        client.get("https://another.example.com/v2/models", cast_to=dict)
+    assert requests == []
 
 
 def test_network_checks_managed_models(managed_cfg, monkeypatch, capsys):
