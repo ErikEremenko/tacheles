@@ -494,7 +494,7 @@ def _update_frozen(install: Install, release: Release, restart_after: bool, cfg)
     if restart_after:
         argv = [install.executable]
         if cfg is not None and cfg.source_path:
-            argv += ["--config", str(cfg.source_path.resolve())]
+            argv += ["--config", str(cfg.source_path.absolute())]
         # Start from the new runtime instead of importing from a bundle that just moved.
         env = {**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"}
         worked, detail = _run([*argv, "restart"], timeout=30, env=env)
@@ -586,7 +586,7 @@ def restart(cfg=None) -> tuple[bool, str]:
     if cfg is None:
         cfg = load_config()
     if cfg.source_path is not None:
-        cfg = replace(cfg, source_path=cfg.source_path.resolve())
+        cfg = replace(cfg, source_path=cfg.source_path.absolute())
     was_running = agent.is_running()
     if was_running and not stop(agent):
         return False, "the running copy would not stop; quit it from its icon and run: tacheles run"

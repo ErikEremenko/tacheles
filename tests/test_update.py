@@ -407,13 +407,20 @@ def test_frozen_update_waits_for_the_running_agent_to_stop(
         assert launcher.read_text() == "old executable"
 
 
-def test_frozen_restart_resolves_the_config_path(monkeypatch, tmp_path):
+@pytest.mark.skipif(sys.platform == "win32", reason="requires permission to create symlinks")
+def test_both_restart_paths_keep_the_config_symlink(monkeypatch, tmp_path):
+    from tacheles import host
+    from tacheles.config import load_config
+
     work = tmp_path.resolve() / "project"
     work.mkdir()
     monkeypatch.chdir(work)
+    old_target, new_target = work / "old.toml", work / "new.toml"
+    old_target.write_text('[openai]\nmodel = "old"\n', encoding="utf-8")
+    new_target.write_text('[openai]\nmodel = "new"\n', encoding="utf-8")
     config_path = work / "work.toml"
-    config_path.touch()
-    cfg = Config({}, Path("work.toml"))
+    config_path.symlink_to(old_target.name)
+    cfg = load_config(Path("work.toml"))
     install = update.Install(update.FROZEN, "tacheles")
     monkeypatch.setattr(update, "detect", lambda: install)
     monkeypatch.setattr(update, "latest_release", lambda **_: update.Release("v99.0.0"))
@@ -428,6 +435,19 @@ def test_frozen_restart_resolves_the_config_path(monkeypatch, tmp_path):
 
     assert update.run(cfg=cfg) == 0
     assert restarted == [[install.executable, "--config", str(config_path), "restart"]]
+
+    launched = []
+    agent = SimpleNamespace(
+        is_running=lambda: False, launch=lambda config: launched.append(config.source_path) or True
+    )
+    monkeypatch.setattr(host, "module", lambda name: agent if name == "agent" else None)
+    assert update.restart(cfg)[0]
+    assert launched == [config_path]
+
+    config_path.unlink()
+    config_path.symlink_to(new_target.name)
+    assert load_config(Path(restarted[0][2])).get("openai", "model") == "new"
+    assert load_config(launched[0]).get("openai", "model") == "new"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="exercises POSIX bundle detection")
