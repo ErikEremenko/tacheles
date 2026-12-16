@@ -539,19 +539,48 @@ def set_value(section: str, key: str, value, path: Path | None = None) -> Path:
     Updates the key in place when present, otherwise appends it under its section (creating the
     section if needed). Deliberately text-based so comments and layout survive.
     """
-    import re
-
     p = path or config_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     text = p.read_text(encoding="utf-8") if p.exists() else ""
+    # Config can contain credentials. Keep this file private throughout the update.
+    return write_private(p, _replace_value(text, section, key, value))
+
+
+def set_values(values: dict[tuple[str, str], str], path: Path) -> None:
+    """Write related settings together, leaving the previous file intact on failure."""
+    import tempfile
+
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    for (section, key), value in values.items():
+        text = _replace_value(text, section, key, value)
+    try:
+        parsed = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        raise ConfigError(f"Could not update {path}. Use standard TOML section headers.") from None
+    if any(parsed.get(section, {}).get(key) != value for (section, key), value in values.items()):
+        raise ConfigError(f"Could not update the requested settings in {path}.")
+    secure_dir(path.parent)
+    fd, name = tempfile.mkstemp(dir=path.parent)
+    draft = Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(draft, path)
+    finally:
+        draft.unlink(missing_ok=True)
+
+
+def _replace_value(text: str, section: str, key: str, value) -> str:
+    import re
+
     rendered = render_toml_value(value)
 
-    sec_re = re.compile(rf"^\[{re.escape(section)}\]\s*$", re.M)
+    sec_re = re.compile(rf"^[ \t]*\[[ \t]*{re.escape(section)}[ \t]*\][ \t]*(?:\#.*)?$", re.M)
     key_re = re.compile(rf"^(\s*{re.escape(key)}\s*=\s*).*$", re.M)
 
     sec = sec_re.search(text)
     if sec:
-        nxt = re.compile(r"^\[", re.M).search(text, sec.end())
+        nxt = re.compile(r"^[ \t]*\[", re.M).search(text, sec.end())
         end = nxt.start() if nxt else len(text)
         block = text[sec.end() : end]
         if key_re.search(block):
@@ -566,7 +595,4 @@ def set_value(section: str, key: str, value, path: Path | None = None) -> Path:
     else:
         text = text.rstrip("\n") + f"\n\n[{section}]\n{key} = {rendered}\n"
 
-    # write_private, not write_text: [network] relay_token is a credential, and a file that is
-    # briefly world-readable is a real leak rather than a theoretical one.
-    write_private(p, text)
-    return p
+    return text

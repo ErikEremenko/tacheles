@@ -1439,6 +1439,8 @@ def cmd_setup_paste(args, cfg: Config) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from . import local
+
     p = argparse.ArgumentParser(
         prog="tacheles",
         description=(
@@ -1567,6 +1569,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-restart", action="store_true", help="do not restart the background app afterwards"
     )
     add("restart", cmd_restart, "stop the background app and start it again")
+    local.add_commands(add("local", local.command, "manage local transcription on Apple Silicon"))
 
     sp = add("uninstall", cmd_uninstall, "remove the installed build and its shortcuts")
     sp.add_argument(

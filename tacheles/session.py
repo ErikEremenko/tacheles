@@ -23,7 +23,7 @@ from pathlib import Path
 
 from . import audio, history, host, keep, timing
 from . import correct as correct_mod
-from .config import Config, resolve_profile, runtime_dir
+from .config import Config, data_dir, resolve_profile, runtime_dir
 from .notify import Notifier
 
 try:
@@ -383,7 +383,7 @@ class Session:
 
     def _transcribe(self, path: Path, duration_s: float, profile_name: str | None):
         """Upload, correct, deliver and log one WAV. Returns (TranscriptResult, DeliveryResult)."""
-        from . import output, transcribe
+        from . import local, output, transcribe
 
         self.notifier.transcribing(duration_s)
 
@@ -393,11 +393,15 @@ class Session:
             with contextlib.suppress(OSError, wave.Error, EOFError, audio.AudioError):
                 source, gain = audio.boost_quiet(path)
         watch = timing.Stopwatch()
-        upload, encoded = audio.encode_for_upload(
-            source,
-            self.cfg.audio.get("encode", "auto"),
-            int(self.cfg.audio.get("opus_bitrate", 32)),
-        )
+        if local.managed_model(self.cfg, data_dir().absolute() / "local"):
+            # A LaunchAgent may lack the ffmpeg that mlx-audio needs to decode Opus.
+            upload, encoded = source, False
+        else:
+            upload, encoded = audio.encode_for_upload(
+                source,
+                self.cfg.audio.get("encode", "auto"),
+                int(self.cfg.audio.get("opus_bitrate", 32)),
+            )
         watch.mark("encode")
         try:
             client = transcribe.get_client(self.cfg)

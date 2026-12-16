@@ -166,7 +166,9 @@ def run(cfg: Config) -> int:
 
     out.append("")
     out.append("Model")
-    if key:
+    if transcribe.using_local(cfg):
+        out.append(_line(OK, f"will use {transcribe.local_model(cfg)}"))
+    elif key:
         try:
             client = transcribe.get_client(cfg)
             models = transcribe.transcription_models(client)

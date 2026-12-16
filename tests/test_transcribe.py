@@ -252,6 +252,16 @@ def test_local_client_points_at_the_configured_server(monkeypatch):
     assert "9999" in str(client.base_url)
 
 
+def test_loopback_client_never_routes_audio_through_proxy_or_redirect(monkeypatch):
+    cfg = config.load_config()
+    cfg.data["transcription"]["backend"] = "local"
+    cfg.data["network"]["proxy"] = "http://proxy.example.org:8080"
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.example.org:8080")
+    with transcribe._build_client(cfg) as client:
+        assert not client._client.trust_env
+        assert not client._client.follow_redirects
+
+
 @pytest.mark.parametrize(
     ("backend", "local_setting", "override", "expected"),
     [

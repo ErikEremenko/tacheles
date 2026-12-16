@@ -340,7 +340,7 @@ def run(check_only: bool = False, restart_after: bool = True, cfg=None) -> int:
     return 0
 
 
-def restart() -> tuple[bool, str]:
+def restart(cfg=None) -> tuple[bool, str]:
     """Stop the background app if it is running, and start it again. (worked, what happened)."""
     from . import host
 
@@ -352,7 +352,7 @@ def restart() -> tuple[bool, str]:
 
     from .config import load_config
 
-    cfg = load_config()
+    cfg = cfg or load_config()
     was_running = agent.is_running()
     if was_running and not stop(agent):
         return False, "the running copy would not stop; quit it from its icon and run: tacheles run"

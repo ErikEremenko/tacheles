@@ -19,6 +19,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlparse
 
 from . import host, network
 from .config import Config, Profile, config_dir, write_private
@@ -318,9 +319,19 @@ def _build_client(cfg: Config):
     if using_local(cfg):
         local = cfg.data.get("local", {})
         timeout = float(local.get("timeout", 300))
+        base_url = str(local.get("base_url") or "http://127.0.0.1:8080/v1")
+        # A local dictation must bypass even an explicit proxy and redirects.
+        parsed = urlparse(base_url)
+        if parsed.scheme == "http" and parsed.hostname in network.ALWAYS_DIRECT:
+            return loopback_client(
+                base_url,
+                timeout,
+                str(local.get("api_key") or "local"),
+                max_retries=int(cfg.openai.get("max_retries", 3)),
+            )
         client = OpenAI(
             api_key=str(local.get("api_key") or "local"),
-            base_url=str(local.get("base_url") or "http://127.0.0.1:8080/v1"),
+            base_url=base_url,
             timeout=timeout,
             max_retries=int(cfg.openai.get("max_retries", 3)),
             **_transport(cfg, timeout),
@@ -345,6 +356,20 @@ def _build_client(cfg: Config):
         kwargs["base_url"] = base
     client = OpenAI(**kwargs)
     client._tacheles_key_origin = origin  # noqa: SLF001  (surfaced by `tacheles doctor`)
+    return client
+
+
+def loopback_client(base_url: str, timeout: float, api_key: str = "local", max_retries: int = 0):
+    from openai import DefaultHttpxClient, OpenAI
+
+    client = OpenAI(
+        base_url=base_url,
+        api_key=api_key,
+        timeout=timeout,
+        max_retries=max_retries,
+        http_client=DefaultHttpxClient(trust_env=False, follow_redirects=False),
+    )
+    client._voxkey_key_origin = "local backend (no key needed)"  # noqa: SLF001
     return client
 
 

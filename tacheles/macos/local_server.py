@@ -1,0 +1,216 @@
+"""Manage the optional mlx-audio server in the user's launchd GUI domain."""
+
+from __future__ import annotations
+
+import errno
+import http.client
+import plistlib
+import re
+import socket
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+from . import launchd
+
+LABEL = f"{launchd.LABEL}.mlx-audio"
+HOST = "127.0.0.1"
+DEFAULT_PORT = 8000
+
+
+class ServerError(RuntimeError):
+    pass
+
+
+def plist_path() -> Path:
+    return launchd.plist_path().with_name(f"{LABEL}.plist")
+
+
+def python(root: Path) -> Path:
+    return root / "venv" / "bin" / "python"
+
+
+def base_url(port: int) -> str:
+    return f"http://{HOST}:{port}/v1"
+
+
+def plist(root: Path, port: int) -> dict:
+    return {
+        "Label": LABEL,
+        "ProgramArguments": [
+            str(python(root)),
+            "-m",
+            "mlx_audio.server",
+            "--host",
+            HOST,
+            "--port",
+            str(port),
+            "--log-dir",
+            str(root / "logs"),
+            "--allowed-origins",
+            f"http://{HOST}:{port}",
+        ],
+        "WorkingDirectory": str(root),
+        "EnvironmentVariables": {
+            "HF_HOME": str(root / "hub"),
+            "HF_HUB_CACHE": str(root / "hub" / "hub"),
+            "HF_HUB_OFFLINE": "1",
+            "HF_HUB_DISABLE_TELEMETRY": "1",
+            "TRANSFORMERS_OFFLINE": "1",
+            "PYTHONNOUSERSITE": "1",
+        },
+        "RunAtLoad": True,
+        "KeepAlive": True,
+        "ThrottleInterval": 10,
+        "StandardOutPath": str(root / "logs" / "stdout.log"),
+        "StandardErrorPath": str(root / "logs" / "stderr.log"),
+    }
+
+
+def installed_port() -> int | None:
+    try:
+        job = plistlib.loads(plist_path().read_bytes())
+    except FileNotFoundError:
+        return None
+    except plistlib.InvalidFileException:
+        raise ServerError(
+            "The mlx-audio LaunchAgent is unreadable. Run local uninstall to remove it."
+        ) from None
+    try:
+        args = job["ProgramArguments"]
+        port = int(args[args.index("--port") + 1])
+        if job["Label"] == LABEL and args[args.index("--host") + 1] == HOST and 1 <= port <= 65535:
+            return port
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        pass
+    raise ServerError("The mlx-audio LaunchAgent has an invalid host or port.")
+
+
+def target(label: str = LABEL) -> str:
+    return f"{launchd._domain()}/{label}"
+
+
+def job_state() -> tuple[bool, int | None]:
+    loaded, detail = launchd._launchctl("print", target())
+    match = re.search(r"^\s*pid = (\d+)\s*$", detail, re.M) if loaded else None
+    return loaded, int(match[1]) if match else None
+
+
+def _listens(pid: int, port: int) -> bool:
+    # Check ownership before sending a request. Another app can take a port while
+    # the agent is starting or between benchmarking models.
+    try:
+        result = subprocess.run(
+            [
+                "/usr/sbin/lsof",
+                "-a",
+                "-nP",
+                "-p",
+                str(pid),
+                f"-iTCP@{HOST}:{port}",
+                "-sTCP:LISTEN",
+                "-t",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0 and str(pid) in result.stdout.split()
+
+
+def _ready(port: int, pid: int) -> bool:
+    if not _listens(pid, port):
+        return False
+    conn = http.client.HTTPConnection(HOST, port, timeout=1)
+    try:
+        conn.request("GET", "/v1/models")
+        return conn.getresponse().status == 200
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        conn.close()
+
+
+def wait_ready(port: int, timeout: float = 30) -> int:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        _, pid = job_state()
+        if pid and _ready(port, pid):
+            return pid
+        time.sleep(0.25)
+    raise ServerError(f"mlx-audio did not become ready at {base_url(port)}. Check the server logs.")
+
+
+def choose_port() -> int:
+    previous = installed_port()
+    if previous is not None:
+        _, pid = job_state()
+        if pid and _listens(pid, previous):
+            return previous
+    port = previous or DEFAULT_PORT
+    for candidate in range(port, 65536):
+        with socket.socket() as sock:
+            try:
+                sock.bind((HOST, candidate))
+            except OSError as exc:
+                if exc.errno != errno.EADDRINUSE:
+                    raise
+            else:
+                return candidate
+    raise ServerError(f"No available loopback port at or above {port}.")
+
+
+def start(port: int) -> int:
+    if not job_state()[0]:
+        ok, _ = launchd._launchctl("bootstrap", launchd._domain(), str(plist_path()))
+        if not ok:
+            raise ServerError(
+                "Could not load the mlx-audio LaunchAgent. Run from a logged-in Mac session."
+            )
+    return wait_ready(port)
+
+
+def stop() -> None:
+    if job_state()[0]:
+        ok, _ = launchd._launchctl("bootout", target())
+        if not ok and job_state()[0]:
+            raise ServerError("Could not unload the mlx-audio LaunchAgent.")
+
+
+def _write_plist(path: Path, contents: bytes) -> None:
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+    try:
+        temporary.write_bytes(contents)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def install(root: Path, port: int) -> None:
+    path = plist_path()
+    spec = plistlib.dumps(plist(root, port))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    (root / "logs").mkdir(exist_ok=True)
+    previous = path.read_bytes() if path.exists() else None
+    if previous == spec:
+        start(port)
+        return
+    was_loaded, _ = job_state()
+    stop()
+    try:
+        _write_plist(path, spec)
+        start(port)
+    except (OSError, ServerError, KeyboardInterrupt):
+        stop()
+        if previous is None:
+            path.unlink(missing_ok=True)
+        else:
+            _write_plist(path, previous)
+            if was_loaded:
+                launchd._launchctl("bootstrap", launchd._domain(), str(path))
+        raise
