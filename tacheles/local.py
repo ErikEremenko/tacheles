@@ -544,7 +544,14 @@ def _file_problem(path: Path, pin: ModelFile) -> str | None:
     return None
 
 
-def _download_model(root: Path, name: str, env: dict[str, str], source: str) -> str | None:
+def _download_model(
+    root: Path,
+    name: str,
+    env: dict[str, str],
+    source: str,
+    *,
+    preferred_source: str = "huggingface",
+) -> str | None:
     model = MODELS[name]
     folder = model_path(root, name)
     if _complete(folder, model) and all(
@@ -553,21 +560,24 @@ def _download_model(root: Path, name: str, env: dict[str, str], source: str) -> 
         print(f"Using installed {name}.")
         return None
     staging = folder.with_name(f".{name}.partial")
-    selected = "huggingface" if source == "auto" else source
+    alternate = "modelscope" if preferred_source == "huggingface" else "huggingface"
+    sources = (preferred_source, alternate) if source == "auto" else (source,)
     print(f"Downloading {name} ({model.size_gb:.2f} GB)…", flush=True)
-    if selected == "huggingface":
+    for selected in sources:
         try:
-            _download_huggingface(root, model, staging, env)
+            if selected == "huggingface":
+                _download_huggingface(root, model, staging, env)
+            else:
+                _download_modelscope(model, staging, env)
+            break
         except ModelConnectionError:
-            if source != "auto":
+            if selected == sources[-1]:
                 raise
             print(
-                "Model download from huggingface.co failed. Falling back to modelscope.cn.",
+                f"Model download from {SOURCE_HOSTS[selected]} failed. "
+                f"Falling back to {SOURCE_HOSTS[alternate]}.",
                 flush=True,
             )
-            selected = "modelscope"
-    if selected == "modelscope":
-        _download_modelscope(model, staging, env)
     for path, pin in model.files.items():
         target = staging / path
         if problem := _file_problem(target, pin):
@@ -695,9 +705,11 @@ def _install(args, cfg: Config, root: Path, path: Path) -> int:
         secure_dir(root)
         env = _download_env(cfg, root)
         _install_packages(root, env)
+        preferred_source = "huggingface"
         for name in names:
-            if _download_model(root, name, env, source) == "modelscope":
-                source = "modelscope"
+            downloaded = _download_model(root, name, env, source, preferred_source=preferred_source)
+            if downloaded is not None:
+                preferred_source = downloaded
         port = local_server.choose_port()
         with local_server.install(root, port):
             _smoke(root, port, names, cfg)

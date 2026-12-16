@@ -1,9 +1,11 @@
 import asyncio
+import hashlib
 import plistlib
 import socket
 import stat
 import sys
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -549,7 +551,9 @@ def test_confirmed_install_only_downloads_selected_model(managed, monkeypatch, c
     assert cli.main(["local", "install"]) == 0
     assert ask.call_count == 2
     install.assert_called_once_with(managed, {})
-    download.assert_called_once_with(managed, "parakeet", {}, "auto")
+    download.assert_called_once_with(
+        managed, "parakeet", {}, "auto", preferred_source="huggingface"
+    )
     setup.assert_called_once_with(managed, 8001)
     assert check.call_args.args[2] == ["parakeet"]
     cfg = config.load_config()
@@ -561,9 +565,41 @@ def test_confirmed_install_only_downloads_selected_model(managed, monkeypatch, c
     assert "recommended" in capsys.readouterr().out
 
 
-def test_install_both_uses_the_mirror_after_fallback(managed, monkeypatch):
-    download = Mock(return_value="modelscope")
-    monkeypatch.setattr(local, "_download_model", download)
+@pytest.mark.parametrize("first_source", ["modelscope", "huggingface"])
+def test_install_both_can_change_sources_for_the_second_model(managed, monkeypatch, first_source):
+    second_source = "huggingface" if first_source == "modelscope" else "modelscope"
+    files = {"config.json": b"{}"}
+    pins = {
+        path: local.ModelFile(len(data), hashlib.sha256(data).hexdigest())
+        for path, data in files.items()
+    }
+    available = {}
+    for name, source in (("qwen3", first_source), ("parakeet", second_source)):
+        model = local.MODELS[name]
+        available[model.repo] = name, source
+        monkeypatch.setitem(local.MODELS, name, replace(model, files=pins))
+
+    attempts = []
+
+    def download(model, staging, source):
+        name, reachable = available[model.repo]
+        attempts.append((name, source))
+        if source != reachable:
+            raise local._model_failure(source, connection=True)
+        staging.mkdir(parents=True)
+        for path, data in files.items():
+            (staging / path).write_bytes(data)
+
+    monkeypatch.setattr(
+        local,
+        "_download_huggingface",
+        lambda root, model, staging, env: download(model, staging, "huggingface"),
+    )
+    monkeypatch.setattr(
+        local,
+        "_download_modelscope",
+        lambda model, staging, env: download(model, staging, "modelscope"),
+    )
     monkeypatch.setattr(local, "_download_env", Mock(return_value={}))
     monkeypatch.setattr(local, "_install_packages", Mock())
     monkeypatch.setattr(local, "_smoke", Mock())
@@ -571,10 +607,11 @@ def test_install_both_uses_the_mirror_after_fallback(managed, monkeypatch):
     monkeypatch.setattr(local_server, "install", Mock(return_value=nullcontext()))
 
     assert cli.main(["local", "install", "--yes", "--model", "both"]) == 0
-    assert [call.args for call in download.call_args_list] == [
-        (managed, "qwen3", {}, "auto"),
-        (managed, "parakeet", {}, "modelscope"),
-    ]
+    qwen3_attempts = [("qwen3", "huggingface")]
+    if first_source == "modelscope":
+        qwen3_attempts.append(("qwen3", "modelscope"))
+    assert attempts == [*qwen3_attempts, ("parakeet", first_source), ("parakeet", second_source)]
+    assert local.installed_models(managed) == ["qwen3", "parakeet"]
 
 
 @requires_launch_agent_lock
