@@ -44,6 +44,13 @@ def mock_modelscope(monkeypatch):
     return install_handler
 
 
+@pytest.fixture
+def clean_proxy_env(monkeypatch):
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(key, raising=False)
+        monkeypatch.delenv(key.lower(), raising=False)
+
+
 def test_cli_import_and_parser_leave_http_client_unloaded():
     code = """\
 import sys
@@ -117,11 +124,9 @@ def test_modelscope_resumes_a_partial_file(snapshot, tmp_path, mock_modelscope, 
 
 @pytest.mark.parametrize("proxy", ["proxy.example:8080", "http://proxy.example:8080"])
 def test_modelscope_uses_httpx_environment_mounts_on_redirect(
-    snapshot, tmp_path, monkeypatch, proxy
+    snapshot, tmp_path, monkeypatch, clean_proxy_env, proxy
 ):
     cdn = "cdn-lfs-cn-1.modelscope.cn"
-    monkeypatch.delenv("https_proxy", raising=False)
-    monkeypatch.delenv("no_proxy", raising=False)
     monkeypatch.setenv("HTTPS_PROXY", proxy)
     monkeypatch.setenv("NO_PROXY", "*.modelscope.cn")
     proxied = Mock()
@@ -156,17 +161,16 @@ def test_modelscope_uses_httpx_environment_mounts_on_redirect(
         assert (snapshot.folder / path).read_bytes() == data
 
 
-def test_modelscope_names_missing_socks_package(snapshot, tmp_path, monkeypatch):
+def test_modelscope_names_missing_socks_package(snapshot, tmp_path, monkeypatch, clean_proxy_env):
     monkeypatch.setitem(sys.modules, "socksio", None)
-    monkeypatch.setenv("https_proxy", "http://existing.example:8080")
-    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "http://existing.example:8080")
     monkeypatch.setattr(local, "_modelscope_file", Mock(side_effect=AssertionError))
     proxy = "socks5://proxy.example:1080"
-    env = {"HTTPS_PROXY": proxy, "https_proxy": proxy, "NO_PROXY": "", "no_proxy": ""}
+    env = {"HTTPS_PROXY": proxy, "NO_PROXY": ""}
     with pytest.raises(local.LocalError, match=r"optional socksio package.*SOCKS proxy"):
         local._download_model(tmp_path, "qwen3", env, "modelscope")
-    assert os.environ["https_proxy"] == "http://existing.example:8080"
-    assert "HTTPS_PROXY" not in os.environ
+    assert os.environ.get("HTTPS_PROXY") == "http://existing.example:8080"
+    assert "NO_PROXY" not in os.environ
     assert not snapshot.folder.exists()
 
 
