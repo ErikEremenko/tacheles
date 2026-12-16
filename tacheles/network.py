@@ -579,6 +579,7 @@ def http_error(exc: BaseException, cfg: Config, client=None) -> str | None:
     server = response.headers.get("server", "")
     via = response.headers.get("via", "")
     status = response.status_code
+    request = response.request
     if error_type == "relay_error":
         detail = f"HTTP {status} from your relay"
     elif (
@@ -587,9 +588,13 @@ def http_error(exc: BaseException, cfg: Config, client=None) -> str | None:
         and isinstance(message, str)
         and not _PROXY_SERVER.search(f"{server} {via}")
     ):
-        detail = f"HTTP {status} from OpenAI"
-        if using_relay(cfg):
-            detail += ", passed through the relay"
+        host, _ = api_host(cfg)
+        if host == OPENAI_HOST:
+            detail = f"HTTP {status} from OpenAI"
+        elif request.headers.get(RELAY_HEADER):
+            detail = f"HTTP {status} from OpenAI, passed through the relay"
+        else:
+            detail = f"HTTP {status} from the configured endpoint ({host})"
     else:
         sources = "your relay or from OpenAI" if using_relay(cfg) else "OpenAI"
         detail = (
@@ -598,7 +603,6 @@ def http_error(exc: BaseException, cfg: Config, client=None) -> str | None:
             "network, or use the local backend (docs/NETWORK.md)."
         )
         message = None
-    request = response.request
     if isinstance(message, str) and message:
         safe_message = redact_request_values(message, request, client)
         detail += f': "{safe_message}"'

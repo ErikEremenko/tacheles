@@ -187,6 +187,8 @@ def test_a_port_that_is_not_listening_is_not_reachable():
 def relay_check(clean_env, no_keyring, monkeypatch):
     cfg = load_config()
     cfg.openai["base_url"] = "https://relay.example.com/v1"
+    cfg.data["network"]["relay_token"] = "mock-relay-token"
+    monkeypatch.delenv("TACHELES_RELAY_TOKEN", raising=False)
     monkeypatch.setattr(network, "resolve_host", lambda host: (True, "192.0.2.1"))
     monkeypatch.setattr(network, "connect", lambda host, port: (True, "1 ms"))
     return cfg, Namespace(
@@ -198,7 +200,7 @@ def relay_check(clean_env, no_keyring, monkeypatch):
 def mock_api(cfg, monkeypatch, reply):
     with openai.OpenAI(
         api_key="mock-key",
-        default_headers={"X-Relay-Token": "mock-relay-token"},
+        default_headers=network.relay_headers(cfg),
         max_retries=0,
         base_url=cfg.openai["base_url"],
         http_client=httpx2.Client(transport=httpx2.MockTransport(reply)),
@@ -249,6 +251,33 @@ def test_network_reports_who_answered(
     assert origin in out and message in out and str(status) in out
     assert not server or server in out
     assert "mock-key" not in out and "mock-relay-token" not in out
+
+
+@pytest.mark.parametrize(
+    ("base_url", "origin"),
+    [
+        (
+            "https://compatible.example.com:8443/v1",
+            "the configured endpoint (compatible.example.com)",
+        ),
+        ("https://api.openai.com/v1", "OpenAI"),
+    ],
+)
+def test_network_attributes_openai_shaped_errors_to_the_endpoint(
+    relay_check, monkeypatch, capsys, base_url, origin
+):
+    cfg, args = relay_check
+    cfg.openai["base_url"] = base_url
+    cfg.data["network"]["relay_token"] = ""
+
+    def reject(request):
+        return httpx2.Response(
+            401, json={"error": {"type": "invalid_request_error", "message": "Invalid API key."}}
+        )
+
+    with mock_api(cfg, monkeypatch, reject):
+        assert cli.cmd_network(args, cfg) == 1
+    assert f'HTTP 401 from {origin}: "Invalid API key."' in capsys.readouterr().out
 
 
 def test_network_redacts_credentials_echoed_in_a_response(relay_check, monkeypatch, capsys):
