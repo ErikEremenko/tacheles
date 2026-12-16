@@ -423,27 +423,28 @@ def _modelscope_file(client: httpx2.Client, url: str, target: Path, pin: ModelFi
         return
     partial = target.parent / ".cache" / "modelscope" / target.name
     size = partial.stat().st_size if partial.is_file() else 0
-    if size < pin.size:
+    while size < pin.size:
         partial.parent.mkdir(parents=True, exist_ok=True)
         headers = {"Range": f"bytes={size}-"} if size else {}
         with client.stream("GET", url, headers=headers) as response:
             response.raise_for_status()
-            if response.status_code == 206:
-                expected = f"bytes {size}-{pin.size - 1}/{pin.size}"
-                if response.headers.get("Content-Range") != expected:
-                    partial.unlink(missing_ok=True)
-                    raise LocalError(
-                        f"ModelScope returned an unexpected byte range for {target.name}."
-                    )
-            else:
-                # The server may ignore Range and send the whole file.
+            content_range = response.headers.get("Content-Range")
+            range_end = f"-{pin.size - 1}/{pin.size}"
+            if response.status_code == 200 and content_range in (None, f"bytes 0{range_end}"):
                 size = 0
+            elif content_range != f"bytes {size}{range_end}":
+                partial.unlink(missing_ok=True)
+                if size:
+                    size = 0
+                    continue
+                raise LocalError(f"ModelScope returned an unexpected byte range for {target.name}.")
             with partial.open("ab" if size else "wb") as stream:
                 for chunk in response.iter_raw():
                     size += len(chunk)
                     if size > pin.size:
                         break
                     stream.write(chunk)
+        break
     if size != pin.size:
         partial.unlink(missing_ok=True)
         raise LocalError(f"ModelScope returned a size mismatch for {target.name}.")

@@ -50,8 +50,8 @@ def test_modelscope_url_uses_encoded_file_path():
     )
 
 
-@pytest.mark.parametrize("honors_range", [True, False])
-def test_modelscope_resumes_a_partial_file(snapshot, tmp_path, mock_modelscope, honors_range):
+@pytest.mark.parametrize("reply", ["partial_206", "partial_200", "full_200", "wrong_206"])
+def test_modelscope_resumes_a_partial_file(snapshot, tmp_path, mock_modelscope, reply):
     weights = snapshot.files["model.safetensors"]
     partial = snapshot.staging / ".cache" / "modelscope" / "model.safetensors"
 
@@ -69,13 +69,18 @@ def test_modelscope_resumes_a_partial_file(snapshot, tmp_path, mock_modelscope, 
     def response(request):
         assert request.url.host == "modelscope.cn"
         path = request.url.params["FilePath"]
-        if path == "model.safetensors":
-            assert request.headers["Range"] == "bytes=5-"
-            if honors_range:
+        if path == "model.safetensors" and request.headers.get("Range") == "bytes=5-":
+            if reply.startswith("partial"):
                 return httpx2.Response(
-                    206,
+                    206 if reply == "partial_206" else 200,
                     headers={"Content-Range": f"bytes 5-{len(weights) - 1}/{len(weights)}"},
                     stream=httpx2.ByteStream(weights[5:]),
+                )
+            if reply == "wrong_206":
+                return httpx2.Response(
+                    206,
+                    headers={"Content-Range": f"bytes 0-{len(weights) - 1}/{len(weights)}"},
+                    stream=httpx2.ByteStream(weights),
                 )
         else:
             assert "Range" not in request.headers
@@ -83,7 +88,13 @@ def test_modelscope_resumes_a_partial_file(snapshot, tmp_path, mock_modelscope, 
 
     requests = mock_modelscope(response)
     assert local._download_model(tmp_path, "qwen3", {}, "modelscope") == "modelscope"
-    assert requests.call_count == len(snapshot.files)
+    assert requests.call_count == len(snapshot.files) + (reply == "wrong_206")
+    weight_requests = [
+        call.args[0].headers.get("Range")
+        for call in requests.call_args_list
+        if call.args[0].url.params["FilePath"] == "model.safetensors"
+    ]
+    assert weight_requests == (["bytes=5-", None] if reply == "wrong_206" else ["bytes=5-"])
     assert not partial.exists()
     for path, data in snapshot.files.items():
         assert (snapshot.folder / path).read_bytes() == data
