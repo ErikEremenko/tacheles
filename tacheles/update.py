@@ -34,13 +34,13 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from . import __version__
 
 REPO = "ErikEremenko/tacheles"
 LATEST_URL = f"https://github.com/{REPO}/releases/latest"
-DOWNLOAD_URL = f"{LATEST_URL}/download"
+DOWNLOAD_URL = f"https://github.com/{REPO}/releases/download"
 #: Long enough for a slow corporate proxy, short enough that `update` is not a hang.
 TIMEOUT = 20
 
@@ -179,10 +179,19 @@ def _release_opener(cfg, *handlers, require_verification: bool = False):
     return urllib.request.build_opener(*handlers)
 
 
-def latest_version(
+@dataclass(frozen=True)
+class Release:
+    tag: str
+
+    @property
+    def version(self) -> str:
+        return self.tag.removeprefix("v")
+
+
+def latest_release(
     url: str = LATEST_URL, timeout: int = TIMEOUT, cfg=None, reason: list | None = None
-) -> str | None:
-    """The newest released version, from the redirect rather than the API.
+) -> Release | None:
+    """The newest release tag, from the redirect rather than the API.
 
     Returns None when it cannot be determined — offline, behind a proxy that blocks it, or no
     release yet. When `reason` is given, the failure is appended to it in words the user can act
@@ -208,12 +217,21 @@ def latest_version(
         if reason is not None:
             reason.append(_explain(exc))
         return None
-    match = re.search(r"/releases/tag/v?([0-9][0-9A-Za-z.\-+]*)", final or "")
+    path = unquote(urlsplit(final or "").path)
+    match = re.search(r"/releases/tag/(v?[0-9][0-9A-Za-z.\-+]*)\Z", path)
     if match:
-        return match.group(1)
+        return Release(match.group(1))
     if reason is not None:
         reason.append(f"{url} did not redirect to a release tag (it went to {final!r})")
     return None
+
+
+def latest_version(
+    url: str = LATEST_URL, timeout: int = TIMEOUT, cfg=None, reason: list | None = None
+) -> str | None:
+    """The version of the newest release, without its tag prefix."""
+    release = latest_release(url, timeout, cfg, reason)
+    return release.version if release is not None else None
 
 
 def _explain(exc: BaseException) -> str:
@@ -301,10 +319,12 @@ def _frozen_asset(system: str) -> str:
     raise OSError(f"the installer has no self-contained release for {system} {machine}")
 
 
-def _download_asset(opener, asset: str, dest: Path) -> None:
+def _download_asset(opener, tag: str, asset: str, dest: Path) -> None:
     try:
         with (
-            opener.open(f"{DOWNLOAD_URL}/{asset}", timeout=TIMEOUT) as response,
+            opener.open(
+                f"{DOWNLOAD_URL}/{quote(tag, safe='')}/{asset}", timeout=TIMEOUT
+            ) as response,
             dest.open("wb") as file,
         ):
             shutil.copyfileobj(response, file)
@@ -381,7 +401,7 @@ def _installer_app(install: Install) -> Path:
     return app
 
 
-def _install_frozen(install: Install, system: str, cfg) -> None:
+def _install_frozen(install: Install, system: str, release: Release, cfg) -> None:
     asset = _frozen_asset(system)
 
     import fcntl
@@ -395,7 +415,7 @@ def _install_frozen(install: Install, system: str, cfg) -> None:
         staging = Path(tempfile.mkdtemp(prefix=".tacheles-update-", dir=parent))
         previous = staging / "previous"
         try:
-            candidate = _stage_frozen(asset, staging, cfg)
+            candidate = _stage_frozen(asset, staging, release, cfg)
             _installer_app(install)
             _replace_bundle(candidate, app, previous)
         except BaseException:
@@ -408,18 +428,18 @@ def _install_frozen(install: Install, system: str, cfg) -> None:
         os.close(lock)
 
 
-def _stage_frozen(asset: str, staging: Path, cfg) -> Path:
+def _stage_frozen(asset: str, staging: Path, release: Release, cfg) -> Path:
     opener = _release_opener(cfg, require_verification=True)
     archive = staging / "release.tar.gz"
     candidate = staging / "app"
     try:
-        _download_asset(opener, f"{asset}.tar.gz", archive)
+        _download_asset(opener, release.tag, f"{asset}.tar.gz", archive)
     except urllib.error.HTTPError as exc:
         if exc.code != 404:
             raise
         # Older macOS releases used one executable under this name, as in install.sh.
         candidate.mkdir()
-        _download_asset(opener, asset, candidate / "tacheles")
+        _download_asset(opener, release.tag, asset, candidate / "tacheles")
     else:
         _unpack_bundle(archive, candidate)
     binary = candidate / "tacheles"
@@ -429,10 +449,10 @@ def _stage_frozen(asset: str, staging: Path, cfg) -> Path:
     return candidate
 
 
-def _update_frozen(install: Install, version: str, restart_after: bool, cfg) -> int:
+def _update_frozen(install: Install, release: Release, restart_after: bool, cfg) -> int:
     system = platform.system()
     try:
-        _install_frozen(install, system, cfg)
+        _install_frozen(install, system, release, cfg)
     except (OSError, tarfile.TarError, EOFError, RuntimeError, ValueError) as exc:
         print(f"\n  Could not replace the build in place: {_explain(exc)}")
         print("  Run the installer again to update and keep your settings:")
@@ -444,7 +464,7 @@ def _update_frozen(install: Install, version: str, restart_after: bool, cfg) -> 
             )
         return 0
 
-    print(f"  installed {version}")
+    print(f"  installed {release.version}")
     if restart_after:
         argv = [install.executable]
         if cfg is not None and cfg.source_path:
@@ -469,13 +489,14 @@ def run(check_only: bool = False, restart_after: bool = True, cfg=None) -> int:
     print(f"tacheles {__version__} — {install.describes}")
 
     why: list[str] = []
-    newest = latest_version(cfg=cfg, reason=why)
-    if newest is None:
+    release = latest_release(cfg=cfg, reason=why)
+    if release is None:
         print("  could not find out what the newest version is:")
         for line in why or ["no reason was reported"]:
             print(f"    {line}")
         print("  `tacheles network --guide` lists the network settings and what each is for.")
         return 1
+    newest = release.version
     if not is_newer(newest):
         print(f"  already up to date (newest release is {newest})")
         return 0
@@ -486,7 +507,7 @@ def run(check_only: bool = False, restart_after: bool = True, cfg=None) -> int:
         return 0
 
     if install.kind == FROZEN:
-        return _update_frozen(install, newest, restart_after, cfg)
+        return _update_frozen(install, release, restart_after, cfg)
 
     argv = upgrade_command(install, newest)
     print(f"  running: {' '.join(argv)}")

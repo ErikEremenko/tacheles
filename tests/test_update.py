@@ -163,7 +163,7 @@ def test_user_is_not_passed_inside_a_virtualenv(monkeypatch):
 
 
 def test_up_to_date_does_nothing_and_says_so(monkeypatch, capsys):
-    monkeypatch.setattr(update, "latest_version", lambda **_: update.__version__)
+    monkeypatch.setattr(update, "latest_release", lambda **_: update.Release(update.__version__))
     ran = []
     monkeypatch.setattr(update, "_run", lambda argv, timeout=0: ran.append(argv) or (True, ""))
     assert update.run() == 0
@@ -172,7 +172,7 @@ def test_up_to_date_does_nothing_and_says_so(monkeypatch, capsys):
 
 
 def test_an_unknown_newest_version_is_reported_not_assumed(monkeypatch, capsys):
-    monkeypatch.setattr(update, "latest_version", lambda **_: None)
+    monkeypatch.setattr(update, "latest_release", lambda **_: None)
     assert update.run() == 1
     assert "could not find out" in capsys.readouterr().out
 
@@ -202,8 +202,12 @@ def frozen_update(tmp_path, monkeypatch):
     monkeypatch.setattr(update, "detect", lambda: update.Install(update.FROZEN, str(launcher)))
     monkeypatch.setattr(platform, "system", lambda: "Darwin")
     monkeypatch.setattr(platform, "machine", lambda: "arm64")
-    monkeypatch.setattr(update, "latest_version", lambda **_: "99.0.0")
     return app, archive
+
+
+@pytest.fixture
+def frozen_release(monkeypatch):
+    monkeypatch.setattr(update, "latest_release", lambda **_: update.Release("v99.0.0"))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="exercises POSIX bundle replacement")
@@ -238,9 +242,19 @@ def test_a_frozen_build_is_replaced_and_restarted(frozen_update, monkeypatch, ca
 
     def download(url, timeout):
         downloaded.append(url)
+        if legacy:
+            if url.endswith(".tar.gz"):
+                raise update.urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+            return io.BytesIO(b"new executable")
         return archive.open("rb")
 
     def opener(*handlers):
+        if not any(isinstance(h, update._HTTPSRedirect) for h in handlers):
+            return SimpleNamespace(
+                open=lambda url, timeout: FakeResponse(
+                    f"https://github.com/{update.REPO}/releases/tag/99.0.0"
+                )
+            )
         https = next(h for h in handlers if isinstance(h, update.urllib.request.HTTPSHandler))
         assert https._context.verify_mode == ssl.CERT_REQUIRED
         assert https._context.check_hostname
@@ -253,14 +267,19 @@ def test_a_frozen_build_is_replaced_and_restarted(frozen_update, monkeypatch, ca
         restarted.append(argv)
         assert kwargs["env"]["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
         assert (app / "tacheles").read_text() == "new executable"
-        assert (app / "_internal" / "library").read_text() == "new library"
+        if not legacy:
+            assert (app / "_internal" / "library").read_text() == "new library"
         return True, "restarted"
 
     monkeypatch.setattr(ssl, "create_default_context", verified_context)
     monkeypatch.setattr(update.urllib.request, "build_opener", opener)
     monkeypatch.setattr(update, "_run", restart)
     assert update.run(cfg=cfg) == 0
-    assert downloaded == [f"{update.LATEST_URL}/download/tacheles-macos-arm64.tar.gz"]
+    asset = f"https://github.com/{update.REPO}/releases/download/99.0.0/tacheles-macos-arm64"
+    expected_downloads = [f"{asset}.tar.gz"]
+    if legacy:
+        expected_downloads.append(asset)
+    assert downloaded == expected_downloads
     assert (app.parent / "settings.toml").read_text() == "keep me"
     assert launcher.is_symlink() and launcher.resolve() == app / "tacheles"
     assert restarted == [[str(launcher), "--config", str(cfg.source_path), "restart"]]
@@ -286,7 +305,7 @@ def test_frozen_restart_resolves_the_config_path(monkeypatch, tmp_path):
     cfg = Config({}, Path("work.toml"))
     install = update.Install(update.FROZEN, "tacheles")
     monkeypatch.setattr(update, "detect", lambda: install)
-    monkeypatch.setattr(update, "latest_version", lambda **_: "99.0.0")
+    monkeypatch.setattr(update, "latest_release", lambda **_: update.Release("v99.0.0"))
     monkeypatch.setattr(update, "_install_frozen", lambda *a: None)
     restarted = []
 
@@ -303,7 +322,7 @@ def test_frozen_restart_resolves_the_config_path(monkeypatch, tmp_path):
 @pytest.mark.skipif(sys.platform == "win32", reason="exercises POSIX bundle detection")
 @pytest.mark.parametrize("location", ["shared", "expected", "symlinked"])
 def test_frozen_update_preserves_files_in_an_unrecognised_bundle(
-    frozen_update, tmp_path, monkeypatch, capsys, location
+    frozen_update, frozen_release, tmp_path, monkeypatch, capsys, location
 ):
     app, _ = frozen_update
     launcher = Path.home() / ".local/bin/tacheles"
@@ -333,7 +352,7 @@ def test_frozen_update_preserves_files_in_an_unrecognised_bundle(
 
 @pytest.mark.skipif(sys.platform == "win32", reason="exercises POSIX bundle replacement")
 def test_a_failed_frozen_replacement_restores_the_build_and_prints_the_installer(
-    frozen_update, monkeypatch, capsys
+    frozen_update, frozen_release, monkeypatch, capsys
 ):
     app, archive = frozen_update
     monkeypatch.setattr(
@@ -363,7 +382,9 @@ def test_a_failed_frozen_replacement_restores_the_build_and_prints_the_installer
 
 @pytest.mark.skipif(sys.platform == "win32", reason="exercises POSIX bundle replacement")
 @pytest.mark.parametrize("error", [IncompleteRead(b"partial chunk"), ConnectionResetError()])
-def test_an_interrupted_download_prints_the_installer(frozen_update, monkeypatch, capsys, error):
+def test_an_interrupted_download_prints_the_installer(
+    frozen_update, frozen_release, monkeypatch, capsys, error
+):
     app, _ = frozen_update
 
     class InterruptedResponse(io.BytesIO):
@@ -400,7 +421,7 @@ def test_unsupported_frozen_build_prints_the_installer(
 ):
     monkeypatch.setattr(platform, "system", lambda: system)
     monkeypatch.setattr(update, "detect", lambda: update.Install(update.FROZEN, "tacheles"))
-    monkeypatch.setattr(update, "latest_version", lambda **_: "99.0.0")
+    monkeypatch.setattr(update, "latest_release", lambda **_: update.Release("v99.0.0"))
     monkeypatch.setattr(
         update.urllib.request, "build_opener", lambda *_: pytest.fail("use the installer instead")
     )
@@ -412,7 +433,7 @@ def test_unsupported_frozen_build_prints_the_installer(
 
 def test_a_failed_upgrade_says_what_to_run_by_hand(monkeypatch, capsys):
     monkeypatch.delattr(sys, "frozen", raising=False)
-    monkeypatch.setattr(update, "latest_version", lambda **_: "99.0.0")
+    monkeypatch.setattr(update, "latest_release", lambda **_: update.Release("v99.0.0"))
     monkeypatch.setattr(update, "_run", lambda argv, timeout=0: (False, "pip exploded"))
     assert update.run(restart_after=False) == 1
     captured = capsys.readouterr()
@@ -673,7 +694,7 @@ def test_an_unrecognised_failure_still_names_its_class():
 
 
 def test_the_reason_reaches_the_user(monkeypatch, capsys):
-    """The whole point. The reason has to come out of latest_version and into the output."""
+    """The reason has to come out of the release lookup and into the output."""
     import urllib.error
 
     def refuse(*_args, **kwargs):
@@ -681,7 +702,7 @@ def test_the_reason_reaches_the_user(monkeypatch, capsys):
             reason.append(update._explain(urllib.error.URLError(ConnectionRefusedError("nope"))))
         return None
 
-    monkeypatch.setattr(update, "latest_version", refuse)
+    monkeypatch.setattr(update, "latest_release", refuse)
     assert update.run(check_only=True) == 1
     out = capsys.readouterr().out
     assert "could not find out" in out
