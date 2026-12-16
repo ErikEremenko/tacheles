@@ -1,6 +1,7 @@
 """The LaunchAgent that brings tacheles back at login, with launchctl faked."""
 
 import plistlib
+from unittest.mock import Mock
 
 import pytest
 
@@ -54,6 +55,17 @@ def test_program_arguments_pass_foreground(monkeypatch):
     monkeypatch.setattr(launchd.sys, "frozen", True, raising=False)
     monkeypatch.setattr(launchd.sys, "executable", "/Applications/tacheles")
     assert launchd.program_arguments() == ["/Applications/tacheles", "run", "--foreground"]
+
+
+def test_job_lookup_uses_system_launchctl(monkeypatch):
+    run = Mock()
+    run.return_value.returncode = 0
+    run.return_value.stdout = b"pid = 123"
+    run.return_value.stderr = b""
+    monkeypatch.setattr(launchd.subprocess, "run", run)
+    target = f"gui/501/{launchd.LABEL}"
+    assert launchd._launchctl("print", target) == (True, "pid = 123")
+    assert run.call_args.args[0] == ["/bin/launchctl", "print", target]
 
 
 def test_install_writes_the_plist_and_registers_it(home, launchctl):
