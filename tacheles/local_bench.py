@@ -136,7 +136,7 @@ def _trial(cfg: Config, root: Path, port: int, name: str, clips: list[Clip]) -> 
     trial = Trial([])
     with (
         transcribe.loopback_client(
-            local_server.base_url(port), float(cfg.get("local", "timeout"))
+            local_server.base_url(port), float(cfg.get("local", "timeout")), managed_root=root
         ) as client,
         _sample_rss(pid, trial),
     ):

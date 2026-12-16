@@ -68,7 +68,7 @@ def plist(root: Path, port: int) -> dict:
     }
 
 
-def installed_port() -> int | None:
+def installed_port(root: Path | None = None) -> int | None:
     try:
         job = plistlib.loads(plist_path().read_bytes())
     except FileNotFoundError:
@@ -80,11 +80,16 @@ def installed_port() -> int | None:
     try:
         args = job["ProgramArguments"]
         port = int(args[args.index("--port") + 1])
-        if job["Label"] == LABEL and args[args.index("--host") + 1] == HOST and 1 <= port <= 65535:
+        if (
+            job["Label"] == LABEL
+            and args[args.index("--host") + 1] == HOST
+            and 1 <= port <= 65535
+            and (root is None or args == plist(root, port)["ProgramArguments"])
+        ):
             return port
     except (AttributeError, IndexError, KeyError, TypeError, ValueError):
         pass
-    raise ServerError("The mlx-audio LaunchAgent has an invalid host or port.")
+    raise ServerError("The mlx-audio LaunchAgent has invalid program arguments.")
 
 
 def target(label: str = LABEL) -> str:
@@ -97,9 +102,7 @@ def job_state() -> tuple[bool, int | None]:
     return loaded, int(match[1]) if match else None
 
 
-def _listens(pid: int, port: int) -> bool:
-    # Check ownership before sending a request. Another app can take a port while
-    # the agent is starting or between benchmarking models.
+def _socket_info(pid: int, port: int, state: str, fields: str) -> list[str]:
     try:
         result = subprocess.run(
             [
@@ -109,8 +112,8 @@ def _listens(pid: int, port: int) -> bool:
                 "-p",
                 str(pid),
                 f"-iTCP@{HOST}:{port}",
-                "-sTCP:LISTEN",
-                "-t",
+                f"-sTCP:{state}",
+                fields,
             ],
             capture_output=True,
             text=True,
@@ -118,8 +121,12 @@ def _listens(pid: int, port: int) -> bool:
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
-        return False
-    return result.returncode == 0 and str(pid) in result.stdout.split()
+        return []
+    return result.stdout.splitlines() if result.returncode == 0 else []
+
+
+def _listens(pid: int, port: int) -> bool:
+    return str(pid) in _socket_info(pid, port, "LISTEN", "-t")
 
 
 def _ready(port: int, pid: int) -> bool:
@@ -133,6 +140,36 @@ def _ready(port: int, pid: int) -> bool:
         return False
     finally:
         conn.close()
+
+
+def verify_listener(root: Path, url: str) -> int:
+    try:
+        port = installed_port(root)
+        if port is not None and url == base_url(port):
+            _, pid = job_state()
+            if pid and _ready(port, pid):
+                return pid
+    except (OSError, ServerError) as exc:
+        raise _unverified() from exc
+    raise _unverified()
+
+
+def verify_connection(pid: int, port: int, client: tuple[str, int]) -> None:
+    # A different process can take the port after the health check. Match the
+    # accepted end of this exact TCP connection before writing the request.
+    endpoint = f"n{HOST}:{port}->{client[0]}:{client[1]}"
+    for _ in range(3):
+        if endpoint in _socket_info(pid, port, "ESTABLISHED", "-Fn"):
+            return
+        time.sleep(0.025)  # Give the server time to accept the socket.
+    raise _unverified()
+
+
+def _unverified() -> ServerError:
+    return ServerError(
+        "Could not verify the tacheles mlx-audio server. Run `tacheles local start` "
+        "and check `tacheles local status` before retrying."
+    )
 
 
 def wait_ready(port: int, timeout: float = 30) -> int:

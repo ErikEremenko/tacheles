@@ -68,6 +68,69 @@ def test_server_plist_is_loopback_only(managed):
         assert Path(plist[key]).is_relative_to(managed)
 
 
+@pytest.mark.parametrize("listener", ["other process", "replaced after health check", "managed"])
+def test_dictation_upload_requires_managed_connection(managed, monkeypatch, tmp_path, listener):
+    try:
+        import httpcore2 as httpcore
+    except ImportError:
+        import httpcore
+
+    from tacheles import output, session, transcribe
+
+    root = config.data_dir().absolute() / "local"
+    port, pid = 8001, 123
+    agent = local_server.plist_path()
+    agent.parent.mkdir()
+    agent.write_bytes(plistlib.dumps(local_server.plist(root, port)))
+    cfg = config.load_config()
+    cfg.data["transcription"]["backend"] = "local"
+    cfg.data["local"].update(base_url=local_server.base_url(port), model=str(root / "models/qwen3"))
+    cfg.data["audio"]["boost_quiet"] = False
+    cfg.data["general"]["history"] = False
+    recording = tmp_path / "dictation.wav"
+    local.write_clip(recording, [1] * 100)
+
+    monkeypatch.setattr(local_server, "job_state", lambda: (True, pid))
+    health = Mock()
+    health.getresponse.return_value.status = 200
+    monkeypatch.setattr(local_server.http.client, "HTTPConnection", Mock(return_value=health))
+
+    def socket_info(pid, port, state, fields):
+        if state == "LISTEN":
+            return [] if listener == "other process" else [str(pid)]
+        endpoint = "127.0.0.1:49152" if listener == "managed" else "127.0.0.1:49153"
+        return [f"n127.0.0.1:{port}->{endpoint}"]
+
+    monkeypatch.setattr(local_server, "_socket_info", socket_info)
+    stream = Mock()
+    stream.get_extra_info.side_effect = {"client_addr": ("127.0.0.1", 49152)}.get
+    stream.read.return_value = (
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 16\r\n\r\n"
+        b'{"text":"hello"}'
+    )
+    connect = Mock(return_value=stream)
+    monkeypatch.setattr(httpcore.SyncBackend, "connect_tcp", connect)
+    deliver = Mock()
+    monkeypatch.setattr(output, "deliver", deliver)
+
+    dictation = session.Session(cfg, Mock())
+    if listener == "managed":
+        result, _ = dictation._transcribe(recording, 1, None)
+        assert result.text == "hello"
+        assert b"RIFF" in b"".join(call.args[0] for call in stream.write.call_args_list)
+    else:
+        with pytest.raises(transcribe.TranscribeError, match="tacheles local start"):
+            dictation._transcribe(recording, 1, None)
+        stream.write.assert_not_called()
+        deliver.assert_not_called()
+    if listener == "other process":
+        health.request.assert_not_called()
+        connect.assert_not_called()
+    else:
+        health.request.assert_called_once_with("GET", "/v1/models")
+        stream.close.assert_called_once()
+
+
 def test_use_switches_only_to_installed_models(managed, monkeypatch, tmp_path):
     settings = tmp_path / "alternate.toml"
     settings.write_text('[openai]\nmodel = "cloud"\n')
@@ -166,7 +229,9 @@ def test_smoke_checks_use_bundled_silence_and_generated_tone(managed, monkeypatc
     context = Mock()
     from contextlib import nullcontext
 
-    monkeypatch.setattr(local.transcribe, "loopback_client", lambda *args: nullcontext(client))
+    monkeypatch.setattr(
+        local.transcribe, "loopback_client", lambda *args, **kwargs: nullcontext(client)
+    )
     monkeypatch.setattr(local.transcribe, "transcribe_file", respond)
     monkeypatch.setattr(local_server, "stop", context.stop)
     monkeypatch.setattr(local_server, "start", context.start)
@@ -217,7 +282,7 @@ def test_bench_report_with_mocked_recordings_and_server(
         return SimpleNamespace(text=text)
 
     client = SimpleNamespace(audio=SimpleNamespace(transcriptions=SimpleNamespace(create=respond)))
-    direct = Mock(side_effect=lambda *args: nullcontext(client))
+    direct = Mock(side_effect=lambda *args, **kwargs: nullcontext(client))
     openai = Mock(side_effect=lambda cfg: nullcontext(client))
     monkeypatch.setattr(transcribe, "loopback_client", direct)
     monkeypatch.setattr(transcribe, "_build_client", openai)

@@ -80,9 +80,7 @@ def installed_models(root: Path) -> list[str]:
 
 
 def managed_model(cfg: Config, root: Path) -> str | None:
-    if transcribe.using_local(cfg) and str(cfg.get("local", "base_url")).startswith(
-        f"http://{local_server.HOST}:"
-    ):
+    if transcribe.using_local(cfg):
         return next(
             (name for name in MODELS if str(model_path(root, name)) == cfg.get("local", "model")),
             None,
@@ -311,7 +309,7 @@ def _smoke(root: Path, port: int, names: list[str], cfg: Config) -> None:
                 local_server.stop()
                 local_server.start(port)
             with transcribe.loopback_client(
-                local_server.base_url(port), float(cfg.get("local", "timeout"))
+                local_server.base_url(port), float(cfg.get("local", "timeout")), managed_root=root
             ) as client:
                 for clip in (silence, tone):
                     started = time.monotonic()

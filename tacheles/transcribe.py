@@ -22,7 +22,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from . import host, network
-from .config import Config, Profile, config_dir, write_private
+from .config import Config, Profile, config_dir, data_dir, write_private
 
 # Rough per-minute USD prices, used only for the optional cost readout in `tacheles history`.
 # Wrong numbers here cost nothing but a cosmetic estimate; update as pricing changes.
@@ -267,6 +267,7 @@ def _client_identity(cfg: Config) -> tuple:
         using_local(cfg),
         str(cfg.openai.get("base_url") or ""),
         str(local.get("base_url") or ""),
+        str(local.get("model") or ""),
         float(cfg.openai.get("timeout", 120)),
         float(local.get("timeout", 300)),
         int(cfg.openai.get("max_retries", 3)),
@@ -317,9 +318,16 @@ def _build_client(cfg: Config):
     from openai import OpenAI
 
     if using_local(cfg):
+        from .local import managed_model
+
         local = cfg.data.get("local", {})
         timeout = float(local.get("timeout", 300))
         base_url = str(local.get("base_url") or "http://127.0.0.1:8080/v1")
+        root = data_dir().absolute() / "local"
+        if managed_model(cfg, root):
+            return loopback_client(
+                base_url, timeout, str(local.get("api_key") or "local"), managed_root=root
+            )
         # A local dictation must bypass even an explicit proxy and redirects.
         parsed = urlparse(base_url)
         if parsed.scheme == "http" and parsed.hostname in network.ALWAYS_DIRECT:
@@ -359,7 +367,14 @@ def _build_client(cfg: Config):
     return client
 
 
-def loopback_client(base_url: str, timeout: float, api_key: str = "local", max_retries: int = 0):
+def loopback_client(
+    base_url: str,
+    timeout: float,
+    api_key: str = "local",
+    max_retries: int = 0,
+    *,
+    managed_root: Path | None = None,
+):
     from openai import DefaultHttpxClient, OpenAI
 
     client = OpenAI(
@@ -367,10 +382,67 @@ def loopback_client(base_url: str, timeout: float, api_key: str = "local", max_r
         api_key=api_key,
         timeout=timeout,
         max_retries=max_retries,
-        http_client=DefaultHttpxClient(trust_env=False, follow_redirects=False),
+        http_client=DefaultHttpxClient(
+            trust_env=False,
+            follow_redirects=False,
+            transport=_managed_transport(managed_root, base_url) if managed_root else None,
+        ),
     )
     client._voxkey_key_origin = "local backend (no key needed)"  # noqa: SLF001
     return client
+
+
+def _managed_transport(root: Path, base_url: str):
+    try:
+        import httpcore2 as httpcore
+        import httpx2 as httpx
+    except ImportError:
+        import httpcore
+        import httpx
+
+    from .macos import local_server
+
+    class ManagedBackend(httpcore.SyncBackend):
+        def connect_tcp(self, host, port, **kwargs):
+            pid = local_server.verify_listener(root, base_url)
+            stream = super().connect_tcp(host, port, **kwargs)
+            try:
+                local_server.verify_connection(pid, port, stream.get_extra_info("client_addr"))
+            except BaseException:
+                stream.close()
+                raise
+            return stream
+
+    class ManagedTransport(httpx.BaseTransport):
+        def __init__(self):
+            self.pool = httpcore.ConnectionPool(
+                network_backend=ManagedBackend(), max_keepalive_connections=0
+            )
+
+        def handle_request(self, request):
+            if (
+                request.url.scheme != "http"
+                or request.url.host != local_server.HOST
+                or base_url != local_server.base_url(request.url.port or 80)
+            ):
+                raise local_server.ServerError(
+                    "Invalid tacheles mlx-audio URL. Check `tacheles local status`."
+                )
+            response = self.pool.request(
+                request.method,
+                str(request.url),
+                headers=request.headers.raw,
+                content=request.stream,
+                extensions=request.extensions,
+            )
+            return httpx.Response(
+                response.status, headers=response.headers, content=response.content
+            )
+
+        def close(self):
+            self.pool.close()
+
+    return ManagedTransport()
 
 
 # --------------------------------------------------------------------------- model choice
@@ -559,6 +631,10 @@ def _fall_back(client, cfg: Config, profile: Profile, refused: str, dropped: lis
 def _friendly_error(exc: Exception) -> str:
     import openai
 
+    from .macos.local_server import ServerError
+
+    if isinstance(exc.__cause__, ServerError):
+        return str(exc.__cause__)
     if isinstance(exc, openai.AuthenticationError):
         return "OpenAI rejected the API key. Check `tacheles auth status`."
     if isinstance(exc, openai.PermissionDeniedError):
