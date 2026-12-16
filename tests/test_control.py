@@ -144,7 +144,6 @@ def test_a_wrong_token_is_refused(server, runtime):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
         client.connect(str(control.socket_path()))
         client.sendall(raw + b"\n")
-        client.shutdown(socket.SHUT_WR)
         reply = control.Reply.decode(client.recv(65536))
     assert not reply.ok
     assert "not from this user" in reply.detail
@@ -156,7 +155,6 @@ def test_rubbish_is_refused_without_killing_the_channel(server):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
         client.connect(str(control.socket_path()))
         client.sendall(b"not json at all\n")
-        client.shutdown(socket.SHUT_WR)
         assert not control.Reply.decode(client.recv(65536)).ok
     # Still serving afterwards, which is the part that matters.
     assert control.request("toggle").ok
@@ -169,7 +167,6 @@ def test_an_unknown_action_is_refused_by_the_server_too(server):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
         client.connect(str(control.socket_path()))
         client.sendall(raw + b"\n")
-        client.shutdown(socket.SHUT_WR)
         reply = control.Reply.decode(client.recv(65536))
     assert not reply.ok
     assert server.seen == []

@@ -226,7 +226,11 @@ def _request_unix(payload: bytes, timeout: float) -> Reply:
             client.settimeout(timeout)
             client.connect(str(path))
             client.sendall(payload + b"\n")
-            client.shutdown(socket.SHUT_WR)
+            # No half-close. The request is newline-terminated and the server reads a line, so
+            # shutting down the write side signals nothing the framing does not -- and on macOS it
+            # raises ENOTCONN when the server has already answered and closed, which made this an
+            # intermittent "Socket is not connected" on the Mac runner rather than a dependable
+            # failure.
             return Reply.decode(_read_all(client))
     except (OSError, json.JSONDecodeError) as exc:
         raise ControlError(f"the background app did not answer: {exc}") from exc
