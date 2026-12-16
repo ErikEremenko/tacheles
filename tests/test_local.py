@@ -65,8 +65,42 @@ def test_server_plist_is_loopback_only(managed):
     assert args[args.index("--port") + 1] == "8001"
     assert plist["RunAtLoad"] and plist["KeepAlive"]
     assert plist["EnvironmentVariables"]["HF_HUB_OFFLINE"] == "1"
+    assert plist["EnvironmentVariables"]["MLX_AUDIO_ALLOWED_ORIGINS"] == "http://127.0.0.1:8001"
     for key in ("StandardOutPath", "StandardErrorPath"):
         assert Path(plist[key]).is_relative_to(managed)
+
+
+@pytest.mark.parametrize("permissive", [False, True])
+def test_origin_check_probes_the_running_app(monkeypatch, permissive):
+    allowed_origin = "http://127.0.0.1:8001"
+    peer = ("127.0.0.1", 49152)
+    conn = Mock()
+    conn.sock.getsockname.return_value = peer
+    verify = Mock()
+    monkeypatch.setattr(local_server, "verify_connection", verify)
+    monkeypatch.setattr(local_server.http.client, "HTTPConnection", Mock(return_value=conn))
+
+    def request(method, path, headers):
+        assert method == "OPTIONS" and path == "/v1/audio/transcriptions"
+        assert headers["Access-Control-Request-Method"] == "POST"
+        assert verify.call_count == conn.request.call_count
+        origin = headers["Origin"]
+        allowed = origin == allowed_origin or permissive
+        conn.getresponse.return_value.status = 200 if allowed else 400
+        conn.getresponse.return_value.getheader.return_value = origin if allowed else None
+
+    conn.request.side_effect = request
+    if permissive:
+        with pytest.raises(local_server.ServerError, match="configured origins"):
+            local_server._verify_origins(8001, 123)
+    else:
+        local_server._verify_origins(8001, 123)
+    assert [call.kwargs["headers"]["Origin"] for call in conn.request.call_args_list] == [
+        allowed_origin,
+        "https://example.invalid",
+    ]
+    assert verify.call_count == conn.close.call_count == 2
+    verify.assert_called_with(123, 8001, peer)
 
 
 @pytest.mark.parametrize(
@@ -308,6 +342,7 @@ def test_confirmed_install_only_downloads_selected_model(managed, monkeypatch, c
         ("smoke", 8000, True),
         ("smoke", 8001, False),
         ("config", 8001, True),
+        ("origins", 8000, True),
     ],
 )
 def test_install_rolls_back_server_and_config_on_failure(
@@ -359,6 +394,8 @@ def test_install_rolls_back_server_and_config_on_failure(
 
     monkeypatch.setattr(launchd, "_launchctl", launchctl)
     monkeypatch.setattr(local_server, "wait_ready", Mock(return_value=123))
+    origin_error = local_server.ServerError("origins failed") if failure == "origins" else None
+    monkeypatch.setattr(local_server, "_verify_origins", Mock(side_effect=origin_error))
     monkeypatch.setattr(local, "_download_env", Mock(return_value={}))
     monkeypatch.setattr(local, "_install_packages", Mock())
     monkeypatch.setattr(local, "_download_model", Mock())

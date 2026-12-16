@@ -37,6 +37,7 @@ def base_url(port: int) -> str:
 
 
 def plist(root: Path, port: int) -> dict:
+    origin = f"http://{HOST}:{port}"
     return {
         "Label": LABEL,
         "ProgramArguments": [
@@ -50,7 +51,7 @@ def plist(root: Path, port: int) -> dict:
             "--log-dir",
             str(root / "logs"),
             "--allowed-origins",
-            f"http://{HOST}:{port}",
+            origin,
         ],
         "WorkingDirectory": str(root),
         "EnvironmentVariables": {
@@ -60,6 +61,8 @@ def plist(root: Path, port: int) -> dict:
             "HF_HUB_DISABLE_TELEMETRY": "1",
             "TRANSFORMERS_OFFLINE": "1",
             "PYTHONNOUSERSITE": "1",
+            # Uvicorn imports a separate app that reads the environment at import time.
+            "MLX_AUDIO_ALLOWED_ORIGINS": origin,
         },
         "RunAtLoad": True,
         "KeepAlive": True,
@@ -173,6 +176,31 @@ def _unverified() -> ServerError:
     )
 
 
+def _verify_origins(port: int, pid: int) -> None:
+    allowed = f"http://{HOST}:{port}"
+    for origin, expected in ((allowed, allowed), ("https://example.invalid", None)):
+        conn = http.client.HTTPConnection(HOST, port, timeout=2)
+        try:
+            conn.connect()
+            verify_connection(pid, port, conn.sock.getsockname())
+            conn.request(
+                "OPTIONS",
+                "/v1/audio/transcriptions",
+                headers={"Origin": origin, "Access-Control-Request-Method": "POST"},
+            )
+            response = conn.getresponse()
+            if (
+                response.status == (200 if expected else 400)
+                and response.getheader("Access-Control-Allow-Origin") == expected
+            ):
+                continue
+        except (OSError, http.client.HTTPException):
+            pass
+        finally:
+            conn.close()
+        raise ServerError("The running mlx-audio server did not enforce the configured origins.")
+
+
 def wait_ready(port: int, timeout: float = 30) -> int:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -252,7 +280,8 @@ def install(root: Path, port: int):
     try:
         if previous != spec:
             _write_plist(path, spec)
-        start(port)
+        pid = start(port)
+        _verify_origins(port, pid)
         yield
     except BaseException as exc:
         stop()
