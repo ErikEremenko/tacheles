@@ -146,9 +146,6 @@ DEFAULTS: dict[str, Any] = {
         # Corrections shipped with tacheles for manglings that no vocabulary hint fixes
         # ("P and PM" for pnpm). Your own learned aliases always take precedence.
         "default_aliases": True,
-        # Optional second opinion from a cheap model on words that look out of place.
-        "model_review": False,
-        "review_model": "gpt-4o-mini",
     },
     "postprocess": {
         "enabled": False,
