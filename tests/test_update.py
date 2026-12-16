@@ -8,9 +8,11 @@ endpoint a corporate NAT will have already exhausted.
 
 from __future__ import annotations
 
+import gzip
 import io
 import platform
 import ssl
+import subprocess
 import sys
 import tarfile
 from http.client import IncompleteRead
@@ -263,9 +265,16 @@ def test_a_frozen_build_is_replaced_and_restarted(frozen_update, monkeypatch, ca
         )
         return type("Opener", (), {"open": staticmethod(download)})()
 
-    def restart(argv, **kwargs):
-        restarted.append(argv)
+    def run_binary(argv, **kwargs):
         assert kwargs["env"]["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
+        if argv[1:] == ["--version"]:
+            binary = Path(argv[0])
+            assert binary != app / "tacheles"
+            assert binary.read_text() == "new executable"
+            assert (app / "tacheles").read_text() == "old executable"
+            assert kwargs["timeout"] == update.TIMEOUT
+            return True, "tacheles 99.0.0"
+        restarted.append(argv)
         assert (app / "tacheles").read_text() == "new executable"
         if not legacy:
             assert (app / "_internal" / "library").read_text() == "new library"
@@ -273,7 +282,7 @@ def test_a_frozen_build_is_replaced_and_restarted(frozen_update, monkeypatch, ca
 
     monkeypatch.setattr(ssl, "create_default_context", verified_context)
     monkeypatch.setattr(update.urllib.request, "build_opener", opener)
-    monkeypatch.setattr(update, "_run", restart)
+    monkeypatch.setattr(update, "_run", run_binary)
     assert update.run(cfg=cfg) == 0
     asset = f"https://github.com/{update.REPO}/releases/download/99.0.0/tacheles-macos-arm64"
     expected_downloads = [f"{asset}.tar.gz"]
@@ -370,7 +379,12 @@ def test_a_failed_frozen_replacement_restores_the_build_and_prints_the_installer
         replace(src, dst)
 
     monkeypatch.setattr(update.os, "replace", fail_install)
-    monkeypatch.setattr(update, "_run", lambda *a, **kw: pytest.fail("the update did not install"))
+
+    def version(argv, **kwargs):
+        assert argv[1:] == ["--version"]
+        return True, "tacheles 99.0.0"
+
+    monkeypatch.setattr(update, "_run", version)
     assert update.run() == 0
     assert (app / "tacheles").read_text() == "old executable"
     out = capsys.readouterr().out
@@ -404,6 +418,66 @@ def test_an_interrupted_download_prints_the_installer(
     assert list(app.parent.glob(".tacheles-update-*")) == []
     out, err = capsys.readouterr()
     assert "the download of tacheles-macos-arm64.tar.gz was interrupted" in out
+    assert "install.sh | bash" in out
+    assert "Traceback" not in out + err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="exercises POSIX bundle replacement")
+@pytest.mark.parametrize("failure", ["invalid executable", "wrong version", "timeout"])
+def test_frozen_update_preserves_the_build_when_the_staged_version_check_fails(
+    frozen_update, frozen_release, monkeypatch, capsys, failure
+):
+    app, archive = frozen_update
+    monkeypatch.setattr(
+        update.urllib.request,
+        "build_opener",
+        lambda *_: SimpleNamespace(open=lambda *a, **kw: archive.open("rb")),
+    )
+
+    def run_binary(argv, *, timeout, **kwargs):
+        binary = Path(argv[0])
+        assert argv[1:] == ["--version"]
+        assert binary.read_text() == "new executable"
+        assert (app / "tacheles").read_text() == "old executable"
+        if failure == "invalid executable":
+            raise OSError("exec format error")
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return subprocess.CompletedProcess(argv, 0, stdout=b"tacheles 98.0.0\n", stderr=b"")
+
+    monkeypatch.setattr(update.subprocess, "run", run_binary)
+    assert update.run() == 0
+    assert (app / "tacheles").read_text() == "old executable"
+    assert (app / "_internal" / "library").read_text() == "old library"
+    assert list(app.parent.glob(".tacheles-update-*")) == []
+    out = capsys.readouterr().out
+    assert "staged executable did not report the expected version 99.0.0" in out
+    assert "install.sh | bash" in out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="exercises POSIX bundle replacement")
+@pytest.mark.parametrize(
+    "archive_data",
+    [
+        b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff\x07",  # Valid gzip header, invalid deflate block.
+        gzip.compress(b"not a tar archive"),
+    ],
+    ids=["corrupt-gzip", "invalid-tar"],
+)
+def test_a_corrupt_release_archive_prints_the_installer(
+    frozen_update, frozen_release, monkeypatch, capsys, archive_data
+):
+    app, _ = frozen_update
+    monkeypatch.setattr(
+        update.urllib.request,
+        "build_opener",
+        lambda *_: SimpleNamespace(open=lambda *a, **kw: io.BytesIO(archive_data)),
+    )
+    monkeypatch.setattr(update, "_run", lambda *a, **kw: pytest.fail("the archive did not unpack"))
+    assert update.run() == 0
+    assert (app / "tacheles").read_text() == "old executable"
+    assert list(app.parent.glob(".tacheles-update-*")) == []
+    out, err = capsys.readouterr()
     assert "install.sh | bash" in out
     assert "Traceback" not in out + err
 
@@ -494,6 +568,25 @@ def test_restart_says_so_when_it_was_not_running(monkeypatch):
     monkeypatch.setattr(host, "module", lambda name: FakeAgent if name == "agent" else None)
     worked, why = update.restart()
     assert worked is True and "not running" in why
+
+
+def test_restart_launches_the_agent_with_an_absolute_config_path(monkeypatch, tmp_path):
+    from tacheles import host
+
+    work = tmp_path.resolve() / "project"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    config_path = work / "work.toml"
+    config_path.touch()
+    launched = []
+    agent = SimpleNamespace(
+        is_running=lambda: False, launch=lambda cfg: launched.append(cfg) or True
+    )
+    monkeypatch.setattr(host, "module", lambda name: agent if name == "agent" else None)
+
+    cfg = Config({}, Path("work.toml"))
+    assert update.restart(cfg)[0]
+    assert launched == [Config({}, config_path)]
 
 
 def test_restart_reports_an_agent_that_will_not_stop(monkeypatch):

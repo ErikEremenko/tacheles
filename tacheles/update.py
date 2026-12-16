@@ -32,7 +32,8 @@ import tarfile
 import tempfile
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+import zlib
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
@@ -446,6 +447,12 @@ def _stage_frozen(asset: str, staging: Path, release: Release, cfg) -> Path:
     if binary.is_symlink() or not binary.is_file() or binary.stat().st_size == 0:
         raise OSError("the release did not contain a tacheles executable")
     binary.chmod(0o755)
+    env = {**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"}
+    worked, reported = _run([str(binary), "--version"], timeout=TIMEOUT, env=env)
+    if not worked or reported != f"tacheles {release.version}":
+        raise OSError(
+            f"the staged executable did not report the expected version {release.version}"
+        )
     return candidate
 
 
@@ -453,7 +460,7 @@ def _update_frozen(install: Install, release: Release, restart_after: bool, cfg)
     system = platform.system()
     try:
         _install_frozen(install, system, release, cfg)
-    except (OSError, tarfile.TarError, EOFError, RuntimeError, ValueError) as exc:
+    except (OSError, tarfile.TarError, zlib.error, EOFError, RuntimeError, ValueError) as exc:
         print(f"\n  Could not replace the build in place: {_explain(exc)}")
         print("  Run the installer again to update and keep your settings:")
         if system == "Windows":
@@ -557,6 +564,8 @@ def restart(cfg=None) -> tuple[bool, str]:
 
     if cfg is None:
         cfg = load_config()
+    if cfg.source_path is not None:
+        cfg = replace(cfg, source_path=cfg.source_path.resolve())
     was_running = agent.is_running()
     if was_running and not stop(agent):
         return False, "the running copy would not stop; quit it from its icon and run: tacheles run"
