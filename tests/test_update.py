@@ -212,6 +212,34 @@ def frozen_release(monkeypatch):
     monkeypatch.setattr(update, "latest_release", lambda **_: update.Release("v99.0.0"))
 
 
+def test_frozen_install_refuses_an_unverified_release_lookup(monkeypatch, capsys):
+    cfg = Config({"network": {"verify_tls": False}}, None)
+    install = update.Install(update.FROZEN, "tacheles")
+    monkeypatch.setattr(update, "detect", lambda: install)
+    monkeypatch.setattr(
+        update,
+        "_update_frozen",
+        lambda *args: pytest.fail("the lookup must not trigger an install"),
+    )
+
+    def build_opener(*handlers):
+        context = next(
+            h._context for h in handlers if isinstance(h, update.urllib.request.HTTPSHandler)
+        )
+
+        def open_release(url, timeout):
+            assert url == update.LATEST_URL
+            assert context.verify_mode == ssl.CERT_REQUIRED
+            assert context.check_hostname
+            raise ssl.SSLCertVerificationError("test certificate could not be verified")
+
+        return SimpleNamespace(open=open_release)
+
+    monkeypatch.setattr(update.urllib.request, "build_opener", build_opener)
+    assert update.run(cfg=cfg) == 1
+    assert "certificate could not be verified" in capsys.readouterr().out
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="exercises POSIX bundle replacement")
 @pytest.mark.parametrize("legacy", [False, True])
 def test_a_frozen_build_is_replaced_and_restarted(frozen_update, monkeypatch, capsys, legacy):

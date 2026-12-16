@@ -173,7 +173,9 @@ class _HTTPSRedirect(urllib.request.HTTPRedirectHandler):
 def _release_opener(cfg, *handlers, require_verification: bool = False):
     context = tls_context(cfg, require_verification=require_verification)
     handlers = [*handlers, urllib.request.HTTPSHandler(context=context)]
-    if require_verification:
+    if require_verification and not any(
+        isinstance(handler, urllib.request.HTTPRedirectHandler) for handler in handlers
+    ):
         handlers.append(_HTTPSRedirect())
     if (proxy := _proxy_handler(cfg)) is not None:
         handlers.append(proxy)
@@ -190,7 +192,12 @@ class Release:
 
 
 def latest_release(
-    url: str = LATEST_URL, timeout: int = TIMEOUT, cfg=None, reason: list | None = None
+    url: str = LATEST_URL,
+    timeout: int = TIMEOUT,
+    cfg=None,
+    reason: list | None = None,
+    *,
+    require_verification: bool = False,
 ) -> Release | None:
     """The newest release tag, from the redirect rather than the API.
 
@@ -208,7 +215,7 @@ def latest_release(
         def __init__(self, location: str):
             self.location = location
 
-    opener = _release_opener(cfg, _NoRedirect)
+    opener = _release_opener(cfg, _NoRedirect(), require_verification=require_verification)
     try:
         with opener.open(url, timeout=timeout) as response:
             final = response.geturl()
@@ -496,7 +503,9 @@ def run(check_only: bool = False, restart_after: bool = True, cfg=None) -> int:
     print(f"tacheles {__version__} — {install.describes}")
 
     why: list[str] = []
-    release = latest_release(cfg=cfg, reason=why)
+    release = latest_release(
+        cfg=cfg, reason=why, require_verification=install.kind == FROZEN and not check_only
+    )
     if release is None:
         print("  could not find out what the newest version is:")
         for line in why or ["no reason was reported"]:
