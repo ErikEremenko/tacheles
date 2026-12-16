@@ -23,9 +23,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _run(
-    fake_uname: tuple[str, str] | None, tmp_path: Path, *, piped: bool = False
-) -> subprocess.CompletedProcess:
+def _run(fake_uname: tuple[str, str] | None, tmp_path: Path) -> subprocess.CompletedProcess:
     """Run the installer in dry-run mode, optionally lying about the platform."""
     env = {**os.environ, "TACHELES_INSTALL_DRY_RUN": "1"}
     if fake_uname is not None:
@@ -35,13 +33,7 @@ def _run(
         stub.chmod(0o755)
         env["PATH"] = f"{tmp_path}{os.pathsep}{env['PATH']}"
     return subprocess.run(
-        ["bash"] if piped else ["bash", str(INSTALLER)],
-        input=INSTALLER.read_text() if piped else None,
-        capture_output=True,
-        text=True,
-        timeout=60,
-        env=env,
-        check=False,
+        ["bash", str(INSTALLER)], capture_output=True, text=True, timeout=60, env=env, check=False
     )
 
 
@@ -57,13 +49,6 @@ def test_linux_gets_the_virtualenv_installer(tmp_path):
     done = _run(("Linux", "x86_64"), tmp_path)
     assert done.returncode == 0, done.stderr
     assert "Linux virtualenv" in done.stdout
-
-
-@pytest.mark.parametrize("machine", ["x86_64", "aarch64"])
-def test_linux_installs_the_frozen_release_when_the_installer_is_piped(tmp_path, machine):
-    done = _run(("Linux", machine), tmp_path, piped=True)
-    assert done.returncode == 0, done.stderr
-    assert f"Linux binary (tacheles-linux-{machine}.tar.gz)" in done.stdout
 
 
 @pytest.mark.parametrize("machine", ["arm64", "x86_64"])

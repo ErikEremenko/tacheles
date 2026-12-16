@@ -3,8 +3,8 @@
 # always pointed Linux users at `./install.sh` and the macOS instructions point a `curl | bash`
 # one-liner at the same file.
 #
-#   Linux from a clone:  ./install.sh    (private virtualenv + GNOME shortcuts)
-#   macOS and Linux:     curl -fsSL .../install.sh | bash  (self-contained build)
+#   Linux:  ./install.sh                 (from a clone: private virtualenv + GNOME shortcuts)
+#   macOS:  curl -fsSL .../install.sh | bash   (a self-contained binary into ~/.local/bin)
 #
 # Neither needs administrator rights.
 set -euo pipefail
@@ -14,12 +14,8 @@ set -euo pipefail
 # once lost its entire Linux half to a careless overwrite, and nothing noticed.
 dry_run() { [ "${TACHELES_INSTALL_DRY_RUN:-}" = "1" ]; }
 
-system="$(uname -s)"
-if [[ "$system" == Darwin || ( "$system" == Linux && -z "${BASH_SOURCE[0]:-}" ) ]]; then
-  if [[ "$system" == Darwin ]] && dry_run; then
-    echo "would install: macOS binary"
-    exit 0
-  fi
+if [ "$(uname -s)" = "Darwin" ]; then
+  dry_run && { echo "would install: macOS binary"; exit 0; }
   repo="ErikEremenko/tacheles"
   bin="$HOME/.local/bin"
   app="${XDG_DATA_HOME:-$HOME/.local/share}/tacheles/app"
@@ -28,24 +24,19 @@ if [[ "$system" == Darwin || ( "$system" == Linux && -z "${BASH_SOURCE[0]:-}" ) 
   say() { printf '%s\n' "$*"; }
   die() { printf 'tacheles: %s\n' "$*" >&2; exit 1; }
 
-  machine="$(uname -m)"
-  case "$system:$machine" in
-    Darwin:arm64) asset="tacheles-macos-arm64.tar.gz" ;;
-    Darwin:x86_64) die "there is no Intel build. Install without one:
+  case "$(uname -m)" in
+    arm64) asset="tacheles-macos-arm64.tar.gz" ;;
+    x86_64) die "there is no Intel build. Install without one:
     uv tool install git+https://github.com/ErikEremenko/tacheles
   (or pipx install, with Python 3.11+)" ;;
-    Linux:x86_64|Linux:aarch64) asset="tacheles-linux-$machine.tar.gz" ;;
-    *) die "unsupported architecture $machine on $system" ;;
+    *) die "unsupported architecture $(uname -m)" ;;
   esac
-  dry_run && { echo "would install: Linux binary ($asset)"; exit 0; }
 
   say "Installing tacheles ($asset)"
 
-  if [[ "$system" == Darwin ]]; then
-    # A running copy keeps the file busy; stop it so it can be replaced. Setup starts it again.
-    pkill -x tacheles 2>/dev/null || true
-    sleep 0.5
-  fi
+  # A running copy keeps the file busy; stop it so it can be replaced. Setup starts it again.
+  pkill -x tacheles 2>/dev/null || true
+  sleep 0.5
 
   base="https://github.com/$repo/releases/latest/download"
   tarball="" single=""
@@ -65,7 +56,6 @@ if [[ "$system" == Darwin || ( "$system" == Linux && -z "${BASH_SOURCE[0]:-}" ) 
     if ! curl -fsSL "$base/$asset" -o "$tarball" 2>/dev/null; then
       rm -f "$tarball"
       tarball=""
-      [[ "$system" == Darwin ]] || die "could not download $asset from $base"
       single="$(mktemp -t tacheles.XXXXXX)"
       curl -fsSL "$base/tacheles-macos-arm64" -o "$single" 2>/dev/null || die "could not download either $asset or tacheles-macos-arm64 from $base
     Download one from a build and set TACHELES_TGZ or TACHELES_BIN, see the top of this script."
@@ -90,14 +80,6 @@ if [[ "$system" == Darwin || ( "$system" == Linux && -z "${BASH_SOURCE[0]:-}" ) 
   [[ -x "$app/tacheles" ]] || die "the download did not contain a tacheles binary"
   ln -sf "$app/tacheles" "$exe"
   say "  installed $app, linked $exe"
-
-  if [[ "$system" == Linux ]]; then
-    case ":$PATH:" in
-      *":$bin:"*) ;;
-      *) say "  $bin is not on your PATH — add it to your shell profile" ;;
-    esac
-    exit 0
-  fi
 
   # Whether macOS will block this depends on how it arrived, so the installer checks instead of
   # guessing. The quarantine flag is attached by the application that downloads a file, and the
