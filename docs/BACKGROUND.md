@@ -43,11 +43,10 @@ So tacheles sends your vocabulary with every request, corrects what comes back a
 vocabulary, and permanently learns whatever you tell it once. The point is that dictating stays
 cheaper than typing all the way through, including the proofreading.
 
-It is ~3,700 lines of Python that shells out to tools you already have (`pw-record`, `wl-copy`,
+It is ~15,600 lines of Python that shells out to tools you already have (`pw-record`, `wl-copy`,
 `notify-send`) and uses OpenAI, or a local Whisper server, for the hard part.
 
-*Tacheles*, from the Yiddish **תכלית** *takhlis*, "purpose", is the German idiom for talking
-plainly and getting to the point. *Tacheles reden.* Pronounced **TAH-khe-les**.
+The name is glossed in the [README](../README.md).
 
 ## Why not just use the dictation built into your editor?
 

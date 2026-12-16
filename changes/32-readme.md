@@ -15,3 +15,20 @@
     that, so the disclosure is in the README itself.
 - Changelog entries for 0.3.10 to 0.3.12 are rewritten to lead with the effect on the user: 491
   words where there were about 2,100.
+- Applied from the two proofreads, after verifying each against the code:
+  - **`docs/CREDENTIALS.md` documented the wrong credential precedence.** It said the sources are
+    "tried in the order listed" and listed the OS keystore second; the code tries it **last**, after
+    the environment, a secret-manager command and the `.env` file. The page now opens with a
+    precedence table, the sections are in the real order, and the **macOS Keychain and Windows
+    Credential Manager are named** — neither appeared anywhere in it before.
+  - The FAQ still said whisper.cpp's own server works. It does not, and `docs/LOCAL.md` already
+    said so; the two pages now agree.
+  - `docs/CREDENTIALS.md` listed what leaves the machine without mentioning that **every recording
+    is kept for 14 days**.
+  - The README said the builds are "used daily on real hardware" while `docs/REFERENCE.md`, moved
+    across unchanged, said they had never run on a real machine. Both now say what is true: tested
+    in CI on every change, and installed and used on real Windows and macOS machines.
+  - "Hold a shortcut" described a mode that is not the default; the defaults are press-twice.
+  - "SmartScreen may warn once" promised behaviour that is not ours to promise.
+  - The history cap is not a cap: the file is trimmed to 5000 entries once it passes 2 MB.
+  - `docs/BACKGROUND.md` claimed ~3,700 lines of Python. It is ~15,600.

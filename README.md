@@ -1,7 +1,7 @@
 # tacheles
 
-Push-to-talk dictation that knows your technical vocabulary. Hold a shortcut, speak, and the text
-appears where your cursor is. It corrects the words transcription usually mangles — library names,
+Dictation that knows your technical vocabulary. Press a shortcut, speak, press it again, and the
+text appears where your cursor is. It corrects the words transcription usually mangles — library names,
 identifiers, your colleagues' names — and learns the ones you correct by hand.
 
 Needs an OpenAI API key, or a local transcription server
@@ -15,13 +15,13 @@ git clone https://github.com/ErikEremenko/tacheles && cd tacheles && ./install.s
 tacheles auth login
 ```
 
-**Windows 10/11** — unsigned build, so SmartScreen may warn once. No administrator rights needed.
+**Windows 10/11** — unsigned build, so SmartScreen may warn. No administrator rights needed.
 
 ```powershell
 irm https://raw.githubusercontent.com/ErikEremenko/tacheles/main/install.ps1 | iex
 ```
 
-**macOS** — Apple silicon only, unsigned build.
+**macOS** — unsigned build for Apple silicon. On Intel, install from source (see the table below).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ErikEremenko/tacheles/main/install.sh | bash
@@ -74,8 +74,8 @@ vocabulary, it says so rather than correcting your sentences everywhere.
 
 ## What is tested, and where
 
-Linux, Windows and macOS are each tested in CI on every change, and the Windows and macOS builds
-are used daily on real hardware.
+Linux, Windows and macOS are each tested in CI on every change. The Windows and macOS builds have
+also been installed and used on real machines of those kinds.
 
 | | Status |
 |---|---|
@@ -96,8 +96,8 @@ Your audio, your profile's vocabulary and its prompt go to `api.openai.com` on e
 a local server or relay you configure instead. `tacheles update` asks `github.com` for the newest
 version number and sends nothing of yours.
 
-Transcripts are kept in `~/.local/share/tacheles/history.jsonl`, mode `0600`, capped at 5000
-entries. **Every recording is saved** to `~/.local/share/tacheles/recordings`, successful ones
+Transcripts are kept in `~/.local/share/tacheles/history.jsonl`, mode `0600`. Once that file passes
+2 MB it is trimmed to the newest 5000 entries. **Every recording is saved** to `~/.local/share/tacheles/recordings`, successful ones
 included, and deleted after 14 days. Set `[audio] keep_days = 0` to keep them indefinitely, or a
 smaller number to clear them sooner. There is no account, no telemetry and no server operated by
 this project.
@@ -114,9 +114,8 @@ tacheles retry            # transcribe the recording that failed
 tacheles network --guide  # proxy, certificate and relay settings, and what is set
 ```
 
-More: [FAQ](docs/FAQ.md) · [shortcuts](docs/HOTKEYS.md) · [credentials](docs/CREDENTIALS.md) ·
-[network](docs/NETWORK.md) · [local models](docs/LOCAL.md) · [security](SECURITY.md) ·
-[platform differences](PARITY.md)
+More: [FAQ](docs/FAQ.md) · [security](SECURITY.md) · [platform differences](PARITY.md) ·
+[every command and setting](docs/REFERENCE.md)
 
 ## License and credit
 

@@ -251,8 +251,8 @@ Worth knowing before you use it on a work machine:
   [docs/NETWORK.md](docs/NETWORK.md).
 
 Status: built and unit-tested on GitHub's Windows runners, with the microphone and keyboard faked
-because the runners have neither. It has not yet been run on a real Windows machine. If yours is
-the first, an issue saying how it went is genuinely useful.
+because the runners have neither, and installed and used on a real Windows machine. Reports from
+other hardware are still useful, particularly on non-US keyboard layouts.
 
 ## macOS
 
@@ -374,11 +374,10 @@ Worth knowing before you use it on a work machine:
   `tacheles network --set-proxy`, not by exporting `HTTPS_PROXY`: a LaunchAgent inherits nothing
   from your shell. See [docs/NETWORK.md](docs/NETWORK.md).
 
-Status: built and unit-tested on GitHub's macOS runners, Apple silicon and Intel, with the
-microphone, keyboard and Keychain faked because the runners have no microphone and no desktop
-session. **It has not been run on a real Mac.** If yours is the first, an issue saying how it went
-is genuinely useful — particularly whether the hotkey survives a German or Russian layout, and
-whether the paste lands in Electron apps.
+Status: built and unit-tested on GitHub's macOS runners, with the microphone, keyboard and Keychain
+faked because the runners have no microphone and no desktop session, and installed and used on a
+real Apple silicon Mac. Still unreported: whether the hotkey survives a German or Russian layout,
+and whether the paste lands in Electron apps.
 
 ## Support
 
