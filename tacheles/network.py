@@ -59,7 +59,7 @@ class Settings:
         """One line per setting that is actually doing something, for `doctor`."""
         lines = []
         if self.proxy:
-            lines.append(f"proxy {_redact(self.proxy)} (from {self.proxy_origin})")
+            lines.append(f"proxy {redact_url(self.proxy)} (from {self.proxy_origin})")
         if self.ca_bundle:
             lines.append(f"CA bundle {self.ca_bundle} (from {self.ca_origin})")
         if not self.verify:
@@ -69,14 +69,61 @@ class Settings:
         return lines
 
 
-def _redact(url: str) -> str:
-    """A proxy URL without the password, which people do put in them."""
-    if "@" not in url:
+def redact_url(url: str) -> str:
+    """Mask the password in a URL, keeping everything a person needs to recognise it.
+
+    Public, and named for what it does, because the private version of this existed and the paths
+    written after it did not use it: `Settings.summary()` masked the proxy password correctly while
+    `guide_lines` printed it verbatim, and the menu wrote that to a file on disk. A redaction only
+    helps where it is reached, so this is the one function every display path calls.
+
+    The host and port survive deliberately. "proxy ***" tells somebody nothing about whether the
+    address is the one their IT department gave them.
+    """
+    if not url or "@" not in url:
         return url
-    scheme, _, rest = url.partition("://")
-    credentials, _, host = rest.rpartition("@")
-    user = credentials.split(":")[0]
-    return f"{scheme}://{user}:***@{host}" if scheme else f"{user}:***@{host}"
+    scheme, separator, rest = url.partition("://")
+    if not separator:
+        scheme, rest = "", url
+    userinfo, at, host = rest.rpartition("@")
+    if not at or not userinfo:
+        return url
+    name, colon, _password = userinfo.partition(":")
+    if not colon:
+        return url  # a username with no password is not a secret
+    masked = f"{name}:***@{host}"
+    return f"{scheme}://{masked}" if separator else masked
+
+
+#: Settings whose value is a credential, matched by shape rather than by a list. A list has to be
+#: remembered when a setting is added, and this whole bug is what forgetting looks like.
+SECRET_NAME_PARTS = ("token", "password", "secret", "api_key", "apikey", "passwd")
+
+#: Settings that are URLs and may carry userinfo.
+URL_NAMES = ("proxy", "base_url", "url", "endpoint")
+
+
+def looks_secret(name: str) -> bool:
+    return any(part in name.lower() for part in SECRET_NAME_PARTS)
+
+
+def redact_config(data: dict) -> dict:
+    """A copy of the configuration safe to show somebody, with everything else intact.
+
+    A copy, not an edit: the same dictionary is handed to the rest of the program, and masking it in
+    place would send a redacted proxy to the proxy.
+    """
+    out: dict = {}
+    for key, value in data.items():
+        if isinstance(value, dict):
+            out[key] = redact_config(value)
+        elif isinstance(value, str) and value and looks_secret(str(key)):
+            out[key] = "***"
+        elif isinstance(value, str) and any(part in str(key).lower() for part in URL_NAMES):
+            out[key] = redact_url(value)
+        else:
+            out[key] = value
+    return out
 
 
 def settings(cfg: Config) -> Settings:
@@ -282,7 +329,7 @@ def guide_lines(cfg: Config, brief: bool = False) -> list[str]:
     out.append("  A company proxy - everything goes through a proxy server on this network.")
     out.append("      tacheles network --set-proxy http://proxy.example.com:8080")
     if resolved.proxy:
-        out.append(f"      now: {resolved.proxy} (from {resolved.proxy_origin})")
+        out.append(f"      now: {redact_url(resolved.proxy)} (from {resolved.proxy_origin})")
     else:
         out.append("      now: not set")
     out.append("")
@@ -337,8 +384,6 @@ def show_guide(cfg: Config) -> tuple[bool, str]:
     explain. One implementation, used by `network --guide --show` and by both tray menus, so the
     three cannot drift apart.
     """
-    import subprocess
-    import sys
 
     path = guide_path(cfg)
     try:
@@ -347,15 +392,27 @@ def show_guide(cfg: Config) -> tuple[bool, str]:
         return False, f"could not write {path}: {exc}"
 
     try:
-        if sys.platform == "win32":
-            os.startfile(str(path))  # noqa: S606 - a text file this process just wrote
-        elif sys.platform == "darwin":
-            subprocess.Popen(["open", "-t", str(path)])  # noqa: S603, S607
-        else:
-            subprocess.Popen(["xdg-open", str(path)])  # noqa: S603, S607
+        open_with_text_handler(path)
     except OSError as exc:
         return False, f"written to {path}, but it could not be opened: {exc}"
     return True, str(path)
+
+
+def open_with_text_handler(path: Path) -> None:
+    """Open a file with whatever the desktop uses for plain text.
+
+    Its own function so a test can replace this one step without patching subprocess for the whole
+    process -- which breaks anything else that happens to spawn something.
+    """
+    import subprocess
+    import sys
+
+    if sys.platform == "win32":
+        os.startfile(str(path))  # noqa: S606 - a text file this process just wrote
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", "-t", str(path)])  # noqa: S603, S607
+    else:
+        subprocess.Popen(["xdg-open", str(path)])  # noqa: S603, S607
 
 
 def export(cfg: Config) -> dict[str, str]:
@@ -440,7 +497,7 @@ def diagnose(exc: BaseException, cfg: Config) -> str:
         )
     if resolved.proxy:
         return (
-            f"could not get through the proxy at {_redact(resolved.proxy)} "
+            f"could not get through the proxy at {redact_url(resolved.proxy)} "
             f"(set in {resolved.proxy_origin}); check the address, and whether it needs "
             "credentials."
         )
