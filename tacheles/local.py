@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import platform
 import shutil
+import ssl
 import struct
 import subprocess
 import sys
@@ -15,6 +17,9 @@ import wave
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
+from urllib.parse import quote, urlencode
+
+import httpx2
 
 from . import network, transcribe, update
 from .config import Config, Profile, config_path, data_dir, load_config, secure_dir, set_values
@@ -24,6 +29,8 @@ PACKAGE = "mlx-audio[server,stt]==0.6.12"
 LANGID = "py3langid==0.4.0"
 DEFAULT_MODEL = "qwen3"
 RATE = 16000
+SOURCE_HOSTS = {"huggingface": "huggingface.co", "modelscope": "modelscope.cn"}
+SOURCES = ("auto", *SOURCE_HOSTS)
 
 
 @dataclass(frozen=True)
@@ -38,7 +45,6 @@ class Model:
     revision: str
     size_gb: float
     ram_gb: int
-    tokenizer: str
     description: str
     files: dict[str, ModelFile]
 
@@ -49,7 +55,6 @@ MODELS = {
         "a8379a2e2f9e313c9292cdf1af4055ab56d50d55",
         2.47,
         4,
-        "tokenizer_config.json",
         "recommended for multilingual dictation",
         {
             "chat_template.json": ModelFile(
@@ -86,7 +91,6 @@ MODELS = {
         "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15",
         2.51,
         5,
-        "tokenizer.model",
         "faster, smaller architecture with automatic language detection",
         {
             "config.json": ModelFile(
@@ -113,6 +117,10 @@ class LocalError(RuntimeError):
     pass
 
 
+class ModelConnectionError(LocalError):
+    pass
+
+
 def supported() -> bool:
     return sys.platform == "darwin" and platform.machine() == "arm64"
 
@@ -122,9 +130,7 @@ def model_path(root: Path, name: str) -> Path:
 
 
 def _complete(folder: Path, model: Model) -> bool:
-    return all(
-        (folder / name).is_file() for name in ("config.json", "model.safetensors", model.tokenizer)
-    )
+    return all((folder / name).is_file() for name in model.files)
 
 
 def installed_models(root: Path) -> list[str]:
@@ -160,6 +166,15 @@ def add_commands(parser) -> None:
     commands = parser.add_subparsers(dest="local_command", required=True)
     install = commands.add_parser("install", help="install mlx-audio and selected speech models")
     install.add_argument("--model", choices=(*MODELS, "both"))
+    install.add_argument(
+        "--source",
+        choices=SOURCES,
+        help=(
+            "override [local] model_source. The huggingface and modelscope options use "
+            "huggingface.co and modelscope.cn, respectively. Auto (default) falls back "
+            "to ModelScope on a Hugging Face connection failure."
+        ),
+    )
     install.add_argument("--yes", action="store_true", help="approve package and model downloads")
     install.add_argument(
         "--dry-run", action="store_true", help="show the install plan without changes"
@@ -204,7 +219,7 @@ def _selection(choice: str) -> list[str]:
     return list(MODELS) if choice == "both" else [choice]
 
 
-def _plan(root: Path, path: Path, choice: str | None) -> None:
+def _plan(root: Path, path: Path, choice: str | None, source: str) -> None:
     print("Apple Silicon local transcription install plan")
     _show_models()
     if choice is None:
@@ -217,11 +232,18 @@ def _plan(root: Path, path: Path, choice: str | None) -> None:
         )
         print(f"Selected: {choice}. Approximate model download: {downloads:.2f} GB.")
     print("Ask for download approval unless --yes was supplied.")
-    print(f"Install {PACKAGE} and {LANGID} into the dedicated venv at {root / 'venv'}.")
+    print(f"Install {PACKAGE} and {LANGID} from PyPI (pypi.org) at {root / 'venv'}.")
     print("Use uv if available, or native Python with venv and pip.")
     print(
-        f"Download only the selected Hugging Face snapshots into {root / 'models'} (reuse complete copies)."
+        f"Download only the selected model snapshots into {root / 'models'} (reuse verified copies)."
     )
+    if source == "auto":
+        print(
+            "Model source: auto (https://huggingface.co, then https://modelscope.cn "
+            "on a connection failure)."
+        )
+    else:
+        print(f"Model source: {source} (https://{SOURCE_HOSTS[source]}).")
     print("Use the configured network proxy and CA bundle for downloads.")
     print(f"Write and load the LaunchAgent at {local_server.plist_path()}.")
     print(
@@ -268,9 +290,12 @@ def _download_env(cfg: Config, root: Path) -> dict[str, str]:
 
 def _run(argv: list[str], env: dict[str, str], step: str) -> None:
     # Package tooling can include authenticated proxy or index URLs in its output.
-    result = subprocess.run(
-        argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False
-    )
+    try:
+        result = subprocess.run(
+            argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False
+        )
+    except OSError:
+        raise LocalError(f"{step} failed to start. Check your Python installation.") from None
     if result.returncode:
         raise LocalError(
             f"{step} failed (exit {result.returncode}). Check Python and your network settings."
@@ -316,37 +341,199 @@ def _install_packages(root: Path, env: dict[str, str]) -> None:
         install = [python, "-m", "pip", "--require-virtualenv", "install"]
     else:
         raise LocalError("Install uv or a native macOS Python 3.11 or newer and try again.")
-    _run([*install, PACKAGE, LANGID], env, "Installing mlx-audio")
+    _run([*install, PACKAGE, LANGID], env, "Installing the mlx-audio package from PyPI (pypi.org)")
     stamp.write_text(version)
 
 
-def _download_model(root: Path, name: str, env: dict[str, str]) -> None:
-    model = MODELS[name]
-    folder = model_path(root, name)
-    if _complete(folder, model):
-        print(f"Using installed {name}.")
-        return
-    staging = folder.with_name(f".{name}.partial")
-    print(f"Downloading {name} ({model.size_gb:.2f} GB)…", flush=True)
-    _run(
+def _model_failure(source: str, *, connection: bool, detail: str = "") -> LocalError:
+    alternate = "modelscope" if source == "huggingface" else "huggingface"
+    error = ModelConnectionError if connection else LocalError
+    return error(
+        f"Model download from {SOURCE_HOSTS[source]} failed{detail}. Try --source {alternate}."
+    )
+
+
+# The Hub runs in the dedicated venv and may return an existing local_dir when
+# the endpoint is unreachable. Fetch missing pins explicitly to surface that error.
+_HUB_DOWNLOAD = """\
+import sys
+from contextlib import suppress
+from importlib import import_module
+from pathlib import Path
+from huggingface_hub import hf_hub_download, snapshot_download
+
+connection_errors = ()
+status_errors = ()
+# Hub 1.x has shipped with both HTTPX implementations.
+for module in ("httpx", "httpx2"):
+    with suppress(ImportError):
+        http = import_module(module)
+        connection_errors += (http.NetworkError, http.ProxyError, http.TimeoutException,
+                              http.RemoteProtocolError)
+        status_errors += (http.HTTPStatusError,)
+
+endpoint, repo, revision, staging, *files = sys.argv[1:]
+options = dict(revision=revision, local_dir=staging, endpoint=endpoint, token=False)
+try:
+    snapshot_download(repo, **options)
+    for file in files:
+        if not (Path(staging) / file).is_file():
+            hf_hub_download(repo, file, **options)
+except Exception as error:
+    # The Hub can wrap transport errors when an expected file is absent from the cache.
+    while error is not None:
+        if isinstance(error, connection_errors):
+            sys.exit(10)
+        if isinstance(error, status_errors):
+            status = error.response.status_code
+            sys.exit(10 if status == 403 or 500 <= status < 600 else 1)
+        error = error.__cause__
+    sys.exit(1)
+"""
+
+
+def _download_huggingface(root: Path, model: Model, staging: Path, env: dict[str, str]) -> None:
+    result = subprocess.run(
         [
             str(local_server.python(root)),
             "-c",
-            "import sys; from huggingface_hub import snapshot_download; "
-            "snapshot_download(sys.argv[1], revision=sys.argv[2], local_dir=sys.argv[3], "
-            "endpoint='https://huggingface.co', token=False)",
+            _HUB_DOWNLOAD,
+            f"https://{SOURCE_HOSTS['huggingface']}",
             model.repo,
             model.revision,
             str(staging),
+            *model.files,
         ],
-        env,
-        f"Downloading {name}",
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
     )
-    if not _complete(staging, model):
-        raise LocalError(f"The {name} snapshot is incomplete. Run local install again to retry.")
+    if result.returncode:
+        raise _model_failure("huggingface", connection=result.returncode == 10)
+
+
+def _modelscope_url(repo: str, path: str) -> str:
+    query = urlencode({"Revision": "master", "FilePath": path})
+    return f"https://{SOURCE_HOSTS['modelscope']}/api/v1/models/{quote(repo)}/repo?{query}"
+
+
+def _modelscope_file(client: httpx2.Client, url: str, target: Path, pin: ModelFile) -> None:
+    if target.is_file():
+        return
+    partial = target.parent / ".cache" / "modelscope" / target.name
+    size = partial.stat().st_size if partial.is_file() else 0
+    if size < pin.size:
+        partial.parent.mkdir(parents=True, exist_ok=True)
+        headers = {"Range": f"bytes={size}-"} if size else {}
+        with client.stream("GET", url, headers=headers) as response:
+            response.raise_for_status()
+            if response.status_code == 206:
+                expected = f"bytes {size}-{pin.size - 1}/{pin.size}"
+                if response.headers.get("Content-Range") != expected:
+                    partial.unlink(missing_ok=True)
+                    raise LocalError(
+                        f"ModelScope returned an unexpected byte range for {target.name}."
+                    )
+            else:
+                # The server may ignore Range and send the whole file.
+                size = 0
+            with partial.open("ab" if size else "wb") as stream:
+                for chunk in response.iter_raw():
+                    size += len(chunk)
+                    if size > pin.size:
+                        break
+                    stream.write(chunk)
+    if size != pin.size:
+        partial.unlink(missing_ok=True)
+        raise LocalError(f"ModelScope returned a size mismatch for {target.name}.")
+    partial.replace(target)
+
+
+def _download_modelscope(model: Model, staging: Path, env: dict[str, str]) -> None:
+    host = SOURCE_HOSTS["modelscope"]
+    proxy = next((env[key] for key in network.PROXY_VARS if env.get(key)), None)
+    bundle = next((env[key] for key in network.CA_VARS if env.get(key)), None)
+
+    def require_https(request: httpx2.Request) -> None:
+        if request.url.scheme != "https":
+            raise LocalError("ModelScope redirected a model file download away from HTTPS.")
+
+    try:
+        with httpx2.Client(
+            timeout=30,
+            follow_redirects=True,
+            event_hooks={"request": [require_https]},
+            headers={"Accept-Encoding": "identity"},
+            proxy=None if network.bypasses_proxy(host) else proxy,
+            verify=ssl.create_default_context(cafile=bundle) if bundle else True,
+        ) as client:
+            for path, pin in model.files.items():
+                _modelscope_file(client, _modelscope_url(model.repo, path), staging / path, pin)
+    except httpx2.HTTPStatusError as exc:
+        status = exc.response.status_code
+        raise _model_failure(
+            "modelscope",
+            connection=status == 403 or 500 <= status < 600,
+            detail=f" (HTTP {status})",
+        ) from None
+    except (httpx2.TransportError, ssl.SSLError):
+        raise _model_failure("modelscope", connection=True) from None
+    except (httpx2.RequestError, httpx2.InvalidURL):
+        raise _model_failure("modelscope", connection=False) from None
+
+
+def _file_problem(path: Path, pin: ModelFile) -> str | None:
+    if not path.is_file():
+        return "is missing"
+    if path.stat().st_size != pin.size:
+        return "has a size mismatch"
+    with path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != pin.sha256:
+            return "has a SHA-256 mismatch"
+    return None
+
+
+def _download_model(root: Path, name: str, env: dict[str, str], source: str) -> str | None:
+    model = MODELS[name]
+    folder = model_path(root, name)
+    if _complete(folder, model) and all(
+        _file_problem(folder / path, pin) is None for path, pin in model.files.items()
+    ):
+        print(f"Using installed {name}.")
+        return None
+    staging = folder.with_name(f".{name}.partial")
+    selected = "huggingface" if source == "auto" else source
+    print(f"Downloading {name} ({model.size_gb:.2f} GB)…", flush=True)
+    if selected == "huggingface":
+        try:
+            _download_huggingface(root, model, staging, env)
+        except ModelConnectionError:
+            if source != "auto":
+                raise
+            print(
+                "Model download from huggingface.co failed. Falling back to modelscope.cn.",
+                flush=True,
+            )
+            selected = "modelscope"
+    if selected == "modelscope":
+        _download_modelscope(model, staging, env)
+    for path, pin in model.files.items():
+        target = staging / path
+        if problem := _file_problem(target, pin):
+            if target.is_file():
+                target.unlink()
+            raise LocalError(
+                f"{path} {problem} in the {name} snapshot from {SOURCE_HOSTS[selected]}."
+            )
+    cache = staging / ".cache"
+    if cache.exists():
+        shutil.rmtree(cache)
     if folder.exists():
         shutil.rmtree(folder)
     staging.rename(folder)
+    print(f"Downloaded {name} from {SOURCE_HOSTS[selected]} ({selected}).")
+    return selected
 
 
 def write_clip(path: Path, samples) -> None:
@@ -432,9 +619,12 @@ def _finish_activation(path: Path, name: str, port: int) -> None:
 
 
 def _install(args, cfg: Config, root: Path, path: Path) -> int:
+    source = args.source if args.source is not None else cfg.get("local", "model_source", "auto")
+    if source not in SOURCES:
+        raise LocalError("[local] model_source must be auto, huggingface, or modelscope.")
     choice = args.model or (DEFAULT_MODEL if args.yes else None)
     if args.dry_run:
-        _plan(root, path, choice)
+        _plan(root, path, choice, source)
         return 0
     if choice is None:
         _show_models()
@@ -442,7 +632,7 @@ def _install(args, cfg: Config, root: Path, path: Path) -> int:
         if choice not in (*MODELS, "both"):
             print("Installation cancelled.")
             return 1
-    _plan(root, path, choice)
+    _plan(root, path, choice, source)
     if not args.yes and _ask("Proceed with package and selected model downloads? [y/N] ") not in {
         "y",
         "yes",
@@ -456,7 +646,8 @@ def _install(args, cfg: Config, root: Path, path: Path) -> int:
         env = _download_env(cfg, root)
         _install_packages(root, env)
         for name in names:
-            _download_model(root, name, env)
+            if _download_model(root, name, env, source) == "modelscope":
+                source = "modelscope"
         port = local_server.choose_port()
         with local_server.install(root, port):
             _smoke(root, port, names, cfg)

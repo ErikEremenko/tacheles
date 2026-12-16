@@ -217,7 +217,7 @@ def test_macos_uninstall_refuses_during_local_install_with_different_data_home(
     stop = Mock(side_effect=AssertionError)
     monkeypatch.setattr(uninstall, "stop_running", stop)
 
-    def download(root, name, env):
+    def download(root, name, env, source):
         assert not local_server.plist_path().exists()
         with monkeypatch.context() as settings:
             settings.setenv("XDG_DATA_HOME", str(tmp_path / "other-share"))

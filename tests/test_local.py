@@ -43,6 +43,10 @@ def test_install_plan_does_not_prompt_or_make_changes(managed, monkeypatch, caps
         "RAM",
         "venv",
         "snapshot",
+        "Model source: auto",
+        "https://huggingface.co",
+        "https://modelscope.cn",
+        "pypi.org",
         "LaunchAgent",
         "8000",
         "tone",
@@ -52,6 +56,37 @@ def test_install_plan_does_not_prompt_or_make_changes(managed, monkeypatch, caps
     install.assert_not_called()
     assert not managed.exists()
     assert not local_server.plist_path().exists()
+
+
+@pytest.mark.parametrize(
+    ("configured", "flags", "expected", "host"),
+    [
+        ("modelscope", [], "modelscope", "modelscope.cn"),
+        ("modelscope", ["--source", "huggingface"], "huggingface", "huggingface.co"),
+        ("huggingface", ["--source", "modelscope"], "modelscope", "modelscope.cn"),
+    ],
+)
+def test_install_source_config_and_cli_override(
+    managed, capsys, tmp_path, configured, flags, expected, host
+):
+    settings = tmp_path / "source.toml"
+    settings.write_text(f'[local]\nmodel_source = "{configured}"\n')
+    assert cli.main(["--config", str(settings), "local", "install", "--dry-run", *flags]) == 0
+    (line,) = [
+        line for line in capsys.readouterr().out.splitlines() if line.startswith("Model source")
+    ]
+    assert line == f"Model source: {expected} (https://{host})."
+    assert not managed.exists()
+
+
+def test_install_rejects_an_invalid_configured_source(managed, capsys, tmp_path):
+    settings = tmp_path / "source.toml"
+    settings.write_text('[local]\nmodel_source = ["modelscope"]\n')
+    assert cli.main(["--config", str(settings), "local", "install", "--dry-run"]) == 1
+    assert (
+        "[local] model_source must be auto, huggingface, or modelscope" in capsys.readouterr().err
+    )
+    assert not managed.exists()
 
 
 @pytest.mark.parametrize("answer", ["n", "", EOFError()])
@@ -499,7 +534,7 @@ def test_confirmed_install_only_downloads_selected_model(managed, monkeypatch, c
     assert cli.main(["local", "install"]) == 0
     assert ask.call_count == 2
     install.assert_called_once_with(managed, {})
-    download.assert_called_once_with(managed, "parakeet", {})
+    download.assert_called_once_with(managed, "parakeet", {}, "auto")
     setup.assert_called_once_with(managed, 8001)
     assert check.call_args.args[2] == ["parakeet"]
     cfg = config.load_config()
@@ -509,6 +544,22 @@ def test_confirmed_install_only_downloads_selected_model(managed, monkeypatch, c
     assert cfg.get("local", "launch_agent") == local_server.LABEL
     assert cfg.get("local", "server_root") == str(managed)
     assert "recommended" in capsys.readouterr().out
+
+
+def test_install_both_uses_the_mirror_after_fallback(managed, monkeypatch):
+    download = Mock(return_value="modelscope")
+    monkeypatch.setattr(local, "_download_model", download)
+    monkeypatch.setattr(local, "_download_env", Mock(return_value={}))
+    monkeypatch.setattr(local, "_install_packages", Mock())
+    monkeypatch.setattr(local, "_smoke", Mock())
+    monkeypatch.setattr(local_server, "operation", nullcontext)
+    monkeypatch.setattr(local_server, "install", Mock(return_value=nullcontext()))
+
+    assert cli.main(["local", "install", "--yes", "--model", "both"]) == 0
+    assert [call.args for call in download.call_args_list] == [
+        (managed, "qwen3", {}, "auto"),
+        (managed, "parakeet", {}, "modelscope"),
+    ]
 
 
 @requires_launch_agent_lock
