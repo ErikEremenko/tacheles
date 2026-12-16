@@ -148,6 +148,7 @@ export class ManagedLimits {
         expires INTEGER NOT NULL
       )
     `);
+    this.storage.sql.exec('CREATE INDEX IF NOT EXISTS counters_expires ON counters (expires)');
   }
 
   async fetch(request) {

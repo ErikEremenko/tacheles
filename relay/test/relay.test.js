@@ -463,6 +463,23 @@ function managedCall(env, options = {}) {
 }
 
 describe('managed mode', () => {
+  it('uses the expiry index for cleanup on an existing counter table', (t) => {
+    const db = new DatabaseSync(':memory:');
+    t.after(() => db.close());
+    db.exec(`
+      CREATE TABLE counters (key TEXT PRIMARY KEY, used INTEGER NOT NULL, expires INTEGER NOT NULL);
+      INSERT INTO counters VALUES ('expired', 1, 100), ('active', 2, 200);
+    `);
+    const ctx = { storage: { sql: db } };
+    new entrypoint.ManagedLimits(ctx, {});
+    new entrypoint.ManagedLimits(ctx, {});
+    const cleanup = 'DELETE FROM counters WHERE expires <= ?';
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${cleanup}`).all(100);
+    assert.ok(plan.some(({ detail }) => detail.includes('USING INDEX counters_expires')));
+    assert.equal(db.prepare(cleanup).run(100).changes, 1);
+    assert.deepEqual(db.prepare('SELECT key FROM counters').all().map(({ key }) => key), ['active']);
+  });
+
   it('uses the owner key on both v2 endpoints and never forwards caller credentials', async (t) => {
     const env = await managedEnv(t);
     const logs = t.mock.method(console, 'log', () => {});
