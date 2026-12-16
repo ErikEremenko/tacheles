@@ -413,14 +413,14 @@ def _install(args, cfg: Config, root: Path, path: Path) -> int:
 
 
 def _uninstall(root: Path, yes: bool) -> int:
-    if local_server.installed_port(root) is None and local_server.job_state()[0]:
+    if local_server.installed_port(root, allow_legacy=True) is None and local_server.job_state()[0]:
         raise LocalError("Could not verify the install root of the loaded mlx-audio LaunchAgent.")
     models = root / "models"
     remove_models = models.exists() and (
         yes or _ask(f"Also delete the downloaded models in {models}? [y/N] ") in {"y", "yes"}
     )
     local_server.uninstall()
-    for folder in ("venv", "python", "hub", "logs"):
+    for folder in ("venv", "python", "hub", "logs", "tmp"):
         target = root / folder
         if target.exists():
             shutil.rmtree(target)

@@ -1,8 +1,11 @@
+import asyncio
 import plistlib
+import stat
 import sys
 from contextlib import nullcontext
 from pathlib import Path
-from unittest.mock import Mock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -61,17 +64,42 @@ def test_confirmation_precedes_install(managed, monkeypatch, answer):
 def test_server_plist_is_loopback_only(managed):
     plist = plistlib.loads(plistlib.dumps(local_server.plist(managed, 8001)))
     args = plist["ProgramArguments"]
-    assert args[:3] == [str(managed / "venv/bin/python"), "-m", "mlx_audio.server"]
+    assert args[:2] == [str(managed / "venv/bin/python"), "-c"]
     assert args[args.index("--host") + 1] == "127.0.0.1"
     assert args[args.index("--port") + 1] == "8001"
     assert plist["RunAtLoad"] and plist["KeepAlive"]
+    assert plist["Umask"] == 0o077
     assert plist["EnvironmentVariables"]["HF_HUB_OFFLINE"] == "1"
+    assert plist["EnvironmentVariables"]["TMPDIR"] == str(managed / "tmp")
     assert plist["EnvironmentVariables"]["MLX_AUDIO_ALLOWED_ORIGINS"] == "http://127.0.0.1:8001"
     for key in ("StandardOutPath", "StandardErrorPath"):
         assert Path(plist[key]).is_relative_to(managed)
 
 
-@pytest.mark.parametrize("permissive", [False, True])
+@pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX directory modes")
+@pytest.mark.parametrize("existing", [False, True])
+def test_install_makes_the_temporary_directory_private_before_start(managed, monkeypatch, existing):
+    tmp = managed / "tmp"
+    managed.mkdir(parents=True)
+    if existing:
+        tmp.mkdir()
+        tmp.chmod(0o755)
+    monkeypatch.setattr(local_server, "job_state", lambda: (False, None))
+    monkeypatch.setattr(local_server, "_verify_origins", Mock())
+
+    def start(port):
+        job = plistlib.loads(local_server.plist_path().read_bytes())
+        assert port == 8001
+        assert job["EnvironmentVariables"]["TMPDIR"] == str(tmp)
+        assert stat.S_IMODE(tmp.stat().st_mode) == 0o700
+        return 123
+
+    monkeypatch.setattr(local_server, "start", Mock(side_effect=start))
+    with local_server.install(managed, 8001):
+        local_server.start.assert_called_once_with(8001)
+
+
+@pytest.mark.parametrize("permissive", [None, "OPTIONS", "POST"])
 def test_origin_check_probes_the_running_app(monkeypatch, permissive):
     allowed_origin = "http://127.0.0.1:8001"
     peer = ("127.0.0.1", 49152)
@@ -82,13 +110,18 @@ def test_origin_check_probes_the_running_app(monkeypatch, permissive):
     monkeypatch.setattr(local_server.http.client, "HTTPConnection", Mock(return_value=conn))
 
     def request(method, path, headers):
-        assert method == "OPTIONS" and path == "/v1/audio/transcriptions"
-        assert headers["Access-Control-Request-Method"] == "POST"
+        assert path == "/v1/audio/transcriptions"
         assert verify.call_count == conn.request.call_count
         origin = headers["Origin"]
-        allowed = origin == allowed_origin or permissive
-        conn.getresponse.return_value.status = 200 if allowed else 400
-        conn.getresponse.return_value.getheader.return_value = origin if allowed else None
+        if method == "OPTIONS":
+            assert headers["Access-Control-Request-Method"] == "POST"
+            allowed = origin == allowed_origin or permissive == method
+            conn.getresponse.return_value.status = 200 if allowed else 400
+            conn.getresponse.return_value.getheader.return_value = origin if allowed else None
+        else:
+            assert method == "POST" and headers == {"Origin": "https://example.invalid"}
+            conn.getresponse.return_value.status = 422 if permissive == method else 403
+            conn.getresponse.return_value.getheader.return_value = None
 
     conn.request.side_effect = request
     if permissive:
@@ -96,12 +129,61 @@ def test_origin_check_probes_the_running_app(monkeypatch, permissive):
             local_server._verify_origins(8001, 123)
     else:
         local_server._verify_origins(8001, 123)
-    assert [call.kwargs["headers"]["Origin"] for call in conn.request.call_args_list] == [
-        allowed_origin,
-        "https://example.invalid",
-    ]
-    assert verify.call_count == conn.close.call_count == 2
+    expected = [("OPTIONS", allowed_origin), ("OPTIONS", "https://example.invalid")]
+    if permissive != "OPTIONS":
+        expected.append(("POST", "https://example.invalid"))
+    assert [
+        (call.args[0], call.kwargs["headers"]["Origin"]) for call in conn.request.call_args_list
+    ] == expected
+    assert verify.call_count == conn.close.call_count == len(expected)
     verify.assert_called_with(123, 8001, peer)
+
+
+@pytest.mark.parametrize(
+    ("kind", "host", "extra_headers", "allowed"),
+    [
+        ("http", b"127.0.0.1:8001", [], True),
+        ("http", b"127.0.0.1:8001", [(b"origin", b"http://127.0.0.1:8001")], True),
+        ("http", b"127.0.0.1:8001", [(b"origin", b"https://example.invalid")], False),
+        ("http", b"127.0.0.1:8001", [(b"origin", b"null")], False),
+        ("http", b"127.0.0.1:8001", [(b"sec-fetch-site", b"cross-site")], False),
+        ("http", b"example.invalid:8001", [], False),
+        ("websocket", b"127.0.0.1:8001", [(b"origin", b"https://example.invalid")], False),
+    ],
+)
+def test_launch_agent_rejects_untrusted_requests_before_mlx_audio(
+    managed, monkeypatch, kind, host, extra_headers, allowed
+):
+    server = Mock()
+    monkeypatch.setitem(sys.modules, "mlx_audio", SimpleNamespace(server=server))
+    plist = local_server.plist(managed, 8001)
+    monkeypatch.setenv(
+        "MLX_AUDIO_ALLOWED_ORIGINS", plist["EnvironmentVariables"]["MLX_AUDIO_ALLOWED_ORIGINS"]
+    )
+    exec(plist["ProgramArguments"][2], {})
+    assert [call[0] for call in server.mock_calls] == ["app.add_middleware", "main"]
+    (guard,) = server.app.add_middleware.call_args.args
+    scope = {
+        "type": kind,
+        "method": "POST",
+        "path": "/v1/audio/transcriptions",
+        "headers": [(b"host", host), *extra_headers],
+    }
+    handler = AsyncMock()
+    receive = AsyncMock()
+    send = AsyncMock()
+    asyncio.run(guard(handler)(scope, receive, send))
+    if allowed:
+        handler.assert_awaited_once_with(scope, receive, send)
+        send.assert_not_awaited()
+    else:
+        handler.assert_not_called()
+        receive.assert_not_called()
+        response = send.await_args_list[0].args[0]
+        if kind == "http":
+            assert response["status"] == 403
+        else:
+            assert response["type"] == "websocket.close"
 
 
 @pytest.mark.parametrize(
@@ -439,19 +521,27 @@ def test_install_rolls_back_server_and_config_on_failure(
 
 
 @pytest.mark.parametrize(("flag", "removed"), [([], False), (["--yes"], True)])
-def test_uninstall_removes_service_and_asks_about_models(managed, monkeypatch, flag, removed):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_uninstall_removes_service_and_asks_about_models(
+    managed, monkeypatch, flag, removed, legacy
+):
     monkeypatch.setattr("builtins.input", Mock(return_value="n"))
-    for name in ("models", "venv", "logs"):
+    for name in ("models", "venv", "logs", "tmp"):
         (managed / name).mkdir(parents=True)
     plist = local_server.plist_path()
     plist.parent.mkdir()
-    plist.write_bytes(plistlib.dumps(local_server.plist(managed, 8001)))
+    job = local_server.plist(managed, 8001)
+    if legacy:
+        job["ProgramArguments"][1:3] = ["-m", "mlx_audio.server"]
+        del job["Umask"], job["EnvironmentVariables"]["TMPDIR"]
+    plist.write_bytes(plistlib.dumps(job))
     stop = Mock()
     monkeypatch.setattr(local_server, "stop", stop)
     assert cli.main(["local", "uninstall", *flag]) == 0
     stop.assert_called_once()
     assert not plist.exists()
     assert not (managed / "venv").exists()
+    assert not (managed / "tmp").exists()
     assert (managed / "models").exists() is not removed
 
 

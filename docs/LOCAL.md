@@ -33,6 +33,9 @@ It checks each selected model with silence and a tone, writes the active model's
 and URL to your settings, and restarts the tacheles background app. Both models support
 inference offline after installation. Dictation audio stays on the Mac.
 
+Rerun `tacheles local install` with your installed model to update an existing managed
+LaunchAgent with private temporary files and request origin checks.
+
 ```bash
 tacheles local status
 tacheles local use parakeet
