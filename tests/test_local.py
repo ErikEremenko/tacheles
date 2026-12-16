@@ -160,7 +160,7 @@ def test_dictation_upload_requires_managed_connection(
     dictation = session.Session(cfg, Mock())
     if listener == "server changing models":
         with (
-            local._operation(root.parent),
+            local_server.operation(),
             pytest.raises(transcribe.TranscribeError, match="Retry once it finishes"),
         ):
             dictation._transcribe(recording, 1, None)
@@ -514,7 +514,13 @@ def test_bench_report_with_mocked_recordings_and_server(
 
     client = SimpleNamespace(audio=SimpleNamespace(transcriptions=SimpleNamespace(create=respond)))
     direct = Mock(side_effect=lambda *args, **kwargs: nullcontext(client))
-    openai = Mock(side_effect=lambda cfg: nullcontext(client))
+
+    def open_reference(cfg):
+        assert local_server.start.call_count == local_server.stop.call_count == 3
+        with local_server.operation(shared=True):
+            return nullcontext(client)
+
+    openai = Mock(side_effect=open_reference)
     monkeypatch.setattr(transcribe, "loopback_client", direct)
     monkeypatch.setattr(transcribe, "_build_client", openai)
 
@@ -573,6 +579,11 @@ def test_bench_runs_synthetic_clips_when_store_is_empty(managed, monkeypatch, ca
     monkeypatch.setattr(local, "installed_models", lambda root: ["qwen3"])
 
     def trial(cfg, root, port, name, clips):
+        with (
+            pytest.raises(local_server.ServerError, match="Retry once it finishes"),
+            local_server.operation(shared=True),
+        ):
+            pytest.fail("the server was available during a benchmark trial")
         assert len(clips) == 3 and all(clip.synthetic for clip in clips)
         return local_bench.Trial([local_bench.Output(seconds=s) for s in (1, 2, 3)], peak_kib=1024)
 

@@ -283,7 +283,8 @@ def report(
     return "\n".join(lines) + "\n"
 
 
-def run(args, cfg: Config, root: Path, port: int, installed: list[str]) -> int:
+def _local_trials(args, cfg: Config, root: Path, port: int, clips: list[Clip]) -> dict[str, Trial]:
+    installed = local.installed_models(root)
     names = list(dict.fromkeys(args.models or installed))
     missing = [name for name in names if name not in installed]
     if not names or missing:
@@ -292,8 +293,29 @@ def run(args, cfg: Config, root: Path, port: int, installed: list[str]) -> int:
         )
         raise local.LocalError(f"{detail} Use tacheles local install to download the models first.")
     local_cfg = replace(cfg, data={**cfg.data, "transcription": {"backend": "local"}})
-    reference_note = "All audio was processed locally."
     was_loaded, _ = local_server.job_state()
+    trials = {}
+    try:
+        for name in names:
+            print(f"Benchmarking {name} on {len(clips)} clips…", flush=True)
+            try:
+                trials[name] = _trial(local_cfg, root, port, name, clips)
+            except local_server.ServerError as exc:
+                print(f"{name}: {exc}")
+                trials[name] = Trial([Output(failed=True) for _ in clips])
+    finally:
+        if was_loaded:
+            # Discard the last benchmark model before normal dictation resumes.
+            local_server.restart(port)
+        else:
+            local_server.stop()
+    return trials
+
+
+def run(args, cfg: Config, root: Path) -> int:
+    identity = local.managed_root(cfg)
+    root = identity or root
+    reference_note = "All audio was processed locally."
     with TemporaryDirectory() as temp:
         clips, skipped, available = _clips(cfg, Path(temp), args.recordings)
         if not available:
@@ -302,21 +324,13 @@ def run(args, cfg: Config, root: Path, port: int, installed: list[str]) -> int:
                 if args.recordings
                 else "Saved recordings skipped (--recordings 0)."
             )
-        trials = {}
-        try:
-            for name in names:
-                print(f"Benchmarking {name} on {len(clips)} clips…", flush=True)
-                try:
-                    trials[name] = _trial(local_cfg, root, port, name, clips)
-                except local_server.ServerError as exc:
-                    print(f"{name}: {exc}")
-                    trials[name] = Trial([Output(failed=True) for _ in clips])
-        finally:
-            if was_loaded:
-                # Discard the last benchmark model before normal dictation resumes.
-                local_server.restart(port)
-            else:
-                local_server.stop()
+        with local_server.operation():
+            port = local._configured_port(cfg, identity)
+            if port is None:
+                raise local.LocalError(
+                    "The mlx-audio server is not installed. Run tacheles local install."
+                )
+            trials = _local_trials(args, cfg, root, port, clips)
         if args.reference == "openai":
             reference = _reference(cfg, clips)
             if reference is None:

@@ -34,6 +34,17 @@ def stop_running() -> None:
 
 
 def run(keep_data: bool = True, dry_run: bool = False) -> int:
+    if dry_run:
+        return _remove(keep_data, dry_run=True)
+    try:
+        with local_server.operation():
+            return _remove(keep_data, dry_run=False)
+    except (OSError, local_server.ServerError) as exc:
+        print(f"  ! {exc}", file=sys.stderr)
+        return 1
+
+
+def _remove(keep_data: bool, dry_run: bool) -> int:
     removed: list[str] = []
     problems: list[str] = []
     verb = "would remove" if dry_run else "removed"

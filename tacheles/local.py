@@ -12,7 +12,6 @@ import sys
 import tempfile
 import time
 import wave
-from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -379,22 +378,6 @@ def _finish_activation(path: Path, name: str, port: int) -> None:
     _restart_app(path)
 
 
-@contextmanager
-def _operation(data: Path, *, shared: bool = False):
-    # Serialize installers and other service changes. Keep this lock outside the
-    # installation directory so uninstall cannot remove the lock of a waiting process.
-    import fcntl
-
-    with (secure_dir(data) / "local.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB if shared else fcntl.LOCK_EX)
-        except BlockingIOError:
-            raise local_server.ServerError(
-                "A tacheles local command is changing the server. Retry once it finishes."
-            ) from None
-        yield
-
-
 def _install(args, cfg: Config, root: Path, path: Path) -> int:
     choice = args.model or (DEFAULT_MODEL if args.yes else None)
     if args.dry_run:
@@ -415,7 +398,7 @@ def _install(args, cfg: Config, root: Path, path: Path) -> int:
         return 1
 
     names = _selection(choice)
-    with _operation(root.parent):
+    with local_server.operation():
         secure_dir(root)
         env = _download_env(cfg, root)
         _install_packages(root, env)
@@ -451,13 +434,7 @@ def _uninstall(root: Path, yes: bool) -> int:
     return 0
 
 
-def _manage(args, cfg: Config, root: Path, path: Path) -> int:
-    action = args.local_command
-    identity = managed_root(cfg)
-    if identity is not None:
-        root = identity
-    if action == "uninstall":
-        return _uninstall(root, args.yes)
+def _configured_port(cfg: Config, identity: Path | None) -> int | None:
     port = local_server.installed_port(identity) if identity else local_server.installed_port()
     if (
         identity
@@ -468,6 +445,16 @@ def _manage(args, cfg: Config, root: Path, path: Path) -> int:
             "The mlx-audio LaunchAgent does not match the saved URL. "
             "Run `tacheles local install` to repair the settings."
         )
+    return port
+
+
+def _manage(args, cfg: Config, root: Path, path: Path) -> int:
+    action = args.local_command
+    identity = managed_root(cfg)
+    root = identity or root
+    if action == "uninstall":
+        return _uninstall(root, args.yes)
+    port = _configured_port(cfg, identity)
     names = installed_models(root)
     if action == "status":
         loaded, pid = local_server.job_state()
@@ -498,19 +485,14 @@ def _manage(args, cfg: Config, root: Path, path: Path) -> int:
         local_server.start(port)
         print(f"Local server ready at {local_server.base_url(port)}.")
         return 0
-    if action == "use":
-        if args.model not in names:
-            raise LocalError(
-                f"{args.model} is not installed. Run tacheles local install --model {args.model}."
-            )
-        local_server.restart(port)
-        _save_activation(root, path, args.model, port)
-        _finish_activation(path, args.model, port)
-        return 0
-
-    from . import local_bench
-
-    return local_bench.run(args, cfg, root, port, names)
+    if args.model not in names:
+        raise LocalError(
+            f"{args.model} is not installed. Run tacheles local install --model {args.model}."
+        )
+    local_server.restart(port)
+    _save_activation(root, path, args.model, port)
+    _finish_activation(path, args.model, port)
+    return 0
 
 
 def command(args, cfg: Config) -> int:
@@ -524,7 +506,11 @@ def command(args, cfg: Config) -> int:
             return _install(args, cfg, root, path)
         if args.local_command == "status":
             return _manage(args, cfg, root, path)
-        with _operation(root.parent):
+        if args.local_command == "bench":
+            from . import local_bench
+
+            return local_bench.run(args, cfg, root)
+        with local_server.operation():
             return _manage(args, cfg, root, path)
     except (LocalError, local_server.ServerError) as exc:
         print(f"tacheles local: {exc}", file=sys.stderr)

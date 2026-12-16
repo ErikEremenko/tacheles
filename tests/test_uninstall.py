@@ -197,6 +197,40 @@ def test_macos_uninstall_removes_mlx_agent_before_app_data(
     assert runtime.exists() is keep_data
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the macOS half")
+def test_macos_uninstall_refuses_during_local_install_with_different_data_home(
+    tmp_path, monkeypatch, on_macos, capsys
+):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    from tacheles import local
+    from tacheles.macos import local_server, uninstall
+
+    monkeypatch.setattr("pathlib.Path.home", staticmethod(lambda: tmp_path))
+    monkeypatch.setattr(local, "supported", lambda: True)
+    monkeypatch.setattr(local, "_install_packages", Mock())
+    monkeypatch.setattr(local, "_smoke", Mock())
+    monkeypatch.setattr(local, "_finish_activation", Mock())
+    monkeypatch.setattr(local_server, "choose_port", lambda: 8001)
+    monkeypatch.setattr(local_server, "install", Mock(return_value=nullcontext()))
+    stop = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(uninstall, "stop_running", stop)
+
+    def download(root, name, env):
+        assert not local_server.plist_path().exists()
+        with monkeypatch.context() as settings:
+            settings.setenv("XDG_DATA_HOME", str(tmp_path / "other-share"))
+            assert cli.main(["uninstall", "--all"]) == 1
+        assert "Retry once it finishes" in capsys.readouterr().err
+        stop.assert_not_called()
+
+    monkeypatch.setattr(local, "_download_model", Mock(side_effect=download))
+    assert cli.main(["local", "install", "--yes"]) == 0
+    local._download_model.assert_called_once()
+    local_server.install.assert_called_once()
+
+
 def test_load_config_still_works_after_all_this():
     assert load_config() is not None
 

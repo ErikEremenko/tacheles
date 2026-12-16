@@ -28,6 +28,27 @@ def plist_path() -> Path:
     return launchd.plist_path().with_name(f"{LABEL}.plist")
 
 
+@contextmanager
+def operation(*, shared: bool = False):
+    try:
+        import fcntl
+    except ImportError:
+        raise ServerError("The tacheles mlx-audio LaunchAgent requires macOS.") from None
+
+    # Lock the per-user LaunchAgent across data directories. Uninstall leaves the inode in place.
+    path = plist_path().with_suffix(".lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as lock:
+        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+        try:
+            fcntl.flock(lock, mode | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ServerError(
+                "A tacheles local command is changing the server. Retry once it finishes."
+            ) from None
+        yield
+
+
 def python(root: Path) -> Path:
     return root / "venv" / "bin" / "python"
 

@@ -420,7 +420,6 @@ def _managed_transport(root: Path, base_url: str, guard_operations: bool):
         import httpcore
         import httpx
 
-    from .local import _operation, supported
     from .macos import local_server
 
     class ManagedBackend(httpcore.SyncBackend):
@@ -451,11 +450,7 @@ def _managed_transport(root: Path, base_url: str, guard_operations: bool):
                 )
             # Normal dictation must not load a model while a local command is
             # switching models or benchmarking. Those commands own the lock already.
-            with (
-                _operation(root.parent, shared=True)
-                if guard_operations and supported()
-                else nullcontext()
-            ):
+            with local_server.operation(shared=True) if guard_operations else nullcontext():
                 response = self.pool.request(
                     request.method,
                     str(request.url),
