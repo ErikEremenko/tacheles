@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import pytest
 
-from tacheles import network
+from tacheles import cli, network
 from tacheles.config import Config
 
 SECRET = "relay-token-that-must-never-be-printed"
@@ -52,6 +52,30 @@ def test_a_token_in_the_environment_is_not_printed_either(monkeypatch):
     monkeypatch.setenv("TACHELES_RELAY_TOKEN", SECRET)
     text = guide(cfg(net={}, openai={"base_url": "https://r.example/v1"}))
     assert SECRET not in text
+
+
+def test_environment_endpoint_credentials_are_omitted_from_both_guides(
+    monkeypatch, tmp_path, capsys
+):
+    endpoint = "https://[2001:db8::1]:8443"
+    monkeypatch.setenv(
+        "OPENAI_BASE_URL",
+        "https://mock-user:mock-password@[2001:db8::1]:8443/mock-path?key=mock-query#mock-fragment",
+    )
+    guide_file = tmp_path / "network-setup.txt"
+    monkeypatch.setattr(network, "guide_path", lambda _: guide_file)
+    monkeypatch.setattr(network, "open_with_text_handler", lambda _: None)
+    monkeypatch.setattr(network, "relay_token_from_keyring", lambda: None)
+    monkeypatch.delenv("TACHELES_RELAY_TOKEN", raising=False)
+
+    assert cli.main(["network", "--guide"]) == 0
+    terminal = capsys.readouterr().out
+    assert cli.main(["network", "--guide", "--show"]) == 0
+
+    for output in (terminal, guide_file.read_text(encoding="utf-8")):
+        assert f"now: {endpoint} (no token stored)" in output
+        for component in ("mock-user", "mock-password", "mock-path", "mock-query", "mock-fragment"):
+            assert component not in output
 
 
 def test_no_token_says_so_plainly(monkeypatch):
@@ -103,6 +127,20 @@ def test_a_configured_proxy_is_shown_with_where_it_came_from():
     text = guide(cfg(net={"proxy": "http://proxy.corp:8080"}))
     assert "http://proxy.corp:8080" in text
     assert "[network] proxy" in text
+
+
+@pytest.mark.parametrize("port", ["not-a-port", "65536"])
+def test_an_invalid_proxy_port_does_not_break_the_guide(port, monkeypatch, capsys):
+    proxy = f"https://relay.example.com:{port}"
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://relay.example.com:8443/v1")
+    assert cli.main(["network", "--set-proxy", proxy]) == 0
+    capsys.readouterr()
+
+    assert cli.main(["network", "--guide"]) == 0
+    out = capsys.readouterr().out
+    assert f"now: {proxy} (from [network] proxy)" in out
+    assert "possible misconfiguration" not in out
+    assert "now: https://relay.example.com:8443 (" in out
 
 
 def test_a_proxy_from_the_environment_is_shown_as_such(monkeypatch):

@@ -292,7 +292,7 @@ def _client_identity(cfg: Config) -> tuple:
     return (
         local_backend,
         managed,
-        str(cfg.openai.get("base_url") or ""),
+        network.openai_base_url(cfg),
         str(local.get("base_url") or ""),
         float(cfg.openai.get("timeout", 120)),
         float(local.get("timeout", 300)),
@@ -387,10 +387,18 @@ def _build_client(cfg: Config):
 
 
 def list_available_models(client) -> list[str]:
+    from openai import APIConnectionError
+
     try:
         return sorted(m.id for m in client.models.list())
-    except Exception as exc:  # noqa: BLE001 - surfaced to the user, never fatal
+    except APIConnectionError as exc:
+        host = exc.request.url.host
+        if host and host != network.OPENAI_HOST:
+            raise TranscribeError(_connection_message(host)) from exc
         raise TranscribeError(f"Could not list models: {exc}") from exc
+    except Exception as exc:  # noqa: BLE001 - surfaced to the user, never fatal
+        detail = network.redact_request_values(str(exc), getattr(exc, "request", None), client)
+        raise TranscribeError(f"Could not list models: {detail}") from exc
 
 
 def transcription_models(client) -> list[str]:
@@ -536,7 +544,14 @@ def transcribe_file(
                 chosen, params, resolved_once = _fall_back(client, cfg, profile, chosen, dropped)
                 last_exc = exc
                 continue
-            raise TranscribeError(f"OpenAI rejected the request: {msg}") from exc
+            if network.using_managed_relay(cfg) and not using_local(cfg):
+                raise TranscribeError(_friendly_error(exc, cfg, client)) from exc
+            detail = network.redact_request_values(
+                msg, exc.request, client, resolved=network.settings(cfg)
+            )
+            host, _ = network.api_host(cfg)
+            endpoint = "OpenAI" if host == network.OPENAI_HOST else host
+            raise TranscribeError(f"{endpoint} rejected the request: {detail}") from exc
         except Exception as exc:  # noqa: BLE001 - normalised for the caller
             # A model this key cannot use is the one failure worth a second attempt: ask which
             # models it can see, pick one, and upload again. Everything else is reported.
@@ -544,7 +559,7 @@ def transcribe_file(
                 chosen, params, resolved_once = _fall_back(client, cfg, profile, chosen, dropped)
                 last_exc = exc
                 continue
-            raise TranscribeError(_friendly_error(exc, cfg)) from exc
+            raise TranscribeError(_friendly_error(exc, cfg, client)) from exc
 
         text = (getattr(resp, "text", None) or "").strip()
         return TranscriptResult(
@@ -557,7 +572,10 @@ def transcribe_file(
             dropped_params=tuple(dropped),
         )
 
-    raise TranscribeError(f"Transcription failed after dropping {dropped}: {last_exc}")
+    detail = network.redact_request_values(
+        str(last_exc), getattr(last_exc, "request", None), client, resolved=network.settings(cfg)
+    )
+    raise TranscribeError(f"Transcription failed after dropping {dropped}: {detail}")
 
 
 def _fall_back(client, cfg: Config, profile: Profile, refused: str, dropped: list[str]):
@@ -572,13 +590,19 @@ def _fall_back(client, cfg: Config, profile: Profile, refused: str, dropped: lis
     return chosen, params, True
 
 
-def _friendly_error(exc: Exception, cfg: Config) -> str:
+def _connection_message(host: str) -> str:
+    return f"Could not reach {host} — check your network."
+
+
+def _friendly_error(exc: Exception, cfg: Config, client) -> str:
     import openai
 
-    if network.using_managed_relay(cfg) and isinstance(
-        exc, (openai.AuthenticationError, openai.PermissionDeniedError, openai.RateLimitError)
+    if (
+        network.using_managed_relay(cfg)
+        and not using_local(cfg)
+        and (detail := network.http_error(exc, cfg, client))
     ):
-        return str(exc)
+        return detail
     if isinstance(exc, openai.AuthenticationError):
         return "OpenAI rejected the API key. Check `tacheles auth status`."
     if isinstance(exc, openai.PermissionDeniedError):
@@ -586,10 +610,12 @@ def _friendly_error(exc: Exception, cfg: Config) -> str:
     if isinstance(exc, openai.RateLimitError):
         return "Rate limited or out of credit — check your OpenAI billing."
     if isinstance(exc, openai.APIConnectionError):
-        return "Could not reach api.openai.com — check your network."
-    if isinstance(exc, openai.APITimeoutError):
-        return "OpenAI timed out. Try a shorter recording or raise openai.timeout."
-    return f"{type(exc).__name__}: {exc}"
+        host, _ = network.api_host(cfg)
+        return _connection_message(host)
+    detail = network.redact_request_values(
+        str(exc), getattr(exc, "request", None), client, resolved=network.settings(cfg)
+    )
+    return f"{type(exc).__name__}: {detail}"
 
 
 # --------------------------------------------------------------------------- post-processing

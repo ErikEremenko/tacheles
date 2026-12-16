@@ -310,17 +310,101 @@ def test_network_checks_managed_models(managed_cfg, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize(
-    ("error", "advice"),
+    ("status", "error_type", "message", "headers", "origin", "advice"),
     [
-        ("401 Unknown relay token", "--set-relay-token"),
-        ("403 This relay token is not enabled for managed mode.", "managed token"),
-        ("503 This relay has no managed key.", "relay operator"),
-        ("401 OpenAI rejected the managed key.", "relay operator"),
-        ("429 This relay has used its daily allowance.", "allowance"),
+        (401, "relay_error", "Unknown relay token.", {}, "your relay", "--set-relay-token"),
+        (
+            403,
+            "relay_error",
+            "This relay token is not enabled for managed mode.",
+            {},
+            "your relay",
+            "managed token",
+        ),
+        (
+            503,
+            "relay_error",
+            "This relay has no managed key.",
+            {},
+            "your relay",
+            "check its configuration",
+        ),
+        (
+            401,
+            "relay_error",
+            "OpenAI rejected the managed key.",
+            {},
+            "your relay",
+            "check the owner's OpenAI key",
+        ),
+        (
+            429,
+            "relay_error",
+            "This relay has used its daily allowance.",
+            {},
+            "your relay",
+            "request allowance to reset",
+        ),
+        (
+            429,
+            "rate_limit_error",
+            "Rate limited.",
+            {"openai-version": "fixture"},
+            "OpenAI",
+            "check the owner's OpenAI key and limits",
+        ),
+        (401, "invalid_request_error", "Unknown relay token.", {}, "something between", ""),
+        (
+            429,
+            "rate_limit_error",
+            "Rate limited.",
+            {"x-request-id": "unverified"},
+            "something between",
+            "",
+        ),
     ],
 )
-def test_network_explains_managed_errors(managed_cfg, error, advice):
-    assert advice in network.diagnose(Exception(error), managed_cfg)
+def test_managed_error_origin_and_advice_use_response_evidence(
+    managed_cfg, monkeypatch, capsys, tmp_path, status, error_type, message, headers, origin, advice
+):
+    import httpx2 as httpx
+
+    def reject(request):
+        assert request.url.path.startswith("/v2/")
+        token = request.headers[network.RELAY_HEADER]
+        return httpx.Response(
+            status,
+            headers=headers,
+            json={"error": {"type": error_type, "message": f"{message} Echoed {token}."}},
+        )
+
+    managed_cfg.openai["max_retries"] = 0
+    monkeypatch.setattr(cli, "load_config", lambda *args: managed_cfg)
+    monkeypatch.setattr(network, "resolve_host", lambda host: (True, "fixture"))
+    monkeypatch.setattr(network, "connect", lambda host, port: (True, "fixture"))
+    monkeypatch.setattr(
+        network,
+        "http_client",
+        lambda cfg, timeout: httpx.Client(transport=httpx.MockTransport(reject)),
+    )
+    assert cli.main(["network"]) == 1
+    network_output = capsys.readouterr().out
+    lines, problems, _ = desktop_doctor.transcription_section(managed_cfg, "")
+    assert problems == 1
+    path = tmp_path / "audio.wav"
+    path.write_bytes(b"fixture")
+    client = transcribe.get_client(managed_cfg)
+    with pytest.raises(transcribe.TranscribeError) as failed:
+        transcribe.transcribe_file(client, path, managed_cfg, transcribe.Profile(name="test"))
+
+    for output in (network_output, "\n".join(lines), str(failed.value)):
+        assert f"HTTP {status}" in output and origin in output
+        assert "Echoed ***." in output and "fixture-access" not in output
+        if advice:
+            assert advice in output
+        else:
+            assert "relay operator" not in output
+            assert "from OpenAI" not in output and "from your relay" not in output
 
 
 def test_setup_does_not_prompt_or_verify_a_personal_key(managed_cfg, monkeypatch, capsys):

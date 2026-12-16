@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from .. import correct, history, network, timing, transcribe
 from ..config import Config, config_path, list_profiles, resolve_profile
-from ..doctor import BAD, OK, WARN, _line, _probe_local
+from ..doctor import BAD, OK, WARN, _api_failure_lines, _line, _probe_local
 
 Section = tuple[list[str], int, int]
 
@@ -110,7 +110,9 @@ def transcription_section(cfg: Config, key: str) -> Section:
             problems += 1
             out.append(_line(BAD, "server unreachable", why))
     elif key or network.using_managed_relay(cfg):
-        out.append(_line(OK, "OpenAI", "audio is uploaded to api.openai.com"))
+        endpoint, _ = network.api_host(cfg)
+        out.append(_line(OK, "OpenAI", f"audio is uploaded to {endpoint}"))
+        client = None
         try:
             client = transcribe.get_client(cfg)
             available = transcribe.list_available_models(client)
@@ -118,13 +120,11 @@ def transcription_section(cfg: Config, key: str) -> Section:
             chosen = transcribe.choose_model(
                 available, cfg.openai.get("model"), list(cfg.openai.get("fallback_models", []))
             )
-            endpoint = "managed relay" if network.using_managed_relay(cfg) else "api.openai.com"
             out.append(_line(OK, f"{endpoint} reachable", f"will use {chosen}"))
             out.append(_line(OK, f"{len(models)} transcription models visible"))
         except Exception as exc:  # noqa: BLE001
             problems += 1
-            out.append(_line(BAD, "could not reach the API", str(exc)[:120]))
-            out.append(_line(BAD, "next step", network.diagnose(exc, cfg)))
+            out.extend(_api_failure_lines(cfg, exc, client))
     else:
         warnings += 1
         out.append(_line(WARN, "skipped", "no API key to check with"))

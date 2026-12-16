@@ -1,3 +1,9 @@
+from types import SimpleNamespace
+
+import httpx2
+import openai
+import pytest
+
 from tacheles import config, transcribe
 
 
@@ -7,6 +13,34 @@ def _keyring_label() -> str:
 
     credentials = host.module("credentials")
     return credentials.LABEL if credentials is not None else "gnome-keyring"
+
+
+@pytest.mark.parametrize(
+    ("base_url", "endpoint", "error"),
+    [
+        ("", "api.openai.com", openai.APIConnectionError),
+        ("https://relay.example.com/v1", "relay.example.com", openai.APIConnectionError),
+        ("https://custom.example.com/v1", "custom.example.com", openai.APITimeoutError),
+        (
+            "https://api.openai.com.relay.example.com/v1",
+            "api.openai.com.relay.example.com",
+            openai.APIConnectionError,
+        ),
+    ],
+)
+def test_dictation_connection_error_names_the_endpoint(tmp_path, base_url, endpoint, error):
+    cfg = config.load_config()
+    cfg.openai["base_url"] = base_url
+    wav = tmp_path / "recording.wav"
+    wav.write_bytes(b"audio")
+
+    def offline(**_):
+        raise error(request=httpx2.Request("POST", base_url or "https://api.openai.com"))
+
+    client = SimpleNamespace(audio=SimpleNamespace(transcriptions=SimpleNamespace(create=offline)))
+    with pytest.raises(transcribe.TranscribeError) as failed:
+        transcribe.transcribe_file(client, wav, cfg, _profile())
+    assert str(failed.value) == f"Could not reach {endpoint} — check your network."
 
 
 def _profile(**kw):
