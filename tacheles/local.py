@@ -283,13 +283,7 @@ def _download_env(cfg: Config, root: Path) -> dict[str, str]:
         env.update(http_proxy=env["https_proxy"], HTTP_PROXY=env["https_proxy"])
     if "SSL_CERT_FILE" in env:
         env["PIP_CERT"] = env["SSL_CERT_FILE"]
-    # Xet has its own HTTP stack. Use the Hub library's HTTPS downloads and TLS settings.
     env.update(
-        HF_HOME=str(root / "hub"),
-        HF_HUB_CACHE=str(root / "hub" / "hub"),
-        HF_HUB_DISABLE_XET="1",
-        HF_HUB_DISABLE_TELEMETRY="1",
-        HF_HUB_OFFLINE="0",
         UV_PYTHON_INSTALL_DIR=str(root / "python"),
         UV_NO_CACHE="1",
         PIP_NO_CACHE_DIR="1",
@@ -385,64 +379,11 @@ def _model_failure(source: str, *, connection: bool, detail: str = "") -> LocalE
     )
 
 
-# The Hub runs in the dedicated venv and may return an existing local_dir when
-# the endpoint is unreachable. Fetch missing pins explicitly to surface that error.
-_HUB_DOWNLOAD = """\
-import sys
-from contextlib import suppress
-from importlib import import_module
-from pathlib import Path
-from huggingface_hub import hf_hub_download, snapshot_download
-
-connection_errors = ()
-status_errors = ()
-# Hub 1.x has shipped with both HTTPX implementations.
-for module in ("httpx", "httpx2"):
-    with suppress(ImportError):
-        http = import_module(module)
-        connection_errors += (http.NetworkError, http.ProxyError, http.TimeoutException,
-                              http.RemoteProtocolError)
-        status_errors += (http.HTTPStatusError,)
-
-endpoint, repo, revision, staging, *files = sys.argv[1:]
-options = dict(revision=revision, local_dir=staging, endpoint=endpoint, token=False)
-try:
-    snapshot_download(repo, **options)
-    for file in files:
-        if not (Path(staging) / file).is_file():
-            hf_hub_download(repo, file, **options)
-except Exception as error:
-    # The Hub can wrap transport errors when an expected file is absent from the cache.
-    while error is not None:
-        if isinstance(error, connection_errors):
-            sys.exit(10)
-        if isinstance(error, status_errors):
-            status = error.response.status_code
-            sys.exit(10 if status == 403 or 500 <= status < 600 else 1)
-        error = error.__cause__
-    sys.exit(1)
-"""
-
-
-def _download_huggingface(root: Path, model: Model, staging: Path, env: dict[str, str]) -> None:
-    result = subprocess.run(
-        [
-            str(local_server.python(root)),
-            "-c",
-            _HUB_DOWNLOAD,
-            f"https://{SOURCE_HOSTS['huggingface']}",
-            model.repo,
-            model.revision,
-            str(staging),
-            *model.files,
-        ],
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
+def _huggingface_url(model: Model, path: str) -> str:
+    return (
+        f"https://{SOURCE_HOSTS['huggingface']}/{quote(model.repo)}"
+        f"/resolve/{quote(model.revision, safe='')}/{quote(path)}"
     )
-    if result.returncode:
-        raise _model_failure("huggingface", connection=result.returncode == 10)
 
 
 def _modelscope_url(model: Model, path: str) -> str:
@@ -450,10 +391,10 @@ def _modelscope_url(model: Model, path: str) -> str:
     return f"https://{SOURCE_HOSTS['modelscope']}/api/v1/models/{quote(model.repo)}/repo?{query}"
 
 
-def _modelscope_file(client, url: str, target: Path, pin: ModelFile) -> None:
+def _download_file(client, url: str, target: Path, pin: ModelFile, source: str) -> None:
     if target.is_file():
         return
-    partial = target.parent / ".cache" / "modelscope" / target.name
+    partial = target.parent / ".cache" / source / target.name
     size = partial.stat().st_size if partial.is_file() else 0
     while size < pin.size:
         partial.parent.mkdir(parents=True, exist_ok=True)
@@ -469,7 +410,9 @@ def _modelscope_file(client, url: str, target: Path, pin: ModelFile) -> None:
                 if size:
                     size = 0
                     continue
-                raise LocalError(f"ModelScope returned an unexpected byte range for {target.name}.")
+                raise LocalError(
+                    f"{SOURCE_HOSTS[source]} returned an unexpected byte range for {target.name}."
+                )
             with partial.open("ab" if size else "wb") as stream:
                 for chunk in response.iter_raw():
                     size += len(chunk)
@@ -479,21 +422,23 @@ def _modelscope_file(client, url: str, target: Path, pin: ModelFile) -> None:
         break
     if size != pin.size:
         partial.unlink(missing_ok=True)
-        raise LocalError(f"ModelScope returned a size mismatch for {target.name}.")
+        raise LocalError(f"{SOURCE_HOSTS[source]} returned a size mismatch for {target.name}.")
     partial.replace(target)
 
 
-def _download_modelscope(model: Model, staging: Path, env: dict[str, str]) -> None:
+def _download_snapshot(model: Model, staging: Path, env: dict[str, str], source: str) -> None:
+    host = SOURCE_HOSTS[source]
+    file_url = _huggingface_url if source == "huggingface" else _modelscope_url
     try:
         import httpx2
     except ImportError:
         raise LocalError(
-            "ModelScope downloads require HTTPX2. Reinstall tacheles and try again."
+            "Model downloads require HTTPX2. Reinstall tacheles and try again."
         ) from None
 
     def require_https(request: httpx2.Request) -> None:
         if request.url.scheme != "https":
-            raise LocalError("ModelScope redirected a model file download away from HTTPS.")
+            raise LocalError(f"{host} redirected a model file download away from HTTPS.")
 
     bundle = next((env[key] for key in network.CA_VARS if env.get(key)), None)
     try:
@@ -505,7 +450,7 @@ def _download_modelscope(model: Model, staging: Path, env: dict[str, str]) -> No
         try:
             os.environ.update({key: env[key] for key in previous})
             client = httpx2.Client(
-                timeout=30,
+                timeout=httpx2.Timeout(60, connect=15),
                 trust_env=True,
                 follow_redirects=True,
                 event_hooks={"request": [require_https]},
@@ -520,25 +465,25 @@ def _download_modelscope(model: Model, staging: Path, env: dict[str, str]) -> No
                     os.environ[key] = value
         with client:
             for path, pin in model.files.items():
-                _modelscope_file(client, _modelscope_url(model, path), staging / path, pin)
+                _download_file(client, file_url(model, path), staging / path, pin, source)
     except ImportError as exc:
         if "socksio" not in str(exc):
             raise
         raise LocalError(
-            "ModelScope requires the optional socksio package to use a SOCKS proxy. "
+            f"{host} requires the optional socksio package to use a SOCKS proxy. "
             "Install socksio in the Python environment that runs tacheles and try again."
         ) from None
     except httpx2.HTTPStatusError as exc:
         status = exc.response.status_code
         raise _model_failure(
-            "modelscope",
+            source,
             connection=status == 403 or 500 <= status < 600,
             detail=f" (HTTP {status})",
         ) from None
     except (httpx2.TransportError, ssl.SSLError):
-        raise _model_failure("modelscope", connection=True) from None
+        raise _model_failure(source, connection=True) from None
     except (httpx2.RequestError, httpx2.InvalidURL, ValueError):
-        raise _model_failure("modelscope", connection=False) from None
+        raise _model_failure(source, connection=False) from None
 
 
 def _file_problem(path: Path, pin: ModelFile) -> str | None:
@@ -573,10 +518,7 @@ def _download_model(
     print(f"Downloading {name} ({model.size_gb:.2f} GB)…", flush=True)
     for selected in sources:
         try:
-            if selected == "huggingface":
-                _download_huggingface(root, model, staging, env)
-            else:
-                _download_modelscope(model, staging, env)
+            _download_snapshot(model, staging, env, selected)
             break
         except ModelConnectionError:
             if selected == sources[-1]:

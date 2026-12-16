@@ -595,7 +595,7 @@ def test_install_both_can_change_sources_for_the_second_model(managed, monkeypat
 
     attempts = []
 
-    def download(model, staging, source):
+    def download(model, staging, env, source):
         name, reachable = available[model.repo]
         attempts.append((name, source))
         if source != reachable:
@@ -604,16 +604,7 @@ def test_install_both_can_change_sources_for_the_second_model(managed, monkeypat
         for path, data in files.items():
             (staging / path).write_bytes(data)
 
-    monkeypatch.setattr(
-        local,
-        "_download_huggingface",
-        lambda root, model, staging, env: download(model, staging, "huggingface"),
-    )
-    monkeypatch.setattr(
-        local,
-        "_download_modelscope",
-        lambda model, staging, env: download(model, staging, "modelscope"),
-    )
+    monkeypatch.setattr(local, "_download_snapshot", download)
     monkeypatch.setattr(local, "_download_env", Mock(return_value={}))
     monkeypatch.setattr(local, "_install_packages", Mock())
     monkeypatch.setattr(local, "_smoke", Mock())
@@ -798,8 +789,7 @@ def test_download_environment_honors_network_configuration(managed, tmp_path, mo
     env = local._download_env(cfg, managed)
     assert env["HTTPS_PROXY"] == env["HTTP_PROXY"] == proxy
     assert env["SSL_CERT_FILE"] == env["PIP_CERT"] == str(bundle)
-    assert env["HF_HUB_DISABLE_XET"] == "1"
-    assert Path(env["HF_HOME"]).is_relative_to(managed)
+    assert Path(env["UV_PYTHON_INSTALL_DIR"]).is_relative_to(managed)
 
 
 def test_smoke_checks_use_bundled_silence_and_generated_tone(managed, monkeypatch, capsys):
