@@ -382,11 +382,23 @@ def _download_env(cfg: Config, root: Path) -> dict[str, str]:
     return env
 
 
-def _run(argv: list[str], env: dict[str, str], step: str, *, failure_hint: str = "") -> None:
+def _run(
+    argv: list[str],
+    env: dict[str, str],
+    step: str,
+    *,
+    cwd: Path | None = None,
+    failure_hint: str = "",
+) -> None:
     # Package tooling can include authenticated proxy or index URLs in its output.
     try:
         result = subprocess.run(
-            argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False
+            argv,
+            cwd=cwd,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
         )
     except OSError:
         message = f"{step} failed to start. Check your Python installation."
@@ -597,6 +609,7 @@ def _convert_qwen3(root: Path, source: Path, output: Path, env: dict[str, str]) 
     step = "Converting Qwen3 from ModelScope to 8-bit MLX"
     hint = "Allow enough free memory and disk space for conversion, or use --source huggingface."
     print(f"{step}…", flush=True)
+    offline_env = {**env, "HF_HUB_OFFLINE": "1"}
     _run(
         [
             str(local_server.python(root)),
@@ -605,7 +618,8 @@ def _convert_qwen3(root: Path, source: Path, output: Path, env: dict[str, str]) 
             "--model-domain",
             "stt",
             "--hf-path",
-            str(source),
+            # The pinned converter looks for "tokenizer" in the entire shard path.
+            source.name,
             "--mlx-path",
             str(output),
             "--quantize",
@@ -616,8 +630,9 @@ def _convert_qwen3(root: Path, source: Path, output: Path, env: dict[str, str]) 
             "--q-mode",
             quantization["mode"],
         ],
-        {**env, "HF_HUB_OFFLINE": "1"},
+        offline_env,
         step,
+        cwd=source.parent,
         failure_hint=hint,
     )
     try:
@@ -636,6 +651,18 @@ def _convert_qwen3(root: Path, source: Path, output: Path, env: dict[str, str]) 
             if name not in files
         ):
             raise ValueError("missing or changed supporting file")
+    except (OSError, ValueError, TypeError, KeyError):
+        raise LocalError(f"{step} produced an incomplete or invalid model. {hint}") from None
+
+    guard = resources.files("tacheles").joinpath("data", "verify_qwen3_weights.py")
+    with resources.as_file(guard) as script:
+        _run(
+            [str(local_server.python(root)), str(script), str(source), str(output)],
+            offline_env,
+            "Verifying converted Qwen3 weights",
+            failure_hint="The converted weights could not be verified against the bf16 checkpoint.",
+        )
+    try:
         (output / CONVERSION_MANIFEST).write_text(
             json.dumps({"revision": MODELSCOPE_QWEN3.revision, "files": files}) + "\n",
             encoding="utf-8",

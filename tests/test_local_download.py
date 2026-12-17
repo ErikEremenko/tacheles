@@ -13,6 +13,7 @@ import httpx2
 import pytest
 
 from tacheles import cli, config, local
+from tacheles.data.verify_qwen3_weights import weights_agree
 from tacheles.macos import local_server
 
 
@@ -43,7 +44,7 @@ def snapshot(monkeypatch, tmp_path):
     monkeypatch.setattr(
         local, "MODELSCOPE_QWEN3", replace(local.MODELSCOPE_QWEN3, files=pins(official))
     )
-    root = tmp_path / "local"
+    root = tmp_path / "tokenizer-data" / "local"
     folder = local.model_path(root, "qwen3")
     folder.parent.mkdir(parents=True)
     return SimpleNamespace(
@@ -59,8 +60,21 @@ def snapshot(monkeypatch, tmp_path):
 
 @pytest.fixture
 def converter(snapshot, monkeypatch):
-    def convert(argv, *, env, **kwargs):
-        source = Path(argv[argv.index("--hf-path") + 1])
+    def convert(argv, *, env, cwd, **kwargs):
+        assert env["HF_HUB_OFFLINE"] == "1"
+        if argv[1].endswith("verify_qwen3_weights.py"):
+            assert Path(argv[1]).is_file()
+            source, output = map(Path, argv[2:])
+            assert source.name == "verified" and output.name == "converted"
+            assert source.parent == output.parent
+            assert (source / "model-00001-of-00002.safetensors").is_file()
+            assert (output / "model.safetensors").is_file()
+            assert not (output / local.CONVERSION_MANIFEST).exists()
+            return SimpleNamespace(returncode=0)
+
+        assert "tokenizer" in str(cwd)
+        assert argv[argv.index("--hf-path") + 1] == "verified"
+        source = cwd / "verified"
         output = Path(argv[argv.index("--mlx-path") + 1])
         assert argv == [
             str(local_server.python(snapshot.root)),
@@ -69,7 +83,7 @@ def converter(snapshot, monkeypatch):
             "--model-domain",
             "stt",
             "--hf-path",
-            str(source),
+            "verified",
             "--mlx-path",
             str(output),
             "--quantize",
@@ -80,7 +94,6 @@ def converter(snapshot, monkeypatch):
             "--q-mode",
             "affine",
         ]
-        assert env["HF_HUB_OFFLINE"] == "1"
         assert source.parent == output.parent
         assert {file.name: file.read_bytes() for file in source.iterdir()} == snapshot.official
         output.mkdir()
@@ -97,6 +110,20 @@ def converter(snapshot, monkeypatch):
     run = Mock(side_effect=convert)
     monkeypatch.setattr(local.subprocess, "run", run)
     return run
+
+
+@pytest.mark.parametrize(
+    ("converted", "expected"),
+    [
+        ([0.249, -0.5, 0.756, -0.997], True),
+        ([-0.06, 0.82, -0.41, 0.35], False),
+        ([0.0, 0.0, 0.0, 0.0], False),
+        ([0.25, -0.5, 0.75, float("nan")], False),
+        ([0.25, -0.5, 0.75], False),
+    ],
+)
+def test_converted_weights_agree_within_quantization_tolerance(converted, expected):
+    assert weights_agree([0.25, -0.5, 0.75, -1.0], converted) is expected
 
 
 @pytest.fixture
@@ -207,7 +234,7 @@ def test_download_resumes_a_partial_file(snapshot, mock_downloads, converter, re
     ]
     assert weight_requests == (["bytes=5-", None] if reply == "wrong_206" else ["bytes=5-"])
     assert not partial.exists()
-    assert converter.call_count == (source == "modelscope")
+    assert converter.call_count == (2 if source == "modelscope" else 0)
     installed = snapshot.shared if source == "modelscope" else snapshot.files
     for path, data in installed.items():
         assert (snapshot.folder / path).read_bytes() == data
@@ -265,10 +292,8 @@ def test_modelscope_names_missing_socks_package(snapshot, monkeypatch, clean_pro
     assert not snapshot.folder.exists()
 
 
-@pytest.mark.parametrize("failure", [None, "exit", "incomplete"])
-def test_modelscope_install(
-    snapshot, mock_downloads, converter, tmp_path, monkeypatch, capsys, failure
-):
+@pytest.mark.parametrize("failure", [None, "exit", "incomplete", "weights"])
+def test_modelscope_install(snapshot, mock_downloads, converter, monkeypatch, capsys, failure):
     def respond(request):
         assert request.url.path == "/api/v1/models/Qwen/Qwen3-ASR-1.7B/repo"
         assert request.url.params["Revision"] == "9bc8e030bd3b2aa345dea555a43ca6f2224feac1"
@@ -276,13 +301,23 @@ def test_modelscope_install(
         return httpx2.Response(200, stream=httpx2.ByteStream(snapshot.official[path]))
 
     requests = mock_downloads(respond)
-    if failure:
+    if failure == "weights":
+        convert = converter.side_effect
+
+        def mismatched_weights(argv, **kwargs):
+            result = convert(argv, **kwargs)
+            if argv[1].endswith("verify_qwen3_weights.py"):
+                result.returncode = 1
+            return result
+
+        converter.side_effect = mismatched_weights
+    elif failure:
         converter.side_effect = None
         converter.return_value = SimpleNamespace(returncode=1 if failure == "exit" else 0)
 
     def smoke(root, port, names, cfg):
         assert names == ["qwen3"]
-        converter.assert_called_once()
+        assert converter.call_count == 2
         assert local.installed_models(root) == ["qwen3"]
         assert (snapshot.folder / "model.safetensors").read_bytes() == b"converted MLX weights"
         assert not snapshot.ms_staging.exists()
@@ -292,7 +327,7 @@ def test_modelscope_install(
 
     smoke_check = Mock(side_effect=smoke)
     monkeypatch.setattr(local, "supported", lambda: True)
-    monkeypatch.setattr(local, "data_dir", lambda: tmp_path)
+    monkeypatch.setattr(local, "data_dir", lambda: snapshot.root.parent)
     monkeypatch.setattr(local, "_download_env", Mock(return_value={}))
     monkeypatch.setattr(local, "_install_packages", Mock())
     monkeypatch.setattr(local, "_restart_app", Mock())
@@ -304,7 +339,12 @@ def test_modelscope_install(
 
     if failure:
         assert cli.main(args) == 1
-        assert "Converting Qwen3 from ModelScope to 8-bit MLX" in capsys.readouterr().err
+        step = (
+            "Verifying converted Qwen3 weights"
+            if failure == "weights"
+            else "Converting Qwen3 from ModelScope to 8-bit MLX"
+        )
+        assert step in capsys.readouterr().err
         assert not snapshot.folder.exists()
         assert not list(snapshot.folder.parent.glob("*/converted"))
         smoke_check.assert_not_called()
@@ -312,7 +352,7 @@ def test_modelscope_install(
     else:
         assert cli.main(args) == 0
         assert cli.main(args) == 0
-        converter.assert_called_once()
+        assert converter.call_count == 2
         assert smoke_check.call_count == 2
         saved = config.load_config()
         assert saved.get("local", "model_source") == "auto"
@@ -416,7 +456,7 @@ def test_huggingface_read_timeout_fallback(snapshot, mock_downloads, converter, 
         out = capsys.readouterr().out
         assert "Model download from huggingface.co failed" in out
         assert "Downloaded qwen3 from modelscope.ai" in out
-        converter.assert_called_once()
+        assert converter.call_count == 2
         assert not snapshot.staging.exists()
     else:
         with pytest.raises(
