@@ -15,6 +15,7 @@ import tempfile
 import time
 import wave
 from collections.abc import Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -536,12 +537,25 @@ def _download_model(
             raise LocalError(
                 f"{path} {problem} in the {name} snapshot from {SOURCE_HOSTS[selected]}."
             )
-    cache = staging / ".cache"
-    if cache.exists():
-        shutil.rmtree(cache)
-    if folder.exists():
-        shutil.rmtree(folder)
-    staging.rename(folder)
+    with tempfile.TemporaryDirectory(dir=folder.parent) as temp, ExitStack() as rollback:
+        verified = Path(temp) / "verified"
+        for path in model.files:
+            staged = staging / path
+            target = verified / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            # Older Hub downloads can leave links in staging. Install their verified contents.
+            if staged.is_symlink():
+                shutil.copyfile(staged, target)
+            else:
+                staged.rename(target)
+                rollback.callback(target.rename, staged)
+        if folder.exists():
+            previous = Path(temp) / "previous"
+            folder.rename(previous)
+            rollback.callback(previous.rename, folder)
+        verified.rename(folder)
+        rollback.pop_all()
+    shutil.rmtree(staging)
     print(f"Downloaded {name} from {SOURCE_HOSTS[selected]} ({selected}).")
     return selected
 

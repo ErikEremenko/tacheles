@@ -219,6 +219,22 @@ def test_download_requires_the_preprocessor_file(snapshot, tmp_path, monkeypatch
     assert not snapshot.folder.exists()
 
 
+def test_download_promotes_only_verified_pins(snapshot, tmp_path, mock_downloads):
+    snapshot.folder.mkdir()
+    (snapshot.folder / "model.safetensors").write_bytes(b"corrupt weights")
+    snapshot.staging.mkdir()
+    for path, data in snapshot.files.items():
+        (snapshot.staging / path).write_bytes(data)
+    (snapshot.staging / "unexpected.safetensors").write_bytes(b"unverified weights")
+    requests = mock_downloads(AssertionError("all pinned files are staged"))
+
+    assert local._download_model(tmp_path, "qwen3", {}, "huggingface") == "huggingface"
+
+    requests.assert_not_called()
+    assert {path.name: path.read_bytes() for path in snapshot.folder.iterdir()} == snapshot.files
+    assert not snapshot.staging.exists()
+
+
 @pytest.mark.parametrize("source", ["auto", "huggingface"])
 def test_huggingface_read_timeout_fallback(snapshot, tmp_path, mock_downloads, capsys, source):
     cdn = "cdn.example"
