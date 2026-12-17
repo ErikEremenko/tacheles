@@ -542,6 +542,7 @@ def test_huggingface_read_timeout_fallback(snapshot, mock_downloads, converter, 
             return httpx2.Response(302, headers={"Location": f"https://{cdn}/{weights}"})
         if request.url.host == cdn:
             return httpx2.Response(200, stream=StalledStream())
+        assert not snapshot.staging.exists()
         path = _requested_file(request, "modelscope")
         assert request.url.params["Revision"] == local.MODELSCOPE_QWEN3.revision
         assert "Range" not in request.headers
@@ -564,6 +565,8 @@ def test_huggingface_read_timeout_fallback(snapshot, mock_downloads, converter, 
             local.ModelConnectionError, match=r"huggingface\.co.*--source modelscope"
         ):
             _download_and_promote(snapshot.root, "qwen3", {}, source)
+        partial = snapshot.staging / ".cache" / source / weights
+        assert partial.read_bytes() == snapshot.files[weights][:5]
         assert not snapshot.folder.exists()
     assert [call.args[0].url.host for call in requests.call_args_list] == expected_hosts
 
