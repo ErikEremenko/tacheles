@@ -557,6 +557,31 @@ with local._download_model(root, "qwen3", {}, "modelscope"):
     assert not snapshot.ms_staging.exists()
 
 
+def test_qwen3_discards_alternate_staging_only_after_success(snapshot, mock_downloads):
+    snapshot.ms_staging.mkdir()
+    for path, data in snapshot.official.items():
+        (snapshot.ms_staging / path).write_bytes(data)
+
+    def respond(request):
+        path = _requested_file(request, "huggingface")
+        return httpx2.Response(200, stream=httpx2.ByteStream(snapshot.files[path]))
+
+    mock_downloads(respond)
+    with (
+        pytest.raises(local.LocalError, match="health check failed"),
+        local._download_model(snapshot.root, "qwen3", {}, "huggingface"),
+    ):
+        raise local.LocalError("health check failed")
+
+    for path, data in snapshot.official.items():
+        assert (snapshot.ms_staging / path).read_bytes() == data
+
+    requests = mock_downloads(AssertionError("all pinned files are staged"))
+    _download_and_promote(snapshot.root, "qwen3", {}, "huggingface")
+    requests.assert_not_called()
+    assert not snapshot.ms_staging.exists()
+
+
 @pytest.mark.parametrize("fresh", [True, False])
 def test_activation_records_download_source_only_for_new_snapshots(
     snapshot, mock_downloads, monkeypatch, fresh
@@ -685,7 +710,7 @@ def test_huggingface_read_timeout_fallback(snapshot, mock_downloads, converter, 
             return httpx2.Response(302, headers={"Location": f"https://{cdn}/{weights}"})
         if request.url.host == cdn:
             return httpx2.Response(200, stream=StalledStream())
-        assert not snapshot.staging.exists()
+        assert (snapshot.staging / ".cache" / "huggingface" / weights).is_file()
         path = _requested_file(request, "modelscope")
         assert request.url.params["Revision"] == local.MODELSCOPE_QWEN3.revision
         assert "Range" not in request.headers

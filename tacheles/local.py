@@ -699,13 +699,12 @@ def _download_model(
     else:
         sources = (source,)
     hf_staging = folder.with_name(f".{name}.partial")
+    ms_staging = folder.with_name(f".{name}.modelscope.partial")
     for selected in sources:
         if selected == "modelscope":
-            snapshot = MODELSCOPE_QWEN3
-            staging = folder.with_name(f".{name}.modelscope.partial")
+            snapshot, staging = MODELSCOPE_QWEN3, ms_staging
         else:
-            snapshot = model
-            staging = hf_staging
+            snapshot, staging = model, hf_staging
         print(
             f"Downloading {name} from {SOURCE_HOSTS[selected]} ({snapshot.download_gb:.2f} GB)…",
             flush=True,
@@ -716,8 +715,6 @@ def _download_model(
         except ModelConnectionError:
             if selected == sources[-1]:
                 raise
-            if hf_staging.exists():
-                shutil.rmtree(hf_staging)
             print(
                 f"Model download from {SOURCE_HOSTS[selected]} failed. "
                 f"Falling back to {SOURCE_HOSTS[sources[-1]]}.",
@@ -758,6 +755,10 @@ def _download_model(
         print(f"Downloaded {name} from {SOURCE_HOSTS[selected]} ({selected}).")
         yield candidate
     shutil.rmtree(staging)
+    if name == "qwen3":
+        alternate = hf_staging if selected == "modelscope" else ms_staging
+        if alternate.exists():
+            shutil.rmtree(alternate)
 
 
 def _promote_model(candidate: Path, folder: Path, rollback: ExitStack) -> None:
