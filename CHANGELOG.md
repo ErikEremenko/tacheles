@@ -5,9 +5,11 @@
 ### Added
 
 - `tacheles local install --source auto|huggingface|modelscope` selects the model download host.
-  The default `auto` tries `huggingface.co` and falls back to `modelscope.cn` on connection
-  failures. Set the default with `[local] model_source` or check the hosts with `--dry-run`.
-  Both sources verify the size and pinned SHA-256 of every required model file.
+  The default `auto` tries `huggingface.co` and falls back to `modelscope.ai` on connection
+  failures for Qwen3. ModelScope downloads the official 4.70 GB bf16 Qwen3 checkpoint and
+  converts it to 8-bit MLX on the Mac. Parakeet v3 uses Hugging Face.
+  Set the default with `[local] model_source` or preview the hosts and conversion with
+  `--dry-run`. Both sources verify the size and pinned SHA-256 of every downloaded model file.
 
 ### Fixed
 
