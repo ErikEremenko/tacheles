@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.15 (2026-12-17)
 
 ### Added
 
@@ -11,7 +11,9 @@
 
 ### Fixed
 
-- Local install errors identify the model download host or the mlx-audio package step on PyPI.
+- Local install errors identify the model download host or the mlx-audio package step and its index.
+- Model downloads time out on an unresponsive host (15 s connect, 60 s read), so `auto` falls back
+  instead of hanging; only verified model files are installed.
 
 ## 0.3.14 (2026-12-16)
 
