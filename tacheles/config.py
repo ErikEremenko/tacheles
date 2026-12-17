@@ -81,6 +81,7 @@ DEFAULTS: dict[str, Any] = {
         # defaults to :8080, faster-whisper-server and Speaches to :8000.
         "base_url": "http://127.0.0.1:8080/v1",
         "model": "",  # an unset local model inherits [openai] model for older configs
+        "model_source": "auto",  # auto | huggingface | modelscope for local install
         # Most local servers ignore auth entirely, but the OpenAI SDK insists on something.
         "api_key": "local",
         "timeout": 300.0,

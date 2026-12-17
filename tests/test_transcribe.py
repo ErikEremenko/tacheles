@@ -461,7 +461,7 @@ def test_models_lists_installed_managed_models_before_first_request(monkeypatch,
     for name, model in local.MODELS.items():
         directory = local.model_path(root, name)
         directory.mkdir(parents=True)
-        for file in ("config.json", "model.safetensors", model.tokenizer):
+        for file in model.files:
             (directory / file).touch()
     client = SimpleNamespace(models=SimpleNamespace(list=lambda: []))
     monkeypatch.setattr(transcribe, "get_client", lambda cfg: client)

@@ -1,9 +1,11 @@
 import asyncio
+import hashlib
 import plistlib
 import socket
 import stat
 import sys
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -32,6 +34,9 @@ def managed(monkeypatch, tmp_path):
 
 
 def test_install_plan_does_not_prompt_or_make_changes(managed, monkeypatch, capsys):
+    monkeypatch.setattr(local.shutil, "which", lambda name: None)
+    for key in ("PIP_INDEX_URL", "PIP_PYPI_URL", "PIP_EXTRA_INDEX_URL"):
+        monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr("builtins.input", Mock(side_effect=AssertionError))
     install = Mock(side_effect=AssertionError)
     monkeypatch.setattr(local, "_install_packages", install)
@@ -43,6 +48,10 @@ def test_install_plan_does_not_prompt_or_make_changes(managed, monkeypatch, caps
         "RAM",
         "venv",
         "snapshot",
+        "Model source: auto",
+        "https://huggingface.co",
+        "https://modelscope.cn",
+        "pypi.org (default)",
         "LaunchAgent",
         "8000",
         "tone",
@@ -52,6 +61,63 @@ def test_install_plan_does_not_prompt_or_make_changes(managed, monkeypatch, caps
     install.assert_not_called()
     assert not managed.exists()
     assert not local_server.plist_path().exists()
+
+
+@pytest.mark.parametrize("uv", [False, True])
+def test_install_plan_lists_all_package_index_hosts(managed, monkeypatch, capsys, uv):
+    monkeypatch.setattr(local.shutil, "which", lambda name: "/mock/uv" if uv else None)
+    monkeypatch.delenv("PIP_PYPI_URL", raising=False)
+    monkeypatch.setenv("PIP_INDEX_URL", "https://test-user:test-pass@pip.example/private-path")
+    monkeypatch.setenv(
+        "PIP_EXTRA_INDEX_URL", "https://test-user:test-pass@pip-extra.example https://pip2.example"
+    )
+    monkeypatch.setenv(
+        "UV_INDEX", "mirror=https://test-user:test-pass@uv.example/private-path https://uv2.example"
+    )
+    monkeypatch.setenv("UV_DEFAULT_INDEX", "https://uv-default.example")
+    monkeypatch.setenv("UV_INDEX_URL", "https://uv-legacy.example")
+    monkeypatch.setenv("UV_EXTRA_INDEX_URL", "https://uv-extra.example https://uv2.example")
+    assert cli.main(["local", "install", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    indexes = (
+        "uv-default.example, uv-legacy.example, uv.example, uv2.example, uv-extra.example"
+        if uv
+        else "pip.example, pip-extra.example, pip2.example"
+    )
+    assert f"using {indexes}." in out
+    for private in ("test-user", "test-pass", "private-path"):
+        assert private not in out
+
+
+@pytest.mark.parametrize(
+    ("configured", "flags", "expected", "host"),
+    [
+        ("modelscope", [], "modelscope", "modelscope.cn"),
+        ("modelscope", ["--source", "huggingface"], "huggingface", "huggingface.co"),
+        ("huggingface", ["--source", "modelscope"], "modelscope", "modelscope.cn"),
+    ],
+)
+def test_install_source_config_and_cli_override(
+    managed, capsys, tmp_path, configured, flags, expected, host
+):
+    settings = tmp_path / "source.toml"
+    settings.write_text(f'[local]\nmodel_source = "{configured}"\n')
+    assert cli.main(["--config", str(settings), "local", "install", "--dry-run", *flags]) == 0
+    (line,) = [
+        line for line in capsys.readouterr().out.splitlines() if line.startswith("Model source")
+    ]
+    assert line == f"Model source: {expected} (https://{host})."
+    assert not managed.exists()
+
+
+def test_install_rejects_an_invalid_configured_source(managed, capsys, tmp_path):
+    settings = tmp_path / "source.toml"
+    settings.write_text('[local]\nmodel_source = ["modelscope"]\n')
+    assert cli.main(["--config", str(settings), "local", "install", "--dry-run"]) == 1
+    assert (
+        "[local] model_source must be auto, huggingface, or modelscope" in capsys.readouterr().err
+    )
+    assert not managed.exists()
 
 
 @pytest.mark.parametrize("answer", ["n", "", EOFError()])
@@ -499,7 +565,9 @@ def test_confirmed_install_only_downloads_selected_model(managed, monkeypatch, c
     assert cli.main(["local", "install"]) == 0
     assert ask.call_count == 2
     install.assert_called_once_with(managed, {})
-    download.assert_called_once_with(managed, "parakeet", {})
+    download.assert_called_once_with(
+        managed, "parakeet", {}, "auto", preferred_source="huggingface"
+    )
     setup.assert_called_once_with(managed, 8001)
     assert check.call_args.args[2] == ["parakeet"]
     cfg = config.load_config()
@@ -509,6 +577,46 @@ def test_confirmed_install_only_downloads_selected_model(managed, monkeypatch, c
     assert cfg.get("local", "launch_agent") == local_server.LABEL
     assert cfg.get("local", "server_root") == str(managed)
     assert "recommended" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("first_source", ["modelscope", "huggingface"])
+def test_install_both_can_change_sources_for_the_second_model(managed, monkeypatch, first_source):
+    second_source = "huggingface" if first_source == "modelscope" else "modelscope"
+    files = {"config.json": b"{}"}
+    pins = {
+        path: local.ModelFile(len(data), hashlib.sha256(data).hexdigest())
+        for path, data in files.items()
+    }
+    available = {}
+    for name, source in (("qwen3", first_source), ("parakeet", second_source)):
+        model = local.MODELS[name]
+        available[model.repo] = name, source
+        monkeypatch.setitem(local.MODELS, name, replace(model, files=pins))
+
+    attempts = []
+
+    def download(model, staging, env, source):
+        name, reachable = available[model.repo]
+        attempts.append((name, source))
+        if source != reachable:
+            raise local._model_failure(source, connection=True)
+        staging.mkdir(parents=True)
+        for path, data in files.items():
+            (staging / path).write_bytes(data)
+
+    monkeypatch.setattr(local, "_download_snapshot", download)
+    monkeypatch.setattr(local, "_download_env", Mock(return_value={}))
+    monkeypatch.setattr(local, "_install_packages", Mock())
+    monkeypatch.setattr(local, "_smoke", Mock())
+    monkeypatch.setattr(local_server, "operation", nullcontext)
+    monkeypatch.setattr(local_server, "install", Mock(return_value=nullcontext()))
+
+    assert cli.main(["local", "install", "--yes", "--model", "both"]) == 0
+    qwen3_attempts = [("qwen3", "huggingface")]
+    if first_source == "modelscope":
+        qwen3_attempts.append(("qwen3", "modelscope"))
+    assert attempts == [*qwen3_attempts, ("parakeet", first_source), ("parakeet", second_source)]
+    assert local.installed_models(managed) == ["qwen3", "parakeet"]
 
 
 @requires_launch_agent_lock
@@ -681,8 +789,7 @@ def test_download_environment_honors_network_configuration(managed, tmp_path, mo
     env = local._download_env(cfg, managed)
     assert env["HTTPS_PROXY"] == env["HTTP_PROXY"] == proxy
     assert env["SSL_CERT_FILE"] == env["PIP_CERT"] == str(bundle)
-    assert env["HF_HUB_DISABLE_XET"] == "1"
-    assert Path(env["HF_HOME"]).is_relative_to(managed)
+    assert Path(env["UV_PYTHON_INSTALL_DIR"]).is_relative_to(managed)
 
 
 def test_smoke_checks_use_bundled_silence_and_generated_tone(managed, monkeypatch, capsys):
