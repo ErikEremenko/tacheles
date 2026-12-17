@@ -1,29 +1,102 @@
 import hashlib
+import json
 import os
 import subprocess
 import sys
+from contextlib import nullcontext
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import httpx2
 import pytest
 
-from tacheles import local
+from tacheles import cli, config, local
+from tacheles.macos import local_server
 
 
 @pytest.fixture
 def snapshot(monkeypatch, tmp_path):
-    files = {"model.safetensors": b"model weights", "preprocessor_config.json": b'{"ok": true}'}
-    pins = {
-        path: local.ModelFile(len(data), hashlib.sha256(data).hexdigest())
-        for path, data in files.items()
+    shared = {"preprocessor_config.json": b'{"ok": true}'}
+    files = {
+        "model.safetensors": b"model weights",
+        "config.json": b"{}",
+        "model.safetensors.index.json": b"hf index",
+        **shared,
     }
-    monkeypatch.setitem(local.MODELS, "qwen3", replace(local.MODELS["qwen3"], files=pins))
-    folder = local.model_path(tmp_path, "qwen3")
-    folder.parent.mkdir()
-    staging = folder.with_name(".qwen3.partial")
-    return SimpleNamespace(files=files, folder=folder, staging=staging)
+    official = {
+        "model-00001-of-00002.safetensors": b"official shard 1",
+        "model-00002-of-00002.safetensors": b"official shard 2",
+        "config.json": b'{"model_type":"qwen3_asr"}',
+        "model.safetensors.index.json": b"official index",
+        **shared,
+    }
+
+    def pins(contents):
+        return {
+            path: local.ModelFile(len(data), hashlib.sha256(data).hexdigest())
+            for path, data in contents.items()
+        }
+
+    monkeypatch.setitem(local.MODELS, "qwen3", replace(local.MODELS["qwen3"], files=pins(files)))
+    monkeypatch.setattr(
+        local, "MODELSCOPE_QWEN3", replace(local.MODELSCOPE_QWEN3, files=pins(official))
+    )
+    root = tmp_path / "local"
+    folder = local.model_path(root, "qwen3")
+    folder.parent.mkdir(parents=True)
+    return SimpleNamespace(
+        files=files,
+        official=official,
+        shared=shared,
+        folder=folder,
+        root=root,
+        staging=folder.with_name(".qwen3.partial"),
+        ms_staging=folder.with_name(".qwen3.modelscope.partial"),
+    )
+
+
+@pytest.fixture
+def converter(snapshot, monkeypatch):
+    def convert(argv, *, env, **kwargs):
+        source = Path(argv[argv.index("--hf-path") + 1])
+        output = Path(argv[argv.index("--mlx-path") + 1])
+        assert argv == [
+            str(local_server.python(snapshot.root)),
+            "-m",
+            "mlx_audio.convert",
+            "--model-domain",
+            "stt",
+            "--hf-path",
+            str(source),
+            "--mlx-path",
+            str(output),
+            "--quantize",
+            "--q-bits",
+            "8",
+            "--q-group-size",
+            "64",
+            "--q-mode",
+            "affine",
+        ]
+        assert env["HF_HUB_OFFLINE"] == "1"
+        assert source.parent == output.parent
+        assert {file.name: file.read_bytes() for file in source.iterdir()} == snapshot.official
+        output.mkdir()
+        files = {
+            **snapshot.shared,
+            "config.json": b'{"quantization":{"bits":8,"group_size":64,"mode":"affine"}}',
+            "model.safetensors": b"converted MLX weights",
+            "model.safetensors.index.json": b"converted index",
+        }
+        for path, data in files.items():
+            (output / path).write_bytes(data)
+        return SimpleNamespace(returncode=0)
+
+    run = Mock(side_effect=convert)
+    monkeypatch.setattr(local.subprocess, "run", run)
+    return run
 
 
 @pytest.fixture
@@ -64,10 +137,10 @@ assert 'httpx2' not in sys.modules
 
 
 def test_modelscope_url_uses_encoded_file_path():
-    model = replace(local.MODELS["qwen3"], repo="mlx-community/a repo", modelscope_revision="abc")
+    model = replace(local.MODELSCOPE_QWEN3, repo="Qwen/a repo", revision="abc")
     url = local._modelscope_url(model, "dir/model + tokenizer.json")
     assert url == (
-        "https://modelscope.cn/api/v1/models/mlx-community/a%20repo/repo"
+        "https://modelscope.ai/api/v1/models/Qwen/a%20repo/repo"
         "?Revision=abc&FilePath=dir%2Fmodel+%2B+tokenizer.json"
     )
 
@@ -88,9 +161,11 @@ def _requested_file(request, source):
 
 @pytest.mark.parametrize("source", ["huggingface", "modelscope"])
 @pytest.mark.parametrize("reply", ["partial_206", "partial_200", "full_200", "wrong_206"])
-def test_download_resumes_a_partial_file(snapshot, tmp_path, mock_downloads, reply, source):
-    weights = snapshot.files["model.safetensors"]
-    partial = snapshot.staging / ".cache" / source / "model.safetensors"
+def test_download_resumes_a_partial_file(snapshot, mock_downloads, converter, reply, source):
+    files = snapshot.official if source == "modelscope" else snapshot.files
+    staging = snapshot.ms_staging if source == "modelscope" else snapshot.staging
+    weight_path, weights = next(iter(files.items()))
+    partial = staging / ".cache" / source / weight_path
 
     class InterruptedStream(httpx2.SyncByteStream):
         def __iter__(self):
@@ -99,13 +174,13 @@ def test_download_resumes_a_partial_file(snapshot, tmp_path, mock_downloads, rep
 
     mock_downloads(lambda request: httpx2.Response(200, stream=InterruptedStream()))
     with pytest.raises(local.ModelConnectionError):
-        local._download_model(tmp_path, "qwen3", {}, source)
+        local._download_model(snapshot.root, "qwen3", {}, source)
     assert partial.read_bytes() == weights[:5]
     assert not snapshot.folder.exists()
 
     def response(request):
         path = _requested_file(request, source)
-        if path == "model.safetensors" and request.headers.get("Range") == "bytes=5-":
+        if path == weight_path and request.headers.get("Range") == "bytes=5-":
             if reply.startswith("partial"):
                 return httpx2.Response(
                     206 if reply == "partial_206" else 200,
@@ -120,34 +195,36 @@ def test_download_resumes_a_partial_file(snapshot, tmp_path, mock_downloads, rep
                 )
         else:
             assert "Range" not in request.headers
-        return httpx2.Response(200, stream=httpx2.ByteStream(snapshot.files[path]))
+        return httpx2.Response(200, stream=httpx2.ByteStream(files[path]))
 
     requests = mock_downloads(response)
-    assert local._download_model(tmp_path, "qwen3", {}, source) == source
-    assert requests.call_count == len(snapshot.files) + (reply == "wrong_206")
+    assert local._download_model(snapshot.root, "qwen3", {}, source) == source
+    assert requests.call_count == len(files) + (reply == "wrong_206")
     weight_requests = [
         call.args[0].headers.get("Range")
         for call in requests.call_args_list
-        if _requested_file(call.args[0], source) == "model.safetensors"
+        if _requested_file(call.args[0], source) == weight_path
     ]
     assert weight_requests == (["bytes=5-", None] if reply == "wrong_206" else ["bytes=5-"])
     assert not partial.exists()
-    for path, data in snapshot.files.items():
+    assert converter.call_count == (source == "modelscope")
+    installed = snapshot.shared if source == "modelscope" else snapshot.files
+    for path, data in installed.items():
         assert (snapshot.folder / path).read_bytes() == data
 
 
 @pytest.mark.parametrize("proxy", ["proxy.example:8080", "http://proxy.example:8080"])
 def test_modelscope_uses_httpx_environment_mounts_on_redirect(
-    snapshot, tmp_path, monkeypatch, clean_proxy_env, proxy
+    snapshot, monkeypatch, clean_proxy_env, converter, proxy
 ):
-    cdn = "cdn-lfs-cn-1.modelscope.cn"
+    cdn = "cdn-lfs.modelscope.ai"
     monkeypatch.setenv("HTTPS_PROXY", proxy)
-    monkeypatch.setenv("NO_PROXY", "*.modelscope.cn")
+    monkeypatch.setenv("NO_PROXY", "*.modelscope.ai")
     proxied = Mock()
     direct = Mock()
 
     def redirect(request):
-        assert request.url.host == "modelscope.cn"
+        assert request.url.host == "modelscope.ai"
         proxied(request)
         path = request.url.params["FilePath"]
         return httpx2.Response(302, headers={"Location": f"https://{cdn}/{path}"})
@@ -155,7 +232,7 @@ def test_modelscope_uses_httpx_environment_mounts_on_redirect(
     def download(request):
         assert request.url.host == cdn
         direct(request)
-        data = snapshot.files[request.url.path.lstrip("/")]
+        data = snapshot.official[request.url.path.lstrip("/")]
         return httpx2.Response(200, stream=httpx2.ByteStream(data))
 
     def proxy_transport(self, proxy, **kwargs):
@@ -169,32 +246,99 @@ def test_modelscope_uses_httpx_environment_mounts_on_redirect(
     monkeypatch.setattr(
         httpx2.Client, "_init_transport", lambda *a, **k: httpx2.MockTransport(download)
     )
-    assert local._download_model(tmp_path, "qwen3", {}, "modelscope") == "modelscope"
-    assert proxied.call_count == direct.call_count == len(snapshot.files)
-    for path, data in snapshot.files.items():
+    assert local._download_model(snapshot.root, "qwen3", {}, "modelscope") == "modelscope"
+    assert proxied.call_count == direct.call_count == len(snapshot.official)
+    for path, data in snapshot.shared.items():
         assert (snapshot.folder / path).read_bytes() == data
 
 
-def test_modelscope_names_missing_socks_package(snapshot, tmp_path, monkeypatch, clean_proxy_env):
+def test_modelscope_names_missing_socks_package(snapshot, monkeypatch, clean_proxy_env):
     monkeypatch.setitem(sys.modules, "socksio", None)
     monkeypatch.setenv("HTTPS_PROXY", "http://existing.example:8080")
     monkeypatch.setattr(local, "_download_file", Mock(side_effect=AssertionError))
     proxy = "socks5://proxy.example:1080"
     env = {"HTTPS_PROXY": proxy, "NO_PROXY": ""}
     with pytest.raises(local.LocalError, match=r"optional socksio package.*SOCKS proxy"):
-        local._download_model(tmp_path, "qwen3", env, "modelscope")
+        local._download_model(snapshot.root, "qwen3", env, "modelscope")
     assert os.environ.get("HTTPS_PROXY") == "http://existing.example:8080"
     assert "NO_PROXY" not in os.environ
     assert not snapshot.folder.exists()
 
 
+@pytest.mark.parametrize("failure", [None, "exit", "incomplete"])
+def test_modelscope_install(
+    snapshot, mock_downloads, converter, tmp_path, monkeypatch, capsys, failure
+):
+    def respond(request):
+        assert request.url.path == "/api/v1/models/Qwen/Qwen3-ASR-1.7B/repo"
+        assert request.url.params["Revision"] == "9bc8e030bd3b2aa345dea555a43ca6f2224feac1"
+        path = _requested_file(request, "modelscope")
+        return httpx2.Response(200, stream=httpx2.ByteStream(snapshot.official[path]))
+
+    requests = mock_downloads(respond)
+    if failure:
+        converter.side_effect = None
+        converter.return_value = SimpleNamespace(returncode=1 if failure == "exit" else 0)
+
+    def smoke(root, port, names, cfg):
+        assert names == ["qwen3"]
+        converter.assert_called_once()
+        assert local.installed_models(root) == ["qwen3"]
+        assert (snapshot.folder / "model.safetensors").read_bytes() == b"converted MLX weights"
+        assert not snapshot.ms_staging.exists()
+        assert not list(snapshot.folder.parent.glob("*/verified"))
+        if smoke_check.call_count == 1:
+            assert cfg.get("local", "installed_model_source") is None
+
+    smoke_check = Mock(side_effect=smoke)
+    monkeypatch.setattr(local, "supported", lambda: True)
+    monkeypatch.setattr(local, "data_dir", lambda: tmp_path)
+    monkeypatch.setattr(local, "_download_env", Mock(return_value={}))
+    monkeypatch.setattr(local, "_install_packages", Mock())
+    monkeypatch.setattr(local, "_restart_app", Mock())
+    monkeypatch.setattr(local, "_smoke", smoke_check)
+    monkeypatch.setattr(local_server, "operation", nullcontext)
+    monkeypatch.setattr(local_server, "install", Mock(return_value=nullcontext()))
+    monkeypatch.setattr(local_server, "choose_port", lambda: 8000)
+    args = ["local", "install", "--yes", "--model", "qwen3", "--source", "modelscope"]
+
+    if failure:
+        assert cli.main(args) == 1
+        assert "Converting Qwen3 from ModelScope to 8-bit MLX" in capsys.readouterr().err
+        assert not snapshot.folder.exists()
+        assert not list(snapshot.folder.parent.glob("*/converted"))
+        smoke_check.assert_not_called()
+        assert not config.config_path().exists()
+    else:
+        assert cli.main(args) == 0
+        assert cli.main(args) == 0
+        converter.assert_called_once()
+        assert smoke_check.call_count == 2
+        saved = config.load_config()
+        assert saved.get("local", "model_source") == "auto"
+        assert saved.get("local", "installed_model_source") == "modelscope"
+        assert saved.get("local", "installed_model_format") == "mlx-8bit-converted"
+        manifest = json.loads((snapshot.folder / local.CONVERSION_MANIFEST).read_text())
+        assert manifest["revision"] == local.MODELSCOPE_QWEN3.revision
+    assert requests.call_count == len(snapshot.official)
+
+
 @pytest.mark.parametrize("source", ["auto", "modelscope"])
 @pytest.mark.parametrize(
     ("bad_data", "message"),
-    [(b"wrong weights", "SHA-256 mismatch"), (b"short", "size mismatch")],
+    [(b"wrong", "SHA-256 mismatch"), (b"x", "size mismatch")],
 )
-def test_download_refuses_mismatches(snapshot, tmp_path, mock_downloads, source, bad_data, message):
-    data = {**snapshot.files, "model.safetensors": bad_data}
+def test_download_refuses_mismatches(
+    snapshot, mock_downloads, converter, source, bad_data, message
+):
+    files = snapshot.official if source == "modelscope" else snapshot.files
+    staging = snapshot.ms_staging if source == "modelscope" else snapshot.staging
+    path = next(iter(files))
+    # Keep the byte count for the SHA-256 case so it reaches the verifier.
+    data = {
+        **files,
+        path: bad_data.ljust(len(files[path])) if message == "SHA-256 mismatch" else bad_data,
+    }
     chosen = "huggingface" if source == "auto" else source
     mock_downloads(
         lambda request: httpx2.Response(
@@ -202,24 +346,27 @@ def test_download_refuses_mismatches(snapshot, tmp_path, mock_downloads, source,
         )
     )
     with pytest.raises(local.LocalError, match=message):
-        local._download_model(tmp_path, "qwen3", {}, source)
+        local._download_model(snapshot.root, "qwen3", {}, source)
     assert not snapshot.folder.exists()
-    assert not (snapshot.staging / "model.safetensors").exists()
+    assert not (staging / path).exists()
+    converter.assert_not_called()
 
 
-def test_download_requires_the_preprocessor_file(snapshot, tmp_path, monkeypatch):
+def test_download_requires_the_preprocessor_file(snapshot, monkeypatch):
     def download(model, staging, env, source):
         assert source == "huggingface"
         staging.mkdir()
-        (staging / "model.safetensors").write_bytes(snapshot.files["model.safetensors"])
+        for path, data in snapshot.files.items():
+            if path != "preprocessor_config.json":
+                (staging / path).write_bytes(data)
 
     monkeypatch.setattr(local, "_download_snapshot", download)
     with pytest.raises(local.LocalError, match="preprocessor_config.json is missing"):
-        local._download_model(tmp_path, "qwen3", {}, "auto")
+        local._download_model(snapshot.root, "qwen3", {}, "auto")
     assert not snapshot.folder.exists()
 
 
-def test_download_promotes_only_verified_pins(snapshot, tmp_path, mock_downloads):
+def test_download_promotes_only_verified_pins(snapshot, mock_downloads):
     snapshot.folder.mkdir()
     (snapshot.folder / "model.safetensors").write_bytes(b"corrupt weights")
     snapshot.staging.mkdir()
@@ -228,7 +375,7 @@ def test_download_promotes_only_verified_pins(snapshot, tmp_path, mock_downloads
     (snapshot.staging / "unexpected.safetensors").write_bytes(b"unverified weights")
     requests = mock_downloads(AssertionError("all pinned files are staged"))
 
-    assert local._download_model(tmp_path, "qwen3", {}, "huggingface") == "huggingface"
+    assert local._download_model(snapshot.root, "qwen3", {}, "huggingface") == "huggingface"
 
     requests.assert_not_called()
     assert {path.name: path.read_bytes() for path in snapshot.folder.iterdir()} == snapshot.files
@@ -236,7 +383,7 @@ def test_download_promotes_only_verified_pins(snapshot, tmp_path, mock_downloads
 
 
 @pytest.mark.parametrize("source", ["auto", "huggingface"])
-def test_huggingface_read_timeout_fallback(snapshot, tmp_path, mock_downloads, capsys, source):
+def test_huggingface_read_timeout_fallback(snapshot, mock_downloads, converter, capsys, source):
     cdn = "cdn.example"
     model = local.MODELS["qwen3"]
     weights = "model.safetensors"
@@ -255,25 +402,27 @@ def test_huggingface_read_timeout_fallback(snapshot, tmp_path, mock_downloads, c
         if request.url.host == cdn:
             return httpx2.Response(200, stream=StalledStream())
         path = _requested_file(request, "modelscope")
-        assert request.url.params["Revision"] == model.modelscope_revision
+        assert request.url.params["Revision"] == local.MODELSCOPE_QWEN3.revision
         assert "Range" not in request.headers
-        return httpx2.Response(200, stream=httpx2.ByteStream(snapshot.files[path]))
+        return httpx2.Response(200, stream=httpx2.ByteStream(snapshot.official[path]))
 
     requests = mock_downloads(respond)
     expected_hosts = ["huggingface.co", cdn]
     if source == "auto":
-        assert local._download_model(tmp_path, "qwen3", {}, source) == "modelscope"
-        expected_hosts.extend(["modelscope.cn"] * len(snapshot.files))
-        for path, data in snapshot.files.items():
+        assert local._download_model(snapshot.root, "qwen3", {}, source) == "modelscope"
+        expected_hosts.extend(["modelscope.ai"] * len(snapshot.official))
+        for path, data in snapshot.shared.items():
             assert (snapshot.folder / path).read_bytes() == data
         out = capsys.readouterr().out
         assert "Model download from huggingface.co failed" in out
-        assert "Downloaded qwen3 from modelscope.cn" in out
+        assert "Downloaded qwen3 from modelscope.ai" in out
+        converter.assert_called_once()
+        assert not snapshot.staging.exists()
     else:
         with pytest.raises(
             local.ModelConnectionError, match=r"huggingface\.co.*--source modelscope"
         ):
-            local._download_model(tmp_path, "qwen3", {}, source)
+            local._download_model(snapshot.root, "qwen3", {}, source)
         assert not snapshot.folder.exists()
     assert [call.args[0].url.host for call in requests.call_args_list] == expected_hosts
 
@@ -288,15 +437,26 @@ def test_huggingface_read_timeout_fallback(snapshot, tmp_path, mock_downloads, c
         (429, local.LocalError),
     ],
 )
-def test_download_classifies_host_errors(snapshot, tmp_path, mock_downloads, source, status, error):
+def test_download_classifies_host_errors(snapshot, mock_downloads, source, status, error):
     mock_downloads(lambda request: httpx2.Response(status))
     alternate = "huggingface" if source == "modelscope" else "modelscope"
     with pytest.raises(
         error, match=rf"{local.SOURCE_HOSTS[source]}.*HTTP {status}.*--source {alternate}"
     ) as raised:
-        local._download_model(tmp_path, "qwen3", {}, source)
+        local._download_model(snapshot.root, "qwen3", {}, source)
     assert type(raised.value) is error
     assert not snapshot.folder.exists()
+
+
+def test_auto_parakeet_does_not_fall_back(tmp_path, mock_downloads):
+    def offline(request):
+        assert request.url.host == "huggingface.co"
+        raise httpx2.ConnectError("offline")
+
+    requests = mock_downloads(offline)
+    with pytest.raises(local.ModelConnectionError, match=r"huggingface\.co.*Check your network"):
+        local._download_model(tmp_path, "parakeet", {}, "auto")
+    requests.assert_called_once()
 
 
 @pytest.mark.parametrize(

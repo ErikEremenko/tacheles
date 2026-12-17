@@ -50,7 +50,9 @@ def test_install_plan_does_not_prompt_or_make_changes(managed, monkeypatch, caps
         "snapshot",
         "Model source: auto",
         "https://huggingface.co",
-        "https://modelscope.cn",
+        "https://modelscope.ai",
+        "4.70 GB",
+        "convert to 8-bit MLX in the managed venv",
         "pypi.org (default)",
         "LaunchAgent",
         "8000",
@@ -92,9 +94,9 @@ def test_install_plan_lists_all_package_index_hosts(managed, monkeypatch, capsys
 @pytest.mark.parametrize(
     ("configured", "flags", "expected", "host"),
     [
-        ("modelscope", [], "modelscope", "modelscope.cn"),
+        ("modelscope", [], "modelscope", "modelscope.ai"),
         ("modelscope", ["--source", "huggingface"], "huggingface", "huggingface.co"),
-        ("huggingface", ["--source", "modelscope"], "modelscope", "modelscope.cn"),
+        ("huggingface", ["--source", "modelscope"], "modelscope", "modelscope.ai"),
     ],
 )
 def test_install_source_config_and_cli_override(
@@ -117,6 +119,41 @@ def test_install_rejects_an_invalid_configured_source(managed, capsys, tmp_path)
     assert (
         "[local] model_source must be auto, huggingface, or modelscope" in capsys.readouterr().err
     )
+    assert not managed.exists()
+
+
+@pytest.mark.parametrize("choice", ["parakeet", "both"])
+@pytest.mark.parametrize("action", ["--yes", "--dry-run"])
+def test_modelscope_refuses_parakeet(managed, monkeypatch, capsys, choice, action):
+    install = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(local, "_install_packages", install)
+    assert cli.main(["local", "install", "--source", "modelscope", "--model", choice, action]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        "tacheles local: Parakeet v3 for mlx-audio is not on modelscope.ai; "
+        "use --source huggingface for parakeet, or --model qwen3\n"
+    )
+    install.assert_not_called()
+    assert not managed.exists()
+
+
+@pytest.mark.parametrize(
+    ("source", "model", "download", "conversion"),
+    [
+        ("modelscope", "qwen3", "4.70 GB", True),
+        ("huggingface", "qwen3", "2.47 GB", False),
+        ("auto", "parakeet", "2.51 GB", False),
+    ],
+)
+def test_install_plan_matches_selected_model_and_source(
+    managed, capsys, source, model, download, conversion
+):
+    assert cli.main(["local", "install", "--dry-run", "--source", source, "--model", model]) == 0
+    out = capsys.readouterr().out
+    assert f"Approximate model download: {download}." in out
+    assert ("convert to 8-bit MLX in the managed venv" in out) == conversion
+    assert ("https://modelscope.ai" in out) == conversion
     assert not managed.exists()
 
 
@@ -565,9 +602,7 @@ def test_confirmed_install_only_downloads_selected_model(managed, monkeypatch, c
     assert cli.main(["local", "install"]) == 0
     assert ask.call_count == 2
     install.assert_called_once_with(managed, {})
-    download.assert_called_once_with(
-        managed, "parakeet", {}, "auto", preferred_source="huggingface"
-    )
+    download.assert_called_once_with(managed, "parakeet", {}, "auto")
     setup.assert_called_once_with(managed, 8001)
     assert check.call_args.args[2] == ["parakeet"]
     cfg = config.load_config()
@@ -579,32 +614,31 @@ def test_confirmed_install_only_downloads_selected_model(managed, monkeypatch, c
     assert "recommended" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("first_source", ["modelscope", "huggingface"])
-def test_install_both_can_change_sources_for_the_second_model(managed, monkeypatch, first_source):
-    second_source = "huggingface" if first_source == "modelscope" else "modelscope"
+@pytest.mark.parametrize("qwen3_source", ["modelscope", "huggingface"])
+def test_install_both_uses_huggingface_for_parakeet(managed, monkeypatch, qwen3_source):
     files = {"config.json": b"{}"}
     pins = {
         path: local.ModelFile(len(data), hashlib.sha256(data).hexdigest())
         for path, data in files.items()
     }
-    available = {}
-    for name, source in (("qwen3", first_source), ("parakeet", second_source)):
-        model = local.MODELS[name]
-        available[model.repo] = name, source
+    for name, model in local.MODELS.items():
         monkeypatch.setitem(local.MODELS, name, replace(model, files=pins))
+    monkeypatch.setattr(local, "MODELSCOPE_QWEN3", replace(local.MODELSCOPE_QWEN3, files=pins))
 
     attempts = []
 
     def download(model, staging, env, source):
-        name, reachable = available[model.repo]
-        attempts.append((name, source))
-        if source != reachable:
+        attempts.append((model.repo, source))
+        if model == local.MODELS["qwen3"] and qwen3_source == "modelscope":
             raise local._model_failure(source, connection=True)
         staging.mkdir(parents=True)
         for path, data in files.items():
             (staging / path).write_bytes(data)
 
     monkeypatch.setattr(local, "_download_snapshot", download)
+    monkeypatch.setattr(
+        local, "_convert_qwen3", lambda root, source, output, env: source.rename(output)
+    )
     monkeypatch.setattr(local, "_download_env", Mock(return_value={}))
     monkeypatch.setattr(local, "_install_packages", Mock())
     monkeypatch.setattr(local, "_smoke", Mock())
@@ -612,10 +646,10 @@ def test_install_both_can_change_sources_for_the_second_model(managed, monkeypat
     monkeypatch.setattr(local_server, "install", Mock(return_value=nullcontext()))
 
     assert cli.main(["local", "install", "--yes", "--model", "both"]) == 0
-    qwen3_attempts = [("qwen3", "huggingface")]
-    if first_source == "modelscope":
-        qwen3_attempts.append(("qwen3", "modelscope"))
-    assert attempts == [*qwen3_attempts, ("parakeet", first_source), ("parakeet", second_source)]
+    qwen3_attempts = [(local.MODELS["qwen3"].repo, "huggingface")]
+    if qwen3_source == "modelscope":
+        qwen3_attempts.append((local.MODELSCOPE_QWEN3.repo, "modelscope"))
+    assert attempts == [*qwen3_attempts, (local.MODELS["parakeet"].repo, "huggingface")]
     assert local.installed_models(managed) == ["qwen3", "parakeet"]
 
 
