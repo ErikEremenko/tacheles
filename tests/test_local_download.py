@@ -471,6 +471,7 @@ def test_modelscope_replacement_keeps_previous_model_through_health_check(
     monkeypatch.setattr(local, "_restart_app", Mock())
     monkeypatch.setattr(local_server, "operation", nullcontext)
     monkeypatch.setattr(local_server, "plist_path", lambda: agent)
+    monkeypatch.setattr(launchd, "_domain", lambda: "gui/123")
     monkeypatch.setattr(launchd, "_launchctl", launchctl)
     monkeypatch.setattr(local_server, "choose_port", lambda: 8001)
     monkeypatch.setattr(local_server, "wait_ready", Mock(return_value=123))
@@ -608,10 +609,13 @@ def test_download_promotes_only_verified_pins(snapshot, mock_downloads):
     _download_and_promote(snapshot.root, "qwen3", {}, "huggingface")
 
     requests.assert_not_called()
-    assert {path.name: path.read_bytes() for path in snapshot.folder.iterdir()} == {
-        **snapshot.files,
-        local.DOWNLOAD_SOURCE: b"huggingface\n",
+    assert {path.name for path in snapshot.folder.iterdir()} == {
+        *snapshot.files,
+        local.DOWNLOAD_SOURCE,
     }
+    assert (snapshot.folder / local.DOWNLOAD_SOURCE).read_text(encoding="ascii") == "huggingface\n"
+    for path, data in snapshot.files.items():
+        assert (snapshot.folder / path).read_bytes() == data
     assert not snapshot.staging.exists()
 
 
