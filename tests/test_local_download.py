@@ -8,13 +8,13 @@ from contextlib import ExitStack, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock, call
 
 import httpx2
 import pytest
 
 from tacheles import cli, config, local
-from tacheles.data.verify_qwen3_weights import weights_agree
+from tacheles.data.verify_qwen3_weights import verify, weights_agree
 from tacheles.macos import launchd, local_server
 
 
@@ -125,6 +125,51 @@ def converter(snapshot, monkeypatch):
 )
 def test_converted_weights_agree_within_quantization_tolerance(converted, expected):
     assert weights_agree([0.25, -0.5, 0.75, -1.0], converted) is expected
+
+
+def test_weight_guard_reads_the_source_shard_and_checks_the_last_rows(monkeypatch, tmp_path):
+    source = tmp_path / "verified"
+    output = tmp_path / "converted"
+    source.mkdir()
+    output.mkdir()
+    layer = "model.layers.0.self_attn.q_proj"
+    source_key = f"thinker.{layer}.weight"
+    shard = "model-00001-of-00002.safetensors"
+    (source / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {source_key: shard}})
+    )
+    (output / "config.json").write_text(json.dumps({"quantization": local.QWEN3_QUANTIZATION}))
+
+    def tensor(last_row):
+        array = MagicMock(shape=(65, 2), size=130)
+        array.astype.return_value = array
+
+        def batch(rows):
+            chunk = Mock()
+            chunk.reshape.return_value.tolist.return_value = (
+                [0.25, -0.5] * 64 if rows.start == 0 else last_row
+            )
+            return chunk
+
+        array.__getitem__.side_effect = batch
+        return array
+
+    packed, scales, biases = object(), object(), object()
+    mx = Mock()
+    mx.load.side_effect = [
+        {source_key: tensor([0.75, -1.0])},
+        {f"{layer}.weight": packed, f"{layer}.scales": scales, f"{layer}.biases": biases},
+    ]
+    mx.dequantize.return_value = tensor([-0.5, 0.25])
+    monkeypatch.setitem(sys.modules, "mlx", SimpleNamespace(core=mx))
+    monkeypatch.setitem(sys.modules, "mlx.core", mx)
+
+    assert not verify(source, output)
+    assert mx.load.call_args_list == [
+        call(str(source / shard)),
+        call(str(output / "model.safetensors")),
+    ]
+    mx.dequantize.assert_called_once_with(packed, scales, biases, **local.QWEN3_QUANTIZATION)
 
 
 @pytest.fixture

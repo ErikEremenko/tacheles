@@ -10,9 +10,7 @@ def weights_agree(source: list[float], converted: list[float]) -> bool:
     if not source or len(source) != len(converted):
         return False
     signal = math.hypot(*source)
-    error = math.hypot(
-        *(original - actual for original, actual in zip(source, converted, strict=True))
-    )
+    error = math.dist(source, converted)
     # Allow 2% relative RMS error for 8-bit affine quantization and bf16 rounding.
     return 0 < signal < math.inf and error <= 0.02 * signal
 
@@ -33,11 +31,18 @@ def verify(source: Path, converted: Path) -> bool:
         weights[f"{layer}.biases"],
         **config["quantization"],
     )
-    if original.shape != restored.shape:
+    if original.shape != restored.shape or not original.size:
         return False
-    return weights_agree(
-        original[:16].astype(mx.float32).reshape(-1).tolist(),
-        restored[:16].astype(mx.float32).reshape(-1).tolist(),
+    original = original.astype(mx.float32)
+    restored = restored.astype(mx.float32)
+    # Compare every row without materializing the full matrix as Python floats.
+    rows_per_batch = 64
+    return all(
+        weights_agree(
+            original[start : start + rows_per_batch].reshape(-1).tolist(),
+            restored[start : start + rows_per_batch].reshape(-1).tolist(),
+        )
+        for start in range(0, original.shape[0], rows_per_batch)
     )
 
 
