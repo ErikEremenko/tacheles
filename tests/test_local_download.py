@@ -464,6 +464,50 @@ def test_modelscope_replacement_keeps_previous_model_through_health_check(
         local._restart_app.assert_called_once_with(settings)
 
 
+@pytest.mark.parametrize("fresh", [True, False])
+def test_activation_records_download_source_only_for_new_snapshots(
+    snapshot, mock_downloads, monkeypatch, fresh
+):
+    def respond(request):
+        assert fresh
+        path = _requested_file(request, "huggingface")
+        return httpx2.Response(200, stream=httpx2.ByteStream(snapshot.files[path]))
+
+    requests = mock_downloads(respond)
+    if not fresh:
+        snapshot.folder.mkdir()
+        for path, data in snapshot.files.items():
+            (snapshot.folder / path).write_bytes(data)
+        # Older activations guessed Hugging Face even when the host was unknown.
+        config.set_values({("local", "installed_model_source"): "huggingface"})
+
+    legacy = local.model_path(snapshot.root, "parakeet")
+    legacy.mkdir()
+    for path in local.MODELS["parakeet"].files:
+        (legacy / path).touch()
+    monkeypatch.setattr(local, "supported", lambda: True)
+    monkeypatch.setattr(local, "data_dir", lambda: snapshot.root.parent)
+    monkeypatch.setattr(local, "_download_env", Mock(return_value={}))
+    monkeypatch.setattr(local, "_install_packages", Mock())
+    monkeypatch.setattr(local, "_restart_app", Mock())
+    monkeypatch.setattr(local, "_smoke", Mock())
+    monkeypatch.setattr(local_server, "operation", nullcontext)
+    monkeypatch.setattr(local_server, "install", Mock(return_value=nullcontext()))
+    monkeypatch.setattr(local_server, "choose_port", lambda: 8000)
+    monkeypatch.setattr(local_server, "installed_port", Mock(return_value=8000))
+    monkeypatch.setattr(local_server, "restart", Mock())
+
+    args = ["local", "install", "--yes", "--model", "qwen3"]
+    expected_source = "huggingface" if fresh else None
+    assert cli.main(args) == 0
+    assert requests.call_count == (len(snapshot.files) if fresh else 0)
+    assert config.load_config().get("local", "installed_model_source") == expected_source
+    assert cli.main(["local", "use", "parakeet"]) == 0
+    assert config.load_config().get("local", "installed_model_source") is None
+    assert cli.main(["local", "use", "qwen3"]) == 0
+    assert config.load_config().get("local", "installed_model_source") == expected_source
+
+
 @pytest.mark.parametrize("source", ["auto", "modelscope"])
 @pytest.mark.parametrize(
     ("bad_data", "message"),
@@ -519,7 +563,10 @@ def test_download_promotes_only_verified_pins(snapshot, mock_downloads):
     _download_and_promote(snapshot.root, "qwen3", {}, "huggingface")
 
     requests.assert_not_called()
-    assert {path.name: path.read_bytes() for path in snapshot.folder.iterdir()} == snapshot.files
+    assert {path.name: path.read_bytes() for path in snapshot.folder.iterdir()} == {
+        **snapshot.files,
+        local.DOWNLOAD_SOURCE: b"huggingface\n",
+    }
     assert not snapshot.staging.exists()
 
 

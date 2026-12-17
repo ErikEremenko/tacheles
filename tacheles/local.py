@@ -38,6 +38,7 @@ PARAKEET_MODELSCOPE_ERROR = (
 )
 QWEN3_QUANTIZATION = {"bits": 8, "group_size": 64, "mode": "affine"}
 CONVERSION_MANIFEST = ".tacheles-conversion.json"
+DOWNLOAD_SOURCE = ".tacheles-download-source"
 CONVERTED_FILES = ("config.json", "model.safetensors", "model.safetensors.index.json")
 
 
@@ -746,6 +747,7 @@ def _download_model(
         if selected == "modelscope":
             candidate = Path(temp) / "converted"
             _convert_qwen3(root, verified, candidate, env)
+        (candidate / DOWNLOAD_SOURCE).write_text(f"{selected}\n", encoding="ascii")
         print(f"Downloaded {name} from {SOURCE_HOSTS[selected]} ({selected}).")
         yield candidate
         rollback.pop_all()
@@ -827,11 +829,15 @@ def _restart_app(path: Path) -> None:
 def _save_activation(root: Path, path: Path, name: str, port: int) -> None:
     folder = model_path(root, name)
     converted = name == "qwen3" and _converted_pins(folder) is not None
+    try:
+        source = (folder / DOWNLOAD_SOURCE).read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError):
+        source = None
     set_values(
         {
             ("local", "base_url"): local_server.base_url(port),
             ("local", "model"): str(folder),
-            ("local", "installed_model_source"): "modelscope" if converted else "huggingface",
+            ("local", "installed_model_source"): source if source in SOURCE_HOSTS else None,
             ("local", "installed_model_format"): "mlx-8bit-converted" if converted else "mlx",
             ("local", "managed"): True,
             ("local", "launch_agent"): local_server.LABEL,
