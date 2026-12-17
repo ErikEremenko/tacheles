@@ -15,8 +15,8 @@ import sys
 import tempfile
 import time
 import wave
-from collections.abc import Mapping
-from contextlib import ExitStack
+from collections.abc import Iterator, Mapping
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -671,12 +671,14 @@ def _convert_qwen3(root: Path, source: Path, output: Path, env: dict[str, str]) 
         raise LocalError(f"{step} produced an incomplete or invalid model. {hint}") from None
 
 
+@contextmanager
 def _download_model(
     root: Path,
     name: str,
     env: dict[str, str],
     source: str,
-) -> str | None:
+) -> Iterator[Path | None]:
+    """Stage a replacement and keep the verified download available for retries."""
     if source == "modelscope" and name != "qwen3":
         raise LocalError(PARAKEET_MODELSCOPE_ERROR)
     model = MODELS[name]
@@ -689,7 +691,8 @@ def _download_model(
         _file_problem(folder / path, pin) for path, pin in installed_pins.items()
     ):
         print(f"Using installed {name}.")
-        return None
+        yield None
+        return
     if source == "auto":
         sources = ("huggingface", "modelscope") if name == "qwen3" else ("huggingface",)
     else:
@@ -741,17 +744,21 @@ def _download_model(
         if selected == "modelscope":
             candidate = Path(temp) / "converted"
             _convert_qwen3(root, verified, candidate, env)
-        if folder.exists():
-            previous = Path(temp) / "previous"
-            folder.rename(previous)
-            rollback.callback(previous.rename, folder)
-        candidate.rename(folder)
+        print(f"Downloaded {name} from {SOURCE_HOSTS[selected]} ({selected}).")
+        yield candidate
         rollback.pop_all()
     shutil.rmtree(staging)
     if source == "auto" and selected == "modelscope" and hf_staging.exists():
         shutil.rmtree(hf_staging)
-    print(f"Downloaded {name} from {SOURCE_HOSTS[selected]} ({selected}).")
-    return selected
+
+
+def _promote_model(candidate: Path, folder: Path, rollback: ExitStack) -> None:
+    if folder.exists():
+        previous = candidate.with_name("previous")
+        folder.rename(previous)
+        rollback.callback(previous.rename, folder)
+    candidate.rename(folder)
+    rollback.callback(folder.rename, candidate)
 
 
 def write_clip(path: Path, samples) -> None:
@@ -760,7 +767,7 @@ def write_clip(path: Path, samples) -> None:
         wav.writeframes(b"".join(struct.pack("<h", value) for value in samples))
 
 
-def _smoke(root: Path, port: int, names: list[str], cfg: Config) -> None:
+def _smoke(root: Path, port: int, models: dict[str, Path], cfg: Config) -> None:
     from dataclasses import replace
 
     # Use the normal request builder (local capabilities, JSON and no model substitution).
@@ -769,7 +776,7 @@ def _smoke(root: Path, port: int, names: list[str], cfg: Config) -> None:
     with resources.as_file(silent) as silence, tempfile.TemporaryDirectory() as temp:
         tone = Path(temp) / "tone.wav"
         write_clip(tone, (int(2000 * math.sin(2 * math.pi * 440 * i / RATE)) for i in range(RATE)))
-        for index, name in enumerate(reversed(names)):
+        for index, (name, folder) in enumerate(reversed(models.items())):
             if index:
                 local_server.restart(port)
             with transcribe.loopback_client(
@@ -783,7 +790,7 @@ def _smoke(root: Path, port: int, names: list[str], cfg: Config) -> None:
                             clip,
                             local_cfg,
                             Profile(name="health check"),
-                            model=str(model_path(root, name)),
+                            model=str(folder),
                         )
                     except transcribe.TranscribeError:
                         elapsed = time.monotonic() - started
@@ -869,12 +876,26 @@ def _install(args, cfg: Config, root: Path, path: Path) -> int:
         secure_dir(root)
         env = _download_env(cfg, root)
         _install_packages(root, env)
-        for name in names:
-            _download_model(root, name, env, source)
-        port = local_server.choose_port()
-        with local_server.install(root, port):
-            _smoke(root, port, names, cfg)
-            _save_activation(root, path, names[0], port)
+        with ExitStack() as staging:
+            candidates = {
+                name: staging.enter_context(_download_model(root, name, env, source))
+                for name in names
+            }
+            port = local_server.choose_port()
+            with local_server.install(root, port), ExitStack() as rollback:
+                models = {
+                    name: candidate or model_path(root, name)
+                    for name, candidate in candidates.items()
+                }
+                _smoke(root, port, models, cfg)
+                if any(candidates.values()):
+                    # The server caches models by path. Release the staged models before the swap.
+                    local_server.restart(port)
+                for name, candidate in candidates.items():
+                    if candidate is not None:
+                        _promote_model(candidate, model_path(root, name), rollback)
+                _save_activation(root, path, names[0], port)
+                rollback.pop_all()
         _finish_activation(path, names[0], port)
     return 0
 

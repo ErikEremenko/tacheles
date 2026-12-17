@@ -591,7 +591,7 @@ def test_confirmed_install_only_downloads_selected_model(managed, monkeypatch, c
     monkeypatch.setattr("builtins.input", ask)
     monkeypatch.setattr(local, "_download_env", Mock(return_value={}))
     install = Mock()
-    download = Mock()
+    download = Mock(return_value=nullcontext())
     check = Mock()
     setup = Mock(return_value=nullcontext())
     monkeypatch.setattr(local_server, "operation", nullcontext)
@@ -604,7 +604,7 @@ def test_confirmed_install_only_downloads_selected_model(managed, monkeypatch, c
     install.assert_called_once_with(managed, {})
     download.assert_called_once_with(managed, "parakeet", {}, "auto")
     setup.assert_called_once_with(managed, 8001)
-    assert check.call_args.args[2] == ["parakeet"]
+    assert check.call_args.args[2] == {"parakeet": local.model_path(managed, "parakeet")}
     cfg = config.load_config()
     assert cfg.get("local", "base_url") == "http://127.0.0.1:8001/v1"
     assert cfg.get("local", "model") == str(managed / "models/parakeet")
@@ -644,6 +644,7 @@ def test_install_both_uses_huggingface_for_parakeet(managed, monkeypatch, qwen3_
     monkeypatch.setattr(local, "_smoke", Mock())
     monkeypatch.setattr(local_server, "operation", nullcontext)
     monkeypatch.setattr(local_server, "install", Mock(return_value=nullcontext()))
+    monkeypatch.setattr(local_server, "restart", Mock())
 
     assert cli.main(["local", "install", "--yes", "--model", "both"]) == 0
     qwen3_attempts = [(local.MODELS["qwen3"].repo, "huggingface")]
@@ -717,7 +718,7 @@ def test_install_rolls_back_server_and_config_on_failure(
     monkeypatch.setattr(local_server, "_verify_origins", Mock(side_effect=origin_error))
     monkeypatch.setattr(local, "_download_env", Mock(return_value={}))
     monkeypatch.setattr(local, "_install_packages", Mock())
-    monkeypatch.setattr(local, "_download_model", Mock())
+    monkeypatch.setattr(local, "_download_model", Mock(return_value=nullcontext()))
     monkeypatch.setattr(local, "_smoke", smoke)
     if failure == "config":
         monkeypatch.setattr(
@@ -845,7 +846,8 @@ def test_smoke_checks_use_bundled_silence_and_generated_tone(managed, monkeypatc
     monkeypatch.setattr(local.transcribe, "transcribe_file", respond)
     monkeypatch.setattr(local_server, "stop", context.stop)
     monkeypatch.setattr(local_server, "start", context.start)
-    local._smoke(managed, 8001, ["qwen3", "parakeet"], config.load_config())
+    models = {name: local.model_path(managed, name) for name in ("qwen3", "parakeet")}
+    local._smoke(managed, 8001, models, config.load_config())
     assert requests == [("parakeet", False), ("parakeet", True), ("qwen3", False), ("qwen3", True)]
     assert capsys.readouterr().out.count("success in") == 4
 

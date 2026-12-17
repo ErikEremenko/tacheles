@@ -224,6 +224,7 @@ def test_macos_uninstall_refuses_during_local_install_with_different_data_home(
             assert cli.main(["uninstall", "--all"]) == 1
         assert "Retry once it finishes" in capsys.readouterr().err
         stop.assert_not_called()
+        return nullcontext()
 
     monkeypatch.setattr(local, "_download_model", Mock(side_effect=download))
     assert cli.main(["local", "install", "--yes"]) == 0
