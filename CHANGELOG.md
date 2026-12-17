@@ -1,15 +1,24 @@
 # Changelog
 
+## 0.3.16 (2026-12-17)
+
+### Changed
+
+- `--source modelscope` now uses `modelscope.ai` (instead of modelscope.cn). modelscope.ai has no
+  MLX builds, so Qwen3 downloads the official 4.70 GB bf16 checkpoint (every file pinned by size and
+  SHA-256) and converts it once to 8-bit MLX on the Mac with mlx-audio's converter. The converted
+  weights are compared with the source before install, the previous model stays active until the
+  new one passes its health check, and the bf16 download is removed afterwards. Parakeet v3 is not
+  available on modelscope.ai: `--source modelscope` says so, `auto` keeps Hugging Face for it.
+
 ## 0.3.15 (2026-12-17)
 
 ### Added
 
 - `tacheles local install --source auto|huggingface|modelscope` selects the model download host.
-  The default `auto` tries `huggingface.co` and falls back to `modelscope.ai` on connection
-  failures for Qwen3. ModelScope downloads the official 4.70 GB bf16 Qwen3 checkpoint and
-  converts it to 8-bit MLX on the Mac. Parakeet v3 uses Hugging Face.
-  Set the default with `[local] model_source` or preview the hosts and conversion with
-  `--dry-run`. Both sources verify the size and pinned SHA-256 of every downloaded model file.
+  The default `auto` tries `huggingface.co` and falls back to `modelscope.cn` on connection
+  failures. Set the default with `[local] model_source` or check the hosts with `--dry-run`.
+  Both sources verify the size and pinned SHA-256 of every required model file.
 
 ### Fixed
 
