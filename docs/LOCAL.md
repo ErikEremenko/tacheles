@@ -22,9 +22,15 @@ if you omit `--model`.
 | [`qwen3`](https://huggingface.co/mlx-community/Qwen3-ASR-1.7B-8bit/tree/a8379a2e2f9e313c9292cdf1af4055ab56d50d55) | 2.47 GB | 4 GB | Recommended for multilingual dictation, including profiles that specify a language. |
 | [`parakeet`](https://huggingface.co/mlx-community/parakeet-tdt-0.6b-v3/tree/ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15) | 2.51 GB | 5 GB | Try it for lower latency when automatic language detection works well for you. |
 
-These are the MLX snapshots. Allow about 2 GB of additional disk space for the shared
-runtime and installation overhead. The RAM figures are planning estimates for one model.
+These sizes are for the MLX snapshots from Hugging Face. Allow about 2 GB of additional disk
+space for the shared runtime and installation overhead. The RAM figures are planning estimates for one model.
 Compare actual resource use and transcripts with the benchmark.
+
+With `--source modelscope`, the installer downloads the verified 4.70 GB Qwen3 bf16
+checkpoint from `modelscope.ai` and converts it to 8-bit MLX. Allow room for both copies
+during conversion. The installer deletes the bf16 files after conversion. The default
+`--source auto` uses that path for Qwen3 if the Hugging Face connection fails. Use
+`--source huggingface` or `--source auto` for Parakeet v3.
 
 The installer uses a dedicated Python environment under the tacheles data directory.
 It downloads through the proxy and CA bundle in `[network]`, when configured, and

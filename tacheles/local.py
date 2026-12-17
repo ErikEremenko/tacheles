@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
 import platform
@@ -14,8 +15,8 @@ import sys
 import tempfile
 import time
 import wave
-from collections.abc import Mapping
-from contextlib import ExitStack
+from collections.abc import Iterator, Mapping
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -29,8 +30,16 @@ PACKAGE = "mlx-audio[server,stt]==0.6.12"
 LANGID = "py3langid==0.4.0"
 DEFAULT_MODEL = "qwen3"
 RATE = 16000
-SOURCE_HOSTS = {"huggingface": "huggingface.co", "modelscope": "modelscope.cn"}
+SOURCE_HOSTS = {"huggingface": "huggingface.co", "modelscope": "modelscope.ai"}
 SOURCES = ("auto", *SOURCE_HOSTS)
+PARAKEET_MODELSCOPE_ERROR = (
+    "Parakeet v3 for mlx-audio is not on modelscope.ai; "
+    "use --source huggingface for parakeet, or --model qwen3"
+)
+QWEN3_QUANTIZATION = {"bits": 8, "group_size": 64, "mode": "affine"}
+CONVERSION_MANIFEST = ".tacheles-conversion.json"
+DOWNLOAD_SOURCE = ".tacheles-download-source"
+CONVERTED_FILES = ("config.json", "model.safetensors", "model.safetensors.index.json")
 
 
 @dataclass(frozen=True)
@@ -40,24 +49,27 @@ class ModelFile:
 
 
 @dataclass(frozen=True)
-class Model:
+class Snapshot:
     repo: str
     revision: str
-    modelscope_revision: str
+    files: dict[str, ModelFile]
+
+    @property
+    def download_gb(self) -> float:
+        return sum(pin.size for pin in self.files.values()) / 1e9
+
+
+@dataclass(frozen=True)
+class Model(Snapshot):
     size_gb: float
     ram_gb: int
     description: str
-    files: dict[str, ModelFile]
 
 
 MODELS = {
     "qwen3": Model(
         "mlx-community/Qwen3-ASR-1.7B-8bit",
         "a8379a2e2f9e313c9292cdf1af4055ab56d50d55",
-        "579e237ce6ec925252973afe835d2f98a138602f",
-        2.47,
-        4,
-        "recommended for multilingual dictation",
         {
             "chat_template.json": ModelFile(
                 1_161, "75a8cfca24f00de72d796fbfed6858fc9614ef3dabd8696684cc3bc03a9c58ff"
@@ -87,14 +99,13 @@ MODELS = {
                 2_776_833, "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
             ),
         },
+        2.47,
+        4,
+        "recommended for multilingual dictation",
     ),
     "parakeet": Model(
         "mlx-community/parakeet-tdt-0.6b-v3",
         "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15",
-        "42038fa6173523e01f16fac7a0718a7441c7c2fb",
-        2.51,
-        5,
-        "faster, smaller architecture with automatic language detection",
         {
             "config.json": ModelFile(
                 244_093, "f320f1292511f34ec47f513755fe20fd01dbfc09a925d42730e66059a6e1ef4c"
@@ -112,8 +123,57 @@ MODELS = {
                 46_772, "3cde1409fd78783a79b29ed4d32da57c746993856f7c8263bcb905d2e5839db7"
             ),
         },
+        2.51,
+        5,
+        "faster, smaller architecture with automatic language detection",
     ),
 }
+
+MODELSCOPE_QWEN3 = Snapshot(
+    "Qwen/Qwen3-ASR-1.7B",
+    "9bc8e030bd3b2aa345dea555a43ca6f2224feac1",
+    {
+        ".gitattributes": ModelFile(
+            2_260, "ca286dae04002f75b4e7a2b4c0782406adc57fd542b929a0092c2a6956cc217b"
+        ),
+        "README.md": ModelFile(
+            57_456, "5058416891bc47a2051557765997e8c42f8eb78a0e33c3e775bd17d4b0ba4d50"
+        ),
+        "chat_template.json": ModelFile(
+            1_161, "75a8cfca24f00de72d796fbfed6858fc9614ef3dabd8696684cc3bc03a9c58ff"
+        ),
+        "config.json": ModelFile(
+            6_194, "2e74a751548b8ad7d7526d29365ad8144c345d8b412b1152d25dc6698452712f"
+        ),
+        "configuration.json": ModelFile(
+            56, "c57f6a580d63f7465c6a22ba95847aee05a1ae1181f5abddffb943d9febda061"
+        ),
+        "generation_config.json": ModelFile(
+            142, "1da527824d81e07118facff437e03f2e24a23311e3bdeb2368973fe77e5f275c"
+        ),
+        "merges.txt": ModelFile(
+            1_671_853, "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"
+        ),
+        "model-00001-of-00002.safetensors": ModelFile(
+            4_220_320_824, "a4cd1f1a04d90b757dc7f7dd26254e69a013b19e80efe590a83c6a3bde8608d6"
+        ),
+        "model-00002-of-00002.safetensors": ModelFile(
+            478_200_688, "6e0b9d9e09e2e0238e7ef3cc8a484ab387e91b90f1900bedf88bc92d7929ccfc"
+        ),
+        "model.safetensors.index.json": ModelFile(
+            64_821, "f994739fe38e5210b9e3e8ce6c6307315e2ceac3cb630e7b7414d69dce520f60"
+        ),
+        "preprocessor_config.json": ModelFile(
+            330, "45e120a4eda2c20c5d7f2ea9354e63536bf35e27aa573fb7cdf78017b378770d"
+        ),
+        "tokenizer_config.json": ModelFile(
+            12_487, "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c"
+        ),
+        "vocab.json": ModelFile(
+            2_776_833, "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+        ),
+    },
+)
 
 
 class LocalError(RuntimeError):
@@ -174,8 +234,8 @@ def add_commands(parser) -> None:
         choices=SOURCES,
         help=(
             "override [local] model_source. The huggingface and modelscope options use "
-            "huggingface.co and modelscope.cn, respectively. Auto (default) falls back "
-            "to ModelScope on a Hugging Face connection failure."
+            "huggingface.co and modelscope.ai, respectively. Auto (default) falls back "
+            "to ModelScope on a Hugging Face connection failure for Qwen3 only."
         ),
     )
     install.add_argument("--yes", action="store_true", help="approve package and model downloads")
@@ -243,16 +303,28 @@ def _package_indexes(env: Mapping[str, str], *, uv: bool) -> str:
 
 
 def _plan(root: Path, path: Path, choice: str | None, source: str) -> None:
+    names = (
+        _selection(choice) if choice else (["qwen3"] if source == "modelscope" else list(MODELS))
+    )
     print("Apple Silicon local transcription install plan")
     _show_models()
     if choice is None:
-        print("Ask which model to install (qwen3 recommended; parakeet and both are available).")
+        if source == "modelscope":
+            print("Ask whether to install Qwen3.")
+        else:
+            print(
+                "Ask which model to install (qwen3 recommended; parakeet and both are available)."
+            )
     else:
-        downloads = sum(
-            MODELS[name].size_gb
-            for name in _selection(choice)
-            if name not in installed_models(root)
-        )
+        downloads = 0.0
+        for name in names:
+            folder = model_path(root, name)
+            installed = _complete(folder, MODELS[name])
+            converted = name == "qwen3" and _converted_pins(folder) is not None
+            if source == "modelscope":
+                downloads += 0 if installed and converted else MODELSCOPE_QWEN3.download_gb
+            elif not installed or (source == "huggingface" and converted):
+                downloads += MODELS[name].size_gb
         print(f"Selected: {choice}. Approximate model download: {downloads:.2f} GB.")
     print("Ask for download approval unless --yes was supplied.")
     indexes = _package_indexes(os.environ, uv=bool(shutil.which("uv")))
@@ -262,12 +334,17 @@ def _plan(root: Path, path: Path, choice: str | None, source: str) -> None:
         f"Download only the selected model snapshots into {root / 'models'} (reuse verified copies)."
     )
     if source == "auto":
-        print(
-            "Model source: auto (https://huggingface.co, then https://modelscope.cn "
-            "on a connection failure)."
-        )
+        print("Model source: auto (https://huggingface.co).")
+        if "qwen3" in names:
+            print("Qwen3 falls back to https://modelscope.ai on a connection failure.")
     else:
         print(f"Model source: {source} (https://{SOURCE_HOSTS[source]}).")
+    if "qwen3" in names and source in ("auto", "modelscope"):
+        print(
+            f"If downloading Qwen3 from ModelScope, fetch {MODELSCOPE_QWEN3.download_gb:.2f} GB "
+            "of bf16 files, convert to 8-bit MLX in the managed venv, then delete the bf16 files. "
+            "Allow disk space for both copies during conversion."
+        )
     print("Use the configured network proxy and CA bundle for downloads.")
     print(f"Write and load the LaunchAgent at {local_server.plist_path()}.")
     print(
@@ -306,11 +383,23 @@ def _download_env(cfg: Config, root: Path) -> dict[str, str]:
     return env
 
 
-def _run(argv: list[str], env: dict[str, str], step: str, *, failure_hint: str = "") -> None:
+def _run(
+    argv: list[str],
+    env: dict[str, str],
+    step: str,
+    *,
+    cwd: Path | None = None,
+    failure_hint: str = "",
+) -> None:
     # Package tooling can include authenticated proxy or index URLs in its output.
     try:
         result = subprocess.run(
-            argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False
+            argv,
+            cwd=cwd,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
         )
     except OSError:
         message = f"{step} failed to start. Check your Python installation."
@@ -372,23 +461,24 @@ def _install_packages(root: Path, env: dict[str, str]) -> None:
     stamp.write_text(version)
 
 
-def _model_failure(source: str, *, connection: bool, detail: str = "") -> LocalError:
+def _model_failure(
+    source: str, *, connection: bool, detail: str = "", allow_alternate: bool = True
+) -> LocalError:
     alternate = "modelscope" if source == "huggingface" else "huggingface"
+    hint = f"Try --source {alternate}." if allow_alternate else "Check your network settings."
     error = ModelConnectionError if connection else LocalError
-    return error(
-        f"Model download from {SOURCE_HOSTS[source]} failed{detail}. Try --source {alternate}."
-    )
+    return error(f"Model download from {SOURCE_HOSTS[source]} failed{detail}. {hint}")
 
 
-def _huggingface_url(model: Model, path: str) -> str:
+def _huggingface_url(model: Snapshot, path: str) -> str:
     return (
         f"https://{SOURCE_HOSTS['huggingface']}/{quote(model.repo)}"
         f"/resolve/{quote(model.revision, safe='')}/{quote(path)}"
     )
 
 
-def _modelscope_url(model: Model, path: str) -> str:
-    query = urlencode({"Revision": model.modelscope_revision, "FilePath": path})
+def _modelscope_url(model: Snapshot, path: str) -> str:
+    query = urlencode({"Revision": model.revision, "FilePath": path})
     return f"https://{SOURCE_HOSTS['modelscope']}/api/v1/models/{quote(model.repo)}/repo?{query}"
 
 
@@ -427,8 +517,9 @@ def _download_file(client, url: str, target: Path, pin: ModelFile, source: str) 
     partial.replace(target)
 
 
-def _download_snapshot(model: Model, staging: Path, env: dict[str, str], source: str) -> None:
+def _download_snapshot(model: Snapshot, staging: Path, env: dict[str, str], source: str) -> None:
     host = SOURCE_HOSTS[source]
+    allow_alternate = model is not MODELS["parakeet"]
     file_url = _huggingface_url if source == "huggingface" else _modelscope_url
     try:
         import httpx2
@@ -480,11 +571,17 @@ def _download_snapshot(model: Model, staging: Path, env: dict[str, str], source:
             source,
             connection=status == 403 or 500 <= status < 600,
             detail=f" (HTTP {status})",
+            allow_alternate=allow_alternate,
         ) from None
     except (httpx2.TransportError, ssl.SSLError):
-        raise _model_failure(source, connection=True) from None
+        raise _model_failure(source, connection=True, allow_alternate=allow_alternate) from None
     except (httpx2.RequestError, httpx2.InvalidURL, ValueError):
-        raise _model_failure(source, connection=False) from None
+        raise _model_failure(source, connection=False, allow_alternate=allow_alternate) from None
+
+
+def _sha256(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def _file_problem(path: Path, pin: ModelFile) -> str | None:
@@ -492,44 +589,138 @@ def _file_problem(path: Path, pin: ModelFile) -> str | None:
         return "is missing"
     if path.stat().st_size != pin.size:
         return "has a size mismatch"
-    with path.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != pin.sha256:
-            return "has a SHA-256 mismatch"
+    if _sha256(path) != pin.sha256:
+        return "has a SHA-256 mismatch"
     return None
 
 
+def _converted_pins(folder: Path) -> dict[str, ModelFile] | None:
+    try:
+        manifest = json.loads((folder / CONVERSION_MANIFEST).read_text(encoding="utf-8"))
+        if manifest["revision"] != MODELSCOPE_QWEN3.revision:
+            return None
+        generated = {name: ModelFile(*manifest["files"][name]) for name in CONVERTED_FILES}
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return {**MODELS["qwen3"].files, **generated}
+
+
+def _convert_qwen3(root: Path, source: Path, output: Path, env: dict[str, str]) -> None:
+    quantization = QWEN3_QUANTIZATION
+    step = "Converting Qwen3 from ModelScope to 8-bit MLX"
+    hint = "Allow enough free memory and disk space for conversion, or use --source huggingface."
+    print(f"{step}…", flush=True)
+    offline_env = {**env, "HF_HUB_OFFLINE": "1"}
+    _run(
+        [
+            str(local_server.python(root)),
+            "-m",
+            "mlx_audio.convert",
+            "--model-domain",
+            "stt",
+            "--hf-path",
+            # The pinned converter looks for "tokenizer" in the entire shard path.
+            source.name,
+            "--mlx-path",
+            str(output),
+            "--quantize",
+            "--q-bits",
+            str(quantization["bits"]),
+            "--q-group-size",
+            str(quantization["group_size"]),
+            "--q-mode",
+            quantization["mode"],
+        ],
+        offline_env,
+        step,
+        cwd=source.parent,
+        failure_hint=hint,
+    )
+    try:
+        config = json.loads((output / "config.json").read_text(encoding="utf-8"))
+        if config["quantization"] != quantization:
+            raise ValueError("unexpected quantization")
+        files = {
+            name: ((output / name).stat().st_size, _sha256(output / name))
+            for name in CONVERTED_FILES
+        }
+        if not all(size > 0 for size, _ in files.values()):
+            raise ValueError("empty output file")
+        if any(
+            _file_problem(output / name, pin)
+            for name, pin in MODELS["qwen3"].files.items()
+            if name not in files
+        ):
+            raise ValueError("missing or changed supporting file")
+    except (OSError, ValueError, TypeError, KeyError):
+        raise LocalError(f"{step} produced an incomplete or invalid model. {hint}") from None
+
+    guard = resources.files("tacheles").joinpath("data", "verify_qwen3_weights.py")
+    with resources.as_file(guard) as script:
+        _run(
+            [str(local_server.python(root)), str(script), str(source), str(output)],
+            offline_env,
+            "Verifying converted Qwen3 weights",
+            failure_hint="The converted weights could not be verified against the bf16 checkpoint.",
+        )
+    try:
+        (output / CONVERSION_MANIFEST).write_text(
+            json.dumps({"revision": MODELSCOPE_QWEN3.revision, "files": files}) + "\n",
+            encoding="utf-8",
+        )
+    except (OSError, ValueError, TypeError, KeyError):
+        raise LocalError(f"{step} produced an incomplete or invalid model. {hint}") from None
+
+
+@contextmanager
 def _download_model(
     root: Path,
     name: str,
     env: dict[str, str],
     source: str,
-    *,
-    preferred_source: str = "huggingface",
-) -> str | None:
+) -> Iterator[Path | None]:
+    """Stage a replacement and keep the verified download available for retries."""
+    if source == "modelscope" and name != "qwen3":
+        raise LocalError(PARAKEET_MODELSCOPE_ERROR)
     model = MODELS[name]
     folder = model_path(root, name)
-    if _complete(folder, model) and all(
-        _file_problem(folder / path, pin) is None for path, pin in model.files.items()
+    converted = _converted_pins(folder) if name == "qwen3" else None
+    installed_pins = converted if source == "modelscope" else model.files
+    if source == "auto" and converted:
+        installed_pins = converted
+    if installed_pins and not any(
+        _file_problem(folder / path, pin) for path, pin in installed_pins.items()
     ):
         print(f"Using installed {name}.")
-        return None
-    staging = folder.with_name(f".{name}.partial")
-    alternate = "modelscope" if preferred_source == "huggingface" else "huggingface"
-    sources = (preferred_source, alternate) if source == "auto" else (source,)
-    print(f"Downloading {name} ({model.size_gb:.2f} GB)…", flush=True)
+        yield None
+        return
+    if source == "auto":
+        sources = ("huggingface", "modelscope") if name == "qwen3" else ("huggingface",)
+    else:
+        sources = (source,)
+    hf_staging = folder.with_name(f".{name}.partial")
+    ms_staging = folder.with_name(f".{name}.modelscope.partial")
     for selected in sources:
+        if selected == "modelscope":
+            snapshot, staging = MODELSCOPE_QWEN3, ms_staging
+        else:
+            snapshot, staging = model, hf_staging
+        print(
+            f"Downloading {name} from {SOURCE_HOSTS[selected]} ({snapshot.download_gb:.2f} GB)…",
+            flush=True,
+        )
         try:
-            _download_snapshot(model, staging, env, selected)
+            _download_snapshot(snapshot, staging, env, selected)
             break
         except ModelConnectionError:
             if selected == sources[-1]:
                 raise
             print(
                 f"Model download from {SOURCE_HOSTS[selected]} failed. "
-                f"Falling back to {SOURCE_HOSTS[alternate]}.",
+                f"Falling back to {SOURCE_HOSTS[sources[-1]]}.",
                 flush=True,
             )
-    for path, pin in model.files.items():
+    for path, pin in snapshot.files.items():
         target = staging / path
         if problem := _file_problem(target, pin):
             if target.is_file():
@@ -537,27 +728,46 @@ def _download_model(
             raise LocalError(
                 f"{path} {problem} in the {name} snapshot from {SOURCE_HOSTS[selected]}."
             )
-    with tempfile.TemporaryDirectory(dir=folder.parent) as temp, ExitStack() as rollback:
-        verified = Path(temp) / "verified"
-        for path in model.files:
+    # Discard work left by an interrupted conversion before creating a fresh candidate.
+    for abandoned in staging.glob(".tacheles-work-*"):
+        shutil.rmtree(abandoned)
+    with tempfile.TemporaryDirectory(dir=staging, prefix=".tacheles-work-") as temp:
+        work = Path(temp)
+        verified = work / "verified"
+        for path in snapshot.files:
             staged = staging / path
             target = verified / path
             target.parent.mkdir(parents=True, exist_ok=True)
             # Older Hub downloads can leave links in staging. Install their verified contents.
-            if staged.is_symlink():
-                shutil.copyfile(staged, target)
-            else:
-                staged.rename(target)
-                rollback.callback(target.rename, staged)
-        if folder.exists():
-            previous = Path(temp) / "previous"
-            folder.rename(previous)
-            rollback.callback(previous.rename, folder)
-        verified.rename(folder)
-        rollback.pop_all()
+            if not staged.is_symlink():
+                try:
+                    # Keep the checkpoint in staging without duplicating its data.
+                    os.link(staged, target)
+                    continue
+                except OSError:
+                    pass
+            shutil.copyfile(staged, target)
+        candidate = verified
+        if selected == "modelscope":
+            candidate = work / "converted"
+            _convert_qwen3(root, verified, candidate, env)
+        (candidate / DOWNLOAD_SOURCE).write_text(f"{selected}\n", encoding="ascii")
+        print(f"Downloaded {name} from {SOURCE_HOSTS[selected]} ({selected}).")
+        yield candidate
     shutil.rmtree(staging)
-    print(f"Downloaded {name} from {SOURCE_HOSTS[selected]} ({selected}).")
-    return selected
+    if name == "qwen3":
+        alternate = hf_staging if selected == "modelscope" else ms_staging
+        if alternate.exists():
+            shutil.rmtree(alternate)
+
+
+def _promote_model(candidate: Path, folder: Path, rollback: ExitStack) -> None:
+    if folder.exists():
+        previous = candidate.with_name("previous")
+        folder.rename(previous)
+        rollback.callback(previous.rename, folder)
+    candidate.rename(folder)
+    rollback.callback(folder.rename, candidate)
 
 
 def write_clip(path: Path, samples) -> None:
@@ -566,7 +776,7 @@ def write_clip(path: Path, samples) -> None:
         wav.writeframes(b"".join(struct.pack("<h", value) for value in samples))
 
 
-def _smoke(root: Path, port: int, names: list[str], cfg: Config) -> None:
+def _smoke(root: Path, port: int, models: dict[str, Path], cfg: Config) -> None:
     from dataclasses import replace
 
     # Use the normal request builder (local capabilities, JSON and no model substitution).
@@ -575,7 +785,7 @@ def _smoke(root: Path, port: int, names: list[str], cfg: Config) -> None:
     with resources.as_file(silent) as silence, tempfile.TemporaryDirectory() as temp:
         tone = Path(temp) / "tone.wav"
         write_clip(tone, (int(2000 * math.sin(2 * math.pi * 440 * i / RATE)) for i in range(RATE)))
-        for index, name in enumerate(reversed(names)):
+        for index, (name, folder) in enumerate(reversed(models.items())):
             if index:
                 local_server.restart(port)
             with transcribe.loopback_client(
@@ -589,7 +799,7 @@ def _smoke(root: Path, port: int, names: list[str], cfg: Config) -> None:
                             clip,
                             local_cfg,
                             Profile(name="health check"),
-                            model=str(model_path(root, name)),
+                            model=str(folder),
                         )
                     except transcribe.TranscribeError:
                         elapsed = time.monotonic() - started
@@ -624,10 +834,18 @@ def _restart_app(path: Path) -> None:
 
 
 def _save_activation(root: Path, path: Path, name: str, port: int) -> None:
+    folder = model_path(root, name)
+    converted = name == "qwen3" and _converted_pins(folder) is not None
+    try:
+        source = (folder / DOWNLOAD_SOURCE).read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError):
+        source = None
     set_values(
         {
             ("local", "base_url"): local_server.base_url(port),
-            ("local", "model"): str(model_path(root, name)),
+            ("local", "model"): str(folder),
+            ("local", "installed_model_source"): source if source in SOURCE_HOSTS else None,
+            ("local", "installed_model_format"): "mlx-8bit-converted" if converted else "mlx",
             ("local", "managed"): True,
             ("local", "launch_agent"): local_server.LABEL,
             ("local", "server_root"): str(root),
@@ -647,16 +865,18 @@ def _install(args, cfg: Config, root: Path, path: Path) -> int:
     if source not in SOURCES:
         raise LocalError("[local] model_source must be auto, huggingface, or modelscope.")
     choice = args.model or (DEFAULT_MODEL if args.yes else None)
-    if args.dry_run:
-        _plan(root, path, choice, source)
-        return 0
-    if choice is None:
+    if choice is None and not args.dry_run:
         _show_models()
-        choice = _ask("Model [qwen3 / parakeet / both / cancel, default qwen3]: ") or DEFAULT_MODEL
+        options = "qwen3 / cancel" if source == "modelscope" else "qwen3 / parakeet / both / cancel"
+        choice = _ask(f"Model [{options}, default qwen3]: ") or DEFAULT_MODEL
         if choice not in (*MODELS, "both"):
             print("Installation cancelled.")
             return 1
+    if source == "modelscope" and choice in ("parakeet", "both"):
+        raise LocalError(PARAKEET_MODELSCOPE_ERROR)
     _plan(root, path, choice, source)
+    if args.dry_run:
+        return 0
     if not args.yes and _ask("Proceed with package and selected model downloads? [y/N] ") not in {
         "y",
         "yes",
@@ -669,15 +889,26 @@ def _install(args, cfg: Config, root: Path, path: Path) -> int:
         secure_dir(root)
         env = _download_env(cfg, root)
         _install_packages(root, env)
-        preferred_source = "huggingface"
-        for name in names:
-            downloaded = _download_model(root, name, env, source, preferred_source=preferred_source)
-            if downloaded is not None:
-                preferred_source = downloaded
-        port = local_server.choose_port()
-        with local_server.install(root, port):
-            _smoke(root, port, names, cfg)
-            _save_activation(root, path, names[0], port)
+        with ExitStack() as staging:
+            candidates = {
+                name: staging.enter_context(_download_model(root, name, env, source))
+                for name in names
+            }
+            port = local_server.choose_port()
+            with local_server.install(root, port), ExitStack() as rollback:
+                models = {
+                    name: candidate or model_path(root, name)
+                    for name, candidate in candidates.items()
+                }
+                _smoke(root, port, models, cfg)
+                if any(candidates.values()):
+                    # The server caches models by path. Release the staged models before the swap.
+                    local_server.restart(port)
+                for name, candidate in candidates.items():
+                    if candidate is not None:
+                        _promote_model(candidate, model_path(root, name), rollback)
+                _save_activation(root, path, names[0], port)
+                rollback.pop_all()
         _finish_activation(path, names[0], port)
     return 0
 
