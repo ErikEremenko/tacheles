@@ -731,26 +731,32 @@ def _download_model(
             raise LocalError(
                 f"{path} {problem} in the {name} snapshot from {SOURCE_HOSTS[selected]}."
             )
-    with tempfile.TemporaryDirectory(dir=folder.parent) as temp, ExitStack() as rollback:
-        verified = Path(temp) / "verified"
+    # Discard work left by an interrupted conversion before creating a fresh candidate.
+    for abandoned in staging.glob(".tacheles-work-*"):
+        shutil.rmtree(abandoned)
+    with tempfile.TemporaryDirectory(dir=staging, prefix=".tacheles-work-") as temp:
+        work = Path(temp)
+        verified = work / "verified"
         for path in snapshot.files:
             staged = staging / path
             target = verified / path
             target.parent.mkdir(parents=True, exist_ok=True)
             # Older Hub downloads can leave links in staging. Install their verified contents.
-            if staged.is_symlink():
-                shutil.copyfile(staged, target)
-            else:
-                staged.rename(target)
-                rollback.callback(target.rename, staged)
+            if not staged.is_symlink():
+                try:
+                    # Keep the checkpoint in staging without duplicating its data.
+                    os.link(staged, target)
+                    continue
+                except OSError:
+                    pass
+            shutil.copyfile(staged, target)
         candidate = verified
         if selected == "modelscope":
-            candidate = Path(temp) / "converted"
+            candidate = work / "converted"
             _convert_qwen3(root, verified, candidate, env)
         (candidate / DOWNLOAD_SOURCE).write_text(f"{selected}\n", encoding="ascii")
         print(f"Downloaded {name} from {SOURCE_HOSTS[selected]} ({selected}).")
         yield candidate
-        rollback.pop_all()
     shutil.rmtree(staging)
 
 

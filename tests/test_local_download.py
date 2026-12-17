@@ -491,8 +491,8 @@ def test_modelscope_replacement_keeps_previous_model_through_health_check(
 
     assert converter.call_count == 2
     assert transcriptions.call_count == 2
-    assert not list(snapshot.folder.parent.glob("*/converted"))
-    assert not list(snapshot.folder.parent.glob("*/previous"))
+    assert not list(snapshot.folder.parent.rglob("converted"))
+    assert not list(snapshot.folder.parent.rglob("previous"))
     if failure:
         assert result == 1
         assert weights.read_bytes() == snapshot.files[weights.name]
@@ -508,6 +508,53 @@ def test_modelscope_replacement_keeps_previous_model_through_health_check(
         assert loaded_port == local_server.installed_port() == 8001
         assert not snapshot.ms_staging.exists()
         local._restart_app.assert_called_once_with(settings)
+
+
+def test_modelscope_retry_reuses_checkpoint_after_interrupted_conversion(
+    snapshot, mock_downloads, request
+):
+    snapshot.ms_staging.mkdir()
+    for path, data in snapshot.official.items():
+        (snapshot.ms_staging / path).write_bytes(data)
+
+    code = """\
+import os
+import sys
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import Mock
+
+from tacheles import local
+
+root, staging = map(Path, sys.argv[1:])
+pins = {file.name: local.ModelFile(file.stat().st_size, local._sha256(file)) for file in staging.iterdir()}
+local.MODELSCOPE_QWEN3 = replace(local.MODELSCOPE_QWEN3, files=pins)
+local._download_snapshot = Mock()
+
+def interrupt(root, source, output, env):
+    output.mkdir()
+    (output / "model.safetensors").write_bytes(b"incomplete conversion")
+    os._exit(23)
+
+local._convert_qwen3 = interrupt
+with local._download_model(root, "qwen3", {}, "modelscope"):
+    raise AssertionError("conversion should have been interrupted")
+"""
+    stopped = subprocess.run(
+        [sys.executable, "-c", code, str(snapshot.root), str(snapshot.ms_staging)]
+    )
+    assert stopped.returncode == 23
+    assert not snapshot.folder.exists()
+    for path, data in snapshot.official.items():
+        assert (snapshot.ms_staging / path).read_bytes() == data
+
+    converter = request.getfixturevalue("converter")
+    requests = mock_downloads(AssertionError("all pinned files are staged"))
+    _download_and_promote(snapshot.root, "qwen3", {}, "modelscope")
+    requests.assert_not_called()
+    assert converter.call_count == 2
+    assert (snapshot.folder / "model.safetensors").read_bytes() == b"converted MLX weights"
+    assert not snapshot.ms_staging.exists()
 
 
 @pytest.mark.parametrize("fresh", [True, False])
