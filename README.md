@@ -1,34 +1,32 @@
 # tacheles
 
-Dictation that knows your technical vocabulary. Press a shortcut, speak, press it again, and the
-text appears where your cursor is. It corrects the words transcription usually mangles — library names,
-identifiers, your colleagues' names — and learns the ones you correct by hand.
+Tacheles is a dictation app that learns from the corrections you make by hand. Press a shortcut,
+speak, then press it again to put the text at your cursor. It corrects words that transcription often
+gets wrong, including library names, identifiers and your colleagues' names.
 
-Needs an OpenAI API key, or a local transcription server
-([docs/LOCAL.md](docs/LOCAL.md), experimental).
+You need an OpenAI API key or an experimental local transcription server ([docs/LOCAL.md](docs/LOCAL.md)).
 On Apple Silicon Macs, [`tacheles local install`](docs/LOCAL.md#one-step-install-macos) sets up on-device dictation.
-Model downloads default to `--source auto`, which tries `huggingface.co` first. For Qwen3,
-`auto` falls back to `modelscope.ai` on connection failures. ModelScope supplies the official
-4.70 GB Qwen3 checkpoint, which the installer converts to 8-bit MLX on your Mac. Parakeet v3
-uses Hugging Face. Choose a host with `--source huggingface` or `--source modelscope`, or
-set `model_source` under `[local]` in your config. Add `--dry-run` to preview the hosts
-and any conversion.
+Model downloads default to `--source auto`, which tries `huggingface.co` first. If the connection
+fails while downloading Qwen3, `auto` falls back to `modelscope.ai`. The installer converts the
+official 4.70 GB Qwen3 checkpoint from ModelScope to 8-bit MLX on your Mac. Parakeet v3 uses
+Hugging Face. Choose a host with `--source huggingface` or `--source modelscope`, or set `model_source`
+under `[local]` in your config. Add `--dry-run` to preview the hosts and any conversion.
 
-**Linux** — Python 3.11+. GNOME shortcuts are registered for you; other desktops need them set by
-hand ([docs/HOTKEYS.md](docs/HOTKEYS.md)).
+On **Linux**, you need Python 3.11+. Tacheles registers shortcuts on GNOME. On other desktops, set
+them up yourself ([docs/HOTKEYS.md](docs/HOTKEYS.md)).
 
 ```bash
 git clone https://github.com/ErikEremenko/tacheles && cd tacheles && ./install.sh
 tacheles auth login
 ```
 
-**Windows 10/11** — unsigned build, so SmartScreen may warn. No administrator rights needed.
+The **Windows 10/11** build is unsigned, so SmartScreen may warn you. You don't need administrator rights.
 
 ```powershell
 irm https://raw.githubusercontent.com/ErikEremenko/tacheles/main/install.ps1 | iex
 ```
 
-**macOS** — unsigned build for Apple silicon. On Intel, install from source (see the table below).
+The **macOS** build is unsigned and runs on Apple silicon. On Intel, install from source (see the table below).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ErikEremenko/tacheles/main/install.sh | bash
@@ -36,7 +34,7 @@ curl -fsSL https://raw.githubusercontent.com/ErikEremenko/tacheles/main/install.
 
 ## Your first dictation
 
-Three shortcuts are set up for you:
+Tacheles has three default shortcuts.
 
 | | Linux | Windows | macOS |
 |---|---|---|---|
@@ -44,21 +42,21 @@ Three shortcuts are set up for you:
 | the same, with the coding vocabulary | Super+Alt+C | Ctrl+Alt+C | Ctrl+Option+C |
 | cancel (the recording is kept) | Super+Alt+Esc | Ctrl+Alt+Esc | Ctrl+Option+Esc |
 
-Press once and speak. Press again and the text is pasted at your cursor a second or two later.
+Press the shortcut once and speak. Press it again, and Tacheles pastes the text at your cursor a
+second or two later.
 
-Where paste is not possible the transcript is left on the clipboard and a banner tells you to press
-Ctrl+V, or Cmd+V on a Mac. That happens on Wayland without a portal, and on macOS without the
+When Tacheles can't paste, it leaves the transcript on your clipboard and shows a banner telling
+you to press Ctrl+V (Cmd+V on a Mac). This happens on Wayland without a portal and on macOS without
 Accessibility permission.
 
-If a shortcut is already taken, the tray or menu-bar icon has **Start dictation**, which needs no
-shortcut at all. `tacheles hotkeys` prints what is registered and `tacheles doctor` says what is
-wrong.
+If a shortcut is already taken, choose **Start dictation** from the tray or menu-bar icon.
+`tacheles hotkeys` lists registered shortcuts, and `tacheles doctor` reports problems.
 
 ## Your technical vocabulary
 
-A profile is a list of words you say and a short prompt. Two ship: `general`, and `coding` with
-127 technical keywords. Your own go in `~/.config/tacheles/profiles/`, one file each, and shadow the
-bundled ones:
+A profile contains a vocabulary list and a short prompt. Tacheles comes with `general` and `coding`,
+which has 127 technical keywords. Save your own profiles in
+`~/.config/tacheles/profiles/`, one per file. They take precedence over the bundled profiles.
 
 ```toml
 # ~/.config/tacheles/profiles/work.toml
@@ -68,7 +66,7 @@ keywords = ["Dokploy", "Tailscale", "Grafana", "idempotent"]
 prompt = "Technical dictation. Keep identifiers exact."
 ```
 
-When something still comes out wrong, teach it once:
+You only need to teach Tacheles a correction once.
 
 ```bash
 tacheles fix "coobernetties" Kubernetes     # applied from now on
@@ -76,13 +74,13 @@ tacheles aliases --check                    # finds corrections that look risky
 tacheles review                             # confirm what it was unsure about
 ```
 
-`fix` checks its own work. If the misheard form is ordinary English, or already a word in your
-vocabulary, it says so rather than correcting your sentences everywhere.
+`fix` flags a misheard term if it's ordinary English or already in your vocabulary. That helps you
+avoid applying a correction everywhere.
 
-## What is tested, and where
+## What is tested and where
 
-Linux, Windows and macOS are each tested in CI on every change. The Windows and macOS builds have
-also been installed and used on real machines of those kinds.
+CI tests every change on Linux, Windows and macOS. The Windows and macOS builds have also been
+installed and used on real machines.
 
 | | Status |
 |---|---|
@@ -93,24 +91,23 @@ also been installed and used on real machines of those kinds.
 | macOS, Intel | no binary; `uv tool install git+https://github.com/ErikEremenko/tacheles` |
 
 On macOS **only the Microphone permission is required**. Input Monitoring and Accessibility both
-want an administrator password, so tacheles works without them: the shortcut is registered with the
-window server instead of watched for, and without Accessibility the transcript waits on your
-clipboard.
+require an administrator password. Tacheles registers the shortcut with the window server, which
+works without Input Monitoring. Without Accessibility, the transcript stays on your clipboard.
 
 ## Where your audio and text go
 
-Your audio, your profile's vocabulary and its prompt go to `api.openai.com` on each dictation, or to
-a local server or relay you configure instead. `tacheles update` asks `github.com` for the newest
-version number and sends nothing of yours.
+Each dictation sends your audio, your profile's vocabulary and its prompt to `api.openai.com` or a
+local server or relay you configure. `tacheles update` checks `github.com` for the latest version
+number without sending your data.
 
-Transcripts are kept in `~/.local/share/tacheles/history.jsonl`, mode `0600`. Once that file passes
-2 MB it is trimmed to the newest 5000 entries. **Every recording is saved** to `~/.local/share/tacheles/recordings`, successful ones
-included, and deleted after 14 days. Set `[audio] keep_days = 0` to keep them indefinitely, or a
-smaller number to clear them sooner. There is no account, no telemetry and no server operated by
-this project.
+Tacheles stores transcripts in `~/.local/share/tacheles/history.jsonl` with mode `0600`. When the file
+exceeds 2 MB, Tacheles keeps the newest 5000 entries. **Every recording is saved** to
+`~/.local/share/tacheles/recordings`, including successful dictations. Tacheles deletes recordings
+after 14 days. Set `[audio] keep_days = 0` to keep them indefinitely or choose a positive number below
+14 to delete them sooner. The project has no accounts or telemetry and runs no server.
 
-[docs/CREDENTIALS.md](docs/CREDENTIALS.md) lists what each request carries and gives you the
-commands to check it. [docs/NETWORK.md](docs/NETWORK.md) covers proxies and inspected HTTPS.
+[docs/CREDENTIALS.md](docs/CREDENTIALS.md) lists what each request sends and the commands you can
+use to check it. [docs/NETWORK.md](docs/NETWORK.md) covers proxies and inspected HTTPS.
 
 ## When something goes wrong
 
@@ -121,18 +118,17 @@ tacheles retry            # transcribe the recording that failed
 tacheles network --guide  # proxy, certificate and relay settings, and what is set
 ```
 
-More: [FAQ](docs/FAQ.md) · [security](SECURITY.md) · [platform differences](PARITY.md) ·
+[FAQ](docs/FAQ.md) · [security](SECURITY.md) · [platform differences](PARITY.md) ·
 [every command and setting](docs/REFERENCE.md)
 
 ## License and credit
 
-MIT. Written by [Erik Eremenko](https://github.com/ErikEremenko), largely with
-[Claude Code](https://claude.com/claude-code) driving the keyboard. Stated plainly because it is
-true and visible in the commit history. Where something here is unverified, it says so; if you find
-something that was clearly never exercised, that is the failure mode worth reporting.
+MIT. [Erik Eremenko](https://github.com/ErikEremenko) wrote Tacheles, mostly with
+[Claude Code](https://claude.com/claude-code), as the commit history shows. This README marks what's
+unverified. If you find something that was never tested, please report it.
 
-Security issues: [SECURITY.md](SECURITY.md). Bugs and requests: GitHub issues. Patches:
-[CONTRIBUTING.md](CONTRIBUTING.md).
+For security issues, see [SECURITY.md](SECURITY.md). Use GitHub issues for bugs and requests.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for patches.
 
 *Tacheles reden* is German for talking plainly, from the Yiddish תכלית (*takhlis*), "purpose".
 Pronounced **TAH-khe-les**.
